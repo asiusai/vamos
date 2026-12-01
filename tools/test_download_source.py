@@ -1,0 +1,81 @@
+import importlib.util
+import os
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("download_source", Path(__file__).parent / "build/download_source.py")
+source = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(source)
+
+
+class DownloadSourceTests(unittest.TestCase):
+  def setUp(self):
+    self.temporary = tempfile.TemporaryDirectory()
+    self.addCleanup(self.temporary.cleanup)
+    self.root = Path(self.temporary.name)
+    self.source = self.root / "source"
+    subprocess.run(["git", "init", "-q", "-b", "master", str(self.source)], check=True)
+    self.git("config", "user.name", "Source test")
+    self.git("config", "user.email", "source-test@example.invalid")
+    self.git("lfs", "install", "--local")
+    self.git("lfs", "track", "*.bin")
+    (self.source / "model.bin").write_bytes(bytes(range(256)) * 8)
+    (self.source / "SConstruct").write_text("# source build\n")
+    (self.source / "launch_openpilot.sh").write_text("#!/bin/sh\n")
+    (self.source / "lfs.py").write_text('import subprocess\nsubprocess.run(["git", "lfs", "install", "--local"], check=True)\n'
+                                      'subprocess.run(["git", "lfs", "pull"], check=True)\n')
+    self.git("add", ".")
+    self.git("commit", "-qm", "Source")
+    dependency = self.root / "dependency"
+    subprocess.run(["git", "clone", "-q", str(self.source), str(dependency)], check=True)
+    self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", dependency.as_uri(), "dependency")
+    self.git("commit", "-qam", "Pin dependency")
+    self.commit = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
+    self.output = self.root / "output/source.tar.xz"
+    self.environment = patch.dict(os.environ, {"GIT_ALLOW_PROTOCOL": "file"})
+    self.environment.start()
+    self.addCleanup(self.environment.stop)
+
+  def git(self, *arguments):
+    return subprocess.run(["git", "-C", str(self.source), *arguments], check=True)
+
+  def test_roundtrip_keeps_source_pins_and_one_valid_lfs_copy(self):
+    source.fetch_source(self.output, self.source.as_uri())
+    restored = self.root / "restored"
+    restored.mkdir()
+    with tarfile.open(self.output) as archive:
+      archive.extractall(restored, filter="fully_trusted")
+    self.assertEqual(source.validate_checkout(restored), self.commit)
+    branch = subprocess.check_output(["git", "-C", str(restored), "branch", "--show-current"], text=True).strip()
+    self.assertEqual(branch, "master")
+    for path in (restored, restored / "dependency"):
+      shallow = subprocess.check_output(["git", "-C", str(path), "rev-parse", "--is-shallow-repository"], text=True).strip()
+      self.assertEqual(shallow, "true")
+      oid = subprocess.check_output(["git", "-C", str(path), "lfs", "ls-files", "--long"], text=True).split()[0]
+      store = Path(subprocess.check_output(["git", "-C", str(path), "rev-parse", "--path-format=absolute",
+                                           "--git-path", "lfs/objects"], text=True).strip())
+      cached = store / oid[:2] / oid[2:4] / oid
+      self.assertTrue((path / "model.bin").samefile(cached))
+
+  def test_compiled_marker_cannot_replace_existing_archive(self):
+    (self.source / "prebuilt").touch()
+    self.git("add", "prebuilt")
+    self.git("commit", "-qm", "Compiled marker")
+    self.output.parent.mkdir()
+    self.output.write_bytes(b"previous-good-archive")
+    with self.assertRaisesRegex(ValueError, "unbuilt source"):
+      source.fetch_source(self.output, self.source.as_uri())
+    self.assertEqual(self.output.read_bytes(), b"previous-good-archive")
+
+  def test_missing_submodule_is_rejected(self):
+    self.git("submodule", "deinit", "-f", "--all")
+    with self.assertRaisesRegex(ValueError, "pinned commits"):
+      source.validate_checkout(self.source)
+
+
+if __name__ == "__main__":
+  unittest.main()

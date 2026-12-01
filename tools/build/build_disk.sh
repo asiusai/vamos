@@ -50,11 +50,11 @@ SYSTEM_SIZE=$((10 * 1024 * 1024 * 1024))
 PERSIST_SIZE=$((64 * 1024 * 1024))
 START_SECTOR=$((1024 * 1024 / SECTOR_SIZE))
 
-# An explicitly supplied local archive can add a native workload payload.
+# An explicitly supplied local source archive can add an openpilot payload.
 OP_ARCHIVE="${VAMOS_OPENPILOT_ARCHIVE:-}"
 if [ -n "$OP_ARCHIVE" ] && [ ! -f "$OP_ARCHIVE" ]; then
-  echo "ERROR: native openpilot archive not found: $OP_ARCHIVE" >&2
-  echo "Set VAMOS_OPENPILOT_ARCHIVE to tools/release/build_release.sh output." >&2
+  echo "ERROR: openpilot source archive not found: $OP_ARCHIVE" >&2
+  echo "Set VAMOS_OPENPILOT_ARCHIVE to tools/build/download_source.py output." >&2
   exit 1
 fi
 
@@ -250,32 +250,13 @@ CONTINUE="$MOUNT_DIR/continue.sh"
 docker exec "$MOUNT_CONTAINER_ID" mkdir -p "$OP_DST"
 xz -dc "$OP_ARCHIVE" | docker exec -i "$MOUNT_CONTAINER_ID" tar -C "$OP_DST" -xf -
 
+docker exec "$MOUNT_CONTAINER_ID" chown -R 1000:1000 "$OP_DST"
+docker exec --user 1000:1000 "$MOUNT_CONTAINER_ID" python3 "$DIR/tools/build/download_source.py" --validate-checkout "$OP_DST"
+
 docker exec "$MOUNT_CONTAINER_ID" bash -c '
 set -euo pipefail
 OP_DST="$1"
 CONTINUE="$2"
-test -f "$OP_DST/prebuilt"
-test -f "$OP_DST/build.json"
-test ! -e "$OP_DST/.gitmodules"
-python3 - "$OP_DST/build.json" <<"PYMETA"
-import json, sys
-metadata = json.load(open(sys.argv[1]))
-assert metadata["channel"] == "release-ci"
-assert metadata["openpilot"]["build_style"] == "prebuilt"
-print("Packaged native openpilot " + metadata["openpilot"]["git_commit"])
-PYMETA
-for model in big_driving_tinygrad.pkl big_driving_warp_1344x760_tinygrad.pkl big_driving_warp_1928x1208_tinygrad.pkl; do
-  test "$(stat -c %s "$OP_DST/openpilot/selfdrive/modeld/models/$model")" -gt 1024
-done
-for binary in openpilot/system/camerad/camerad openpilot/system/loggerd/loggerd openpilot/selfdrive/pandad/pandad; do
-  readelf -h "$OP_DST/$binary" | grep -q AArch64
-done
-git config --global --add safe.directory "$OP_DST"
-git -C "$OP_DST" lfs fsck
-if [ -n "$(git -C "$OP_DST" status --porcelain)" ] || [ -n "$(git -C "$OP_DST" submodule status)" ]; then
-  echo "ERROR: prebuilt checkout must be clean and contain no Git submodules" >&2
-  exit 1
-fi
 cat > "$CONTINUE.tmp" <<CONT
 #!/usr/bin/env bash
 cd /data/openpilot

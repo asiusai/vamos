@@ -30,9 +30,9 @@ fi
 staging="/data/.openpilot-setup.$$"
 trap 'rm -rf -- "$staging"' EXIT
 rm -rf -- "$staging"
-git clone --branch "$BRANCH" --single-branch --recurse-submodules "$REPOSITORY" "$staging"
-git -C "$staging" lfs install --local
-git -C "$staging" lfs pull
+GIT_LFS_SKIP_SMUDGE=1 git clone --branch "$BRANCH" --single-branch --depth=1 --recurse-submodules --shallow-submodules "$REPOSITORY" "$staging"
+(cd "$staging" && ./lfs.py pull)
+git -C "$staging" submodule foreach --recursive git lfs pull
 chown -R comma:comma "$staging"
 
 if [[ -e "$OPENPILOT" ]]; then

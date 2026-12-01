@@ -274,7 +274,7 @@ def main() -> None:
     userdata_offset = layout["partitions"]["userdata"]["start_sector"] * sector_size
     workload_operations, userdata_size = package_delta(args.userdata, args.openpilot_userdata, userdata_offset, args.base_url, sector_size)
     optional_payloads["openpilot"] = {
-      "description": "Prebuilt Asius openpilot with Chestnut models; no first-boot compilation.",
+      "description": "Asius openpilot source with model files. The device builds it on first startup.",
       "label": "vamOS + openpilot",
       "operations": workload_operations,
       "result": {"size": userdata_size},

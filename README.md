@@ -225,11 +225,14 @@ VamOS pins its Python interpreter, packages, and firmware in this repository.
 System builds do not check out openpilot.
 
 Factory builds produce a VamOS disk with blank userdata.
-For a local driving-device bundle, set `VAMOS_OPENPILOT_ARCHIVE` to a compiled ARM64 openpilot archive within this repository.
-Use `python3 tools/build/download_prebuilt.py` to fetch and verify that archive from `release-ci`.
-The optional userdata image adds the prebuilt checkout and executable `/data/continue.sh`.
+For a local driving-device bundle, set `VAMOS_OPENPILOT_ARCHIVE` to a verified openpilot source archive within this repository.
+Run `python3 tools/build/download_source.py` to fetch `master`, its pinned shallow submodules, and model files.
+The optional userdata image includes this source checkout and executable `/data/continue.sh`.
+Factory packaging rejects compiled checkout markers, missing submodules, and invalid Git or LFS objects.
 
-A driving device boots without downloading or compiling openpilot. A vamOS-only device gets the same
+The device builds openpilot during the first startup and after relevant updates.
+Unchanged startups validate the last successful source build. No manual marker bypasses these checks.
+A VamOS-only device gets the same
 writable OS, A/B layout, and persistent `/data` and `/home`, with no
 `/data/openpilot`. Interactive shells start in `/data/openpilot` when it exists
 and otherwise remain in the persistent home directory. OTA packages use
