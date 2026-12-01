@@ -159,6 +159,13 @@ with `DRAGON_DOCK_USB2_HUB` and `DRAGON_DOCK_USB3_HUB`. The host tool assigns
 `192.168.42.50/24` directly when a new random NCM MAC prevents the network
 manager from reusing its previous connection.
 
+## Service restart backoff
+
+Service finish handlers retain a five-second backoff before automatic restart.
+A deliberate stop or supervisor exit skips that delay. A stop during backoff cancels it within approximately one second.
+This changes shutdown timing, not cold startup. Other service cleanup actions remain in their own finish handlers.
+Run `python3 -m unittest tools.test_service_finish` with runit installed to test the real supervisor behavior.
+
 ## Device name
 
 At boot, the console hostname comes from `/data/params/d/DeviceName`, normalized

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Back off before restarting, but do not delay a requested stop or shutdown.
+# runsv executes finish from the service directory. Ignore the logger's status.
+for attempt in 1 2 3 4 5; do
+  status=$(sv status . 2>/dev/null)
+  status=${status%%;*}
+  case "$status" in
+    *'want down'*) exit 0 ;;
+  esac
+  # Recheck so a stop can cancel backoff after an unexpected service exit.
+  sleep 1
+done
