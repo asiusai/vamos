@@ -14,6 +14,12 @@ mountpoint -q /dev || mount -t devtmpfs dev /dev -o mode=0755,nosuid
 mkdir -p /run/lock /run/user /dev/pts /dev/shm
 touch /run/motd && chmod 666 /run/motd
 
+# Void's non-executable core-service fragment is skipped by this custom stage.
+# runit-init needs these control files before it can request an orderly reboot.
+mkdir -p /run/runit
+install -m000 /dev/null /run/runit/stopit
+install -m000 /dev/null /run/runit/reboot
+
 # Take ownership before filesystem checks, migrations, udev, or firmware work.
 # U-Boot's timer and watchdog.open_timeout cover failures before this point.
 if [ -f /ASIUS ] && [ -x /usr/bin/vamos-boot ]; then
