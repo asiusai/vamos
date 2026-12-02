@@ -61,7 +61,8 @@ def fetch_source(output: Path, repository: str = REPOSITORY) -> None:
       files = json.loads(subprocess.check_output(["git", "-C", str(repository_path), "lfs", "ls-files", "--json"], text=True))
       store = Path(subprocess.check_output(["git", "-C", str(repository_path), "rev-parse", "--path-format=absolute",
                                            "--git-path", "lfs/objects"], text=True).strip())
-      for model in files["files"]:
+      # Git LFS reports null for a repository without LFS files.
+      for model in files["files"] or []:
         oid = model["oid"]
         if model["oid_type"] != "sha256" or not re.fullmatch(r"[0-9a-f]{64}", oid):
           raise ValueError("Unexpected LFS object format")
