@@ -1,0 +1,42 @@
+#!/bin/sh
+# Install the boot firmware that this image carries: U-Boot in XBL and the
+# DEVCFG change. Run once the boot is healthy, and only while offroad.
+exec 2>&1
+
+service_dir="$(dirname "$0")"
+
+# One-shot service: see vamos-boot-commit.
+finished() {
+  touch "$service_dir/down"
+  sv down "$service_dir"
+  exit 0
+}
+
+[ -f /usr/share/vamos/boot-firmware/uboot.json ] || finished
+
+# A trial boot commits first. The firmware serves both OS slots.
+while [ ! -e /run/vamos-boot-healthy ]; do
+  sleep 5
+done
+
+attempt=0
+while true; do
+  status=0
+  /usr/bin/vamos-boot-firmware install || status=$?
+  case "$status" in
+    0) finished ;;
+    3)
+      # Deferred while onroad, or a firmware revision that the recipe does not know.
+      if [ "$(cat /data/vamos-boot-firmware/state.json 2>/dev/null | grep -c '"unsupported"')" != 0 ]; then
+        echo "vamos-boot-firmware: this firmware revision is not supported; nothing was written"
+        finished
+      fi
+      sleep 60
+      ;;
+    *)
+      attempt=$((attempt + 1))
+      [ "$attempt" -lt 3 ] || finished
+      sleep 600
+      ;;
+  esac
+done

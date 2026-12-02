@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'bootloader/qtestsign'))
 from mbn.elf import Elf  # noqa: E402
+from devcfg_edit import apply as apply_devcfg, edits as devcfg_edits  # noqa: E402
 from embed_secure_launch import BLOB_OFFSET, embedded_firmware, fat12_file, validate_tcb, validate_mssecapp, validate_acpi  # noqa: E402
 
 SECTOR = 4096
@@ -164,8 +165,12 @@ def generate(reference, core, output, base_url):
     digest = sha(template)
     filename = f'uboot-{digest}.bin'
     (output / filename).write_bytes(template)
+    # Each reference must carry the stock DEVCFG. The recipe records its exact edits.
+    changes = devcfg_edits(sources['DEVCFG'])
+    devcfg = {'offset': parts['DEVCFG'][0], 'size': parts['DEVCFG'][1], 'edits': changes,
+              'result_sha256': sha(apply_devcfg(sources['DEVCFG'], changes))}
     return {'label': reference.stem, 'reads': reads, 'decode': decoded, 'copies': copies,
-            'xbl': {'offset': xbl_offset, 'size': xbl_size},
+            'xbl': {'offset': xbl_offset, 'size': xbl_size}, 'devcfg': devcfg,
             'template': {'url': f'{base_url}/{filename}', 'size': len(template), 'sha256': digest},
             'result_sha256': sha(signed)}
 
@@ -179,7 +184,7 @@ def main():
   args = parser.parse_args()
   args.output.mkdir(parents=True, exist_ok=True)
   variants = [generate(path, args.core, args.output, args.base_url) for path in args.reference]
-  manifest = {'manifest_version': 1, 'product': 'asius-v0', 'nor_size': NOR_SIZE,
+  manifest = {'manifest_version': 2, 'product': 'asius-v0', 'nor_size': NOR_SIZE,
               'core_sha256': sha(args.core.read_bytes()), 'variants': variants}
   (args.output / 'uboot.json').write_text(json.dumps(manifest, indent=2) + '\n')
   print(f'Packaged {len(variants)} firmware variants; private NOR files were not copied')

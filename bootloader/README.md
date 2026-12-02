@@ -13,8 +13,8 @@ Two EDL returns entered crash-dump mode before Linux started.
 Both stored boot stages were `loading`. Recovery succeeded without changing NOR.
 Both firmware logs contain XPU protection errors in trusted-app memory.
 The exact cause remains unresolved; repeated successful boots do not establish full reboot reliability.
-Normal OS updates do not replace SPI NOR firmware.
-`vamos uboot` replaces XBL on the existing firmware base; it does not upgrade the other NOR partitions.
+OS updates install the U-Boot recipe in `bootloader/release/`: see [Installation by OS updates](#installation-by-os-updates).
+`vamos uboot` and the device replace XBL and two DEVCFG sectors on the existing firmware base. They do not upgrade the other NOR partitions.
 Preserve a complete device-specific NOR backup before a full firmware upgrade.
 
 Dragon Q6A does not use RB3 Gen 2's separate `uefi_a`/`uefi_b` layout. Its EDK2
@@ -156,6 +156,17 @@ The build applies the tracked patches under `bootloader/patches/` to both upstre
 Normal Git status hides their worktree changes. Patch edits and submodule revision changes remain visible.
 Use `git status --ignore-submodules=none` to inspect the patched checkouts.
 
+## Hypervisor memory clear
+
+Radxa's WP DEVCFG sets `hyp_secure_mor_enabled = 1` for the hypervisor.
+After each unclean start, the hypervisor clears memory and requests a PMIC hard reset.
+Every supply cycle then runs the firmware twice. The reset costs about 2.4 seconds and dips USB VBUS.
+Each signed recipe sets the property to zero and replaces the SHA-384 digest of its segment.
+`tools/build/devcfg_edit.py` finds both edits in the reference DEVCFG. Only two DEVCFG sectors change.
+The stale OEM signature is accepted because secure boot is off. The hypervisor no longer clears memory after an unclean restart.
+Radxa's Linux and Android releases also leave this function off.
+`./vamos uboot` and the Flash application apply the edits. `tools/flash/uboot-local.sh` changes XBL only.
+
 ## Browser U-Boot package
 
 `tools/build/package_uboot.py` creates browser templates and firmware reconstruction instructions.
@@ -168,11 +179,39 @@ python3 tools/build/package_uboot.py \
   --output build/browser-uboot
 ```
 
-Repeat `--reference` for each supported firmware revision.
+Repeat `--reference` for each supported firmware revision. Each reference must contain the stock DEVCFG.
 The public template contains zeroes where device firmware must be copied.
 Sign `uboot.json` with the OS release key before publishing it.
 Never publish reference NOR files.
 Test reconstruction and physical boot before publishing the stable manifest.
+
+## Installation by OS updates
+
+Each OS image carries the signed public recipe: `bootloader/release/uboot.json`, its signature, and the templates.
+`tools/test_boot_firmware_release.py` checks the signature, the template hashes, and that no template holds device firmware.
+The device and the flash tool run the same recipe code, `tools/flash/uboot_recipe.py`.
+
+`vamos-boot-firmware` installs the recipe on the device through the `qcom_scm_storage` MTD device:
+
+1. The `vamos-boot-firmware` service waits for a healthy boot. A trial slot commits first.
+2. It does nothing while openpilot is onroad (`IsOffroad` is `0`).
+3. It reads the complete flash twice and selects the recipe variant. An unknown firmware revision gets no write.
+4. It saves the flash as `/data/vamos-boot-firmware/nor-<sha256>.bin` and reads the file back. It keeps the first and the latest backup.
+5. It writes only the sectors that differ, XBL first, then DEVCFG. Each sector is erased, written, and read back.
+6. It reads the complete flash again and compares the SHA-256 with the signed result.
+
+`vamos-boot-firmware status` shows the state without a write. `/data/vamos-boot-firmware/state.json` holds the last result.
+
+One sector takes about 67 ms. An update from the U-Boot published on 2026-11-23 changes 345 sectors: about 23 s.
+A power cut in that time leaves a device that starts in EDL. The recipe then completes the installation:
+the device firmware ranges in XBL are never rewritten, so `vamos uboot` rebuilds XBL from the template and those ranges.
+`tools/flash/test_uboot_recipe.py` tests this for a cut after each part of the write, with private reference images.
+
+The recipe accepts stock firmware 260916 and 260120, each with stock XBL, the U-Boot of 2026-11-23, or another VamOS U-Boot
+whose device firmware ranges are in place. The signed result hash decides.
+
+Publish a new U-Boot in this order: build it, test it on a device, generate the recipe from the private references,
+sign `uboot.json`, replace `bootloader/release/`, upload the same files to `dist.asius.ai/bootloader/`, and release the OS.
 
 ## Boot watchdog and diagnostics
 

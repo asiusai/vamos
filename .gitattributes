@@ -15,3 +15,6 @@ firmware-dragon/** filter=lfs diff=lfs merge=lfs -text
 
 # Unified-diff context carries a leading space; check the applied source instead.
 kernel/patches/*.patch whitespace=-blank-at-eol,-space-before-tab
+
+# Public U-Boot recipe: templates hold U-Boot and image headers, with device firmware ranges zeroed.
+bootloader/release/*.bin filter=lfs diff=lfs merge=lfs -text

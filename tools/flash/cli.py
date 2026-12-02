@@ -142,12 +142,13 @@ def install_uboot(cache, downloads, device):
       finally:
         temporary.unlink(missing_ok=True)
     require(sha(backup.read_bytes()) == sha(nor), 'Saved NOR backup verification failed')
-    offset, payload, changed, expected = prepare(nor, manifest, lambda obj: downloads.verified(obj, cache / 'uboot').read_bytes())
-    if changed:
-      print('Installing U-Boot...', flush=True)
-      disk.write_verified(offset, payload)
+    writes, expected = prepare(nor, manifest, lambda obj: downloads.verified(obj, cache / 'uboot').read_bytes())
+    if writes:
+      print('Installing boot firmware...', flush=True)
+      for offset, payload in writes:
+        disk.write_verified(offset, payload)
     else:
-      print('U-Boot is already current.', flush=True)
+      print('Boot firmware is already current.', flush=True)
     require(sha(disk.read(0, NOR_SIZE)) == expected, 'Complete NOR verification failed')
     disk.reset(1)
     return disk.write_bytes, disk.write_seconds
