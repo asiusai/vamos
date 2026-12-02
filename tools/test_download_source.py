@@ -61,6 +61,18 @@ class DownloadSourceTests(unittest.TestCase):
       cached = store / oid[:2] / oid[2:4] / oid
       self.assertTrue((path / "model.bin").samefile(cached))
 
+  def test_dependency_without_lfs_files_is_packaged(self):
+    plain = self.root / "plain"
+    subprocess.run(["git", "init", "-q", "-b", "master", str(plain)], check=True)
+    (plain / "README").write_text("no LFS files\n")
+    subprocess.run(["git", "-C", str(plain), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(plain), "-c", "user.name=Source test", "-c", "user.email=source-test@example.invalid",
+                    "commit", "-qm", "Plain"], check=True)
+    self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", plain.as_uri(), "plain")
+    self.git("commit", "-qam", "Pin plain dependency")
+    source.fetch_source(self.output, self.source.as_uri())
+    self.assertTrue(self.output.is_file())
+
   def test_compiled_marker_cannot_replace_existing_archive(self):
     (self.source / "prebuilt").touch()
     self.git("add", "prebuilt")
