@@ -30,7 +30,7 @@ RUN apk add --no-cache \
     util-linux-dev \
     util-linux-misc \
     xz-dev \
-    zstd-dev=1.5.7-r2 \
+    zstd-dev=1.6.0-r1 \
     zerofree
 
 RUN git lfs install --system
