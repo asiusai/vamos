@@ -18,6 +18,10 @@ jobs:
         with:
           python-version: '3.12'
 
+      # The recipe test reads the public U-Boot templates. Other large files are not needed here.
+      - name: fetch the boot firmware templates
+        run: git lfs pull --include "bootloader/release/*"
+
       - name: install pinned host dependencies
         run: |
           python3 -m pip install --require-hashes --only-binary=:all: -r tools/flash/requirements-build.txt

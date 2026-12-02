@@ -18,6 +18,14 @@ for module in aic_load_fw/aic_load_fw aic8800_fdrv/aic8800_fdrv; do
 done
 "$DIR/tools/build/build_bootloader.sh"
 
+# The image installs these templates into the SPI flash. A Git LFS pointer in their place must stop the build.
+for template in "$DIR"/bootloader/release/uboot-*.bin; do
+  if [ "uboot-$(sha256sum "$template" | cut -d' ' -f1).bin" != "$(basename "$template")" ]; then
+    echo "ERROR: $template is not the released template; run git lfs pull" >&2
+    exit 1
+  fi
+done
+
 DOWNLOADS_DIR="$DIR/build/downloads"
 VOID_ROOTFS_FILE="$DOWNLOADS_DIR/void-aarch64-ROOTFS-20250202.tar.xz"
 BUILD_DIR="$DIR/build/tmp-system"
