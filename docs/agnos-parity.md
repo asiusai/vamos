@@ -67,6 +67,9 @@ The Dragon's mq-deadline scheduler uses task I/O priorities.
 Its exposed BFQ weights are inactive, so this policy does not promise proportional I/O bandwidth.
 `/tmp` and `/dev/shm` allow 1,048,576 inodes while retaining their byte limits.
 
+A generated shell wrapper checks the policy, and a subshell of it moves the service into its group.
+The cgroup v2 hierarchy is mounted with `favordynmods` so that these moves do not stall every exec at boot.
+It hands every failed step to `vamos-resources`, which records the failure. This avoids a Python start for each service.
 Setup failures create `/run/vamos-resources-error` and keep recovery access available.
 Openpilot startup and boot-health commitment require a healthy policy.
 A failed trial retains its rollback watchdog; the boot-commit command cannot bypass this check.

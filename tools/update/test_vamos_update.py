@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import contextlib
+import io
 import json
 import lzma
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -187,9 +189,12 @@ class StateFileTest(unittest.TestCase):
 
 
 class DiskPathTest(unittest.TestCase):
-  def test_partition_names_cover_nvme_and_ufs_scsi_disks(self) -> None:
-    self.assertEqual(update.disk_partition(5, Path("/dev/nvme0n1")), Path("/dev/nvme0n1p5"))
+  def test_partition_names_cover_ufs_scsi_disks(self) -> None:
     self.assertEqual(update.disk_partition(5, Path("/dev/sda")), Path("/dev/sda5"))
+
+  def test_rejects_nvme_disks(self) -> None:
+    with self.assertRaises(update.UpdateError):
+      update.disk_partition(5, Path("/dev/nvme0n1"))
 
   def test_rejects_emmc_disks(self) -> None:
     with self.assertRaises(update.UpdateError):
@@ -225,7 +230,7 @@ class DiskPathTest(unittest.TestCase):
       if command[0] == "blockdev":
         return subprocess.CompletedProcess(command, 0, "1\n", "")
       if command[0] == "findmnt":
-        return subprocess.CompletedProcess(command, 0, "/dev/nvme0n1p5\n", "")
+        return subprocess.CompletedProcess(command, 0, "/dev/sdb5\n", "")
       raise AssertionError(command)
 
     with tempfile.TemporaryDirectory() as temporary:
@@ -675,7 +680,7 @@ class BootControlSafetyTest(unittest.TestCase):
     self.assertEqual(update.decode_boot_control(payload), self.control())
 
     with self.assertRaises(update.UpdateError):
-      update.encode_boot_control(self.control(root_a="/dev/nvme0n1p2"))
+      update.encode_boot_control(self.control(root_a="/dev/sda2"))
     with self.assertRaises(update.UpdateError):
       update.decode_boot_control(payload[:-1])
     with self.assertRaises(update.UpdateError):
@@ -865,27 +870,48 @@ class BootSafetyTest(unittest.TestCase):
     self.assertFalse(self.paths["WATCHDOG_DISARMED_MARKER"].exists())
     self.assertTrue(self.paths["TRIAL_MARKER"].exists())
 
-  def test_watchdog_launcher_uses_absolute_python_path(self) -> None:
+  def test_watchdog_launcher_waits_for_the_ready_marker(self) -> None:
     self.paths["TRIAL_MARKER"].unlink()
-
-    class Process:
-      pid = 123
-
-      @staticmethod
-      def poll():
-        return None
 
     def mark_ready(_seconds: float) -> None:
       self.paths["WATCHDOG_READY_MARKER"].touch()
 
     with (
       mock.patch.object(boot, "is_trial_boot", return_value=True),
-      mock.patch.object(boot.subprocess, "Popen", return_value=Process()) as popen,
-      mock.patch.object(boot.time, "sleep", side_effect=mark_ready),
+      mock.patch.object(boot, "spawn_watchdog", return_value=123) as spawn,
+      mock.patch.object(boot, "watchdog_exited", return_value=False),
+      mock.patch.object(boot.time, "sleep", side_effect=mark_ready) as sleep,
     ):
       boot.start_watchdog()
 
-    self.assertEqual(popen.call_args.args[0], ["/usr/bin/python3", "/usr/bin/vamos-boot", "watchdog"])
+    spawn.assert_called_once_with()
+    sleep.assert_called_once()
+    self.assertTrue(self.paths["TRIAL_MARKER"].exists())
+
+  def test_watchdog_launcher_reports_a_child_that_exits(self) -> None:
+    with (
+      mock.patch.object(boot, "is_trial_boot", return_value=True),
+      mock.patch.object(boot, "spawn_watchdog", return_value=123),
+      mock.patch.object(boot, "watchdog_exited", return_value=True),
+      self.assertRaisesRegex(update.UpdateError, "exited during startup"),
+    ):
+      boot.start_watchdog()
+
+  def test_forked_watchdog_runs_detached_and_reports_its_exit(self) -> None:
+    marker = self.paths["WATCHDOG_READY_MARKER"]
+
+    def fake_watchdog() -> None:
+      marker.write_text(f"{os.getpid()} {os.getsid(0)} {os.readlink('/proc/self/fd/0')}\n")
+
+    with mock.patch.object(boot, "watchdog", side_effect=fake_watchdog):
+      pid = boot.spawn_watchdog()
+    self.assertNotEqual(pid, os.getpid())
+    deadline = time.monotonic() + 5
+    while not boot.watchdog_exited(pid):
+      self.assertLess(time.monotonic(), deadline)
+      time.sleep(0.01)
+    child, session, stdin = marker.read_text().split()
+    self.assertEqual((int(child), int(session), stdin), (pid, pid, "/dev/null"))
 
   def test_watchdog_retries_until_device_appears(self) -> None:
     self.paths["HEALTHY_MARKER"].touch()
@@ -951,11 +977,10 @@ class BootSafetyTest(unittest.TestCase):
 
   def test_stable_boot_also_takes_over_watchdog(self) -> None:
     self.paths["TRIAL_MARKER"].unlink()
-    process = mock.Mock(pid=123)
-    process.poll.return_value = None
     with (
       mock.patch.object(boot, "cmdline", return_value="vamos.watchdog=1 vamos.slot=a"),
-      mock.patch.object(boot.subprocess, "Popen", return_value=process),
+      mock.patch.object(boot, "spawn_watchdog", return_value=123),
+      mock.patch.object(boot, "watchdog_exited", return_value=False),
       mock.patch.object(boot.time, "sleep", side_effect=lambda _: self.paths["WATCHDOG_READY_MARKER"].touch()),
     ):
       boot.start_watchdog()
@@ -1073,6 +1098,24 @@ class BootDiagnosticsTest(unittest.TestCase):
       self.assertEqual(result["previous"]["stage"], "kernel")
       self.assertIsNone(result["reset"]["watchdog_cardreset"])
       self.assertTrue((bootdiag.HISTORY_DIR / "last-incomplete.json").exists())
+
+
+class BootCommandTest(unittest.TestCase):
+  def test_runs_each_command_and_reports_a_failed_one(self) -> None:
+    with (
+      mock.patch.object(bootdiag, "diagnose", side_effect=RuntimeError("no history")) as diagnose,
+      mock.patch.object(boot, "reconcile") as reconcile,
+      contextlib.redirect_stderr(io.StringIO()) as stderr,
+    ):
+      self.assertEqual(boot.main(["diagnose", "reconcile"]), 1)
+    diagnose.assert_called_once_with("userspace")
+    reconcile.assert_called_once_with()
+    self.assertIn("diagnose: no history", stderr.getvalue())
+
+  def test_boot_commands_do_not_load_the_http_client(self) -> None:
+    code = "import sys, vamos.boot; raise SystemExit('http.client' in sys.modules or 'ssl' in sys.modules)"
+    environment = dict(os.environ, PYTHONPATH=str(ROOT / "userspace/root/usr/lib"))
+    self.assertEqual(subprocess.run([sys.executable, "-c", code], env=environment, check=False).returncode, 0)
 
 
 if __name__ == "__main__":

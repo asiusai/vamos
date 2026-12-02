@@ -6,7 +6,7 @@ See kernel/README.md for provenance, scope and removed patches.
 
 ---
 diff --git a/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts b/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
-index 696fef50f577..20058b7fca04 100644
+index 696fef50f577..0d589a9b943a 100644
 --- a/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
 +++ b/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
 @@ -4,6 +4,15 @@
@@ -507,37 +507,28 @@ index 696fef50f577..20058b7fca04 100644
  };
  
  /* Pin 27, 28 in GPIO header */
-@@ -542,19 +782,18 @@ &pcie1 {
- 	perst-gpios = <&tlmm 2 GPIO_ACTIVE_LOW>;
- 	wake-gpios = <&tlmm 3 GPIO_ACTIVE_HIGH>;
+@@ -556,14 +796,18 @@ &pcie1 {
+ 		    <0x500 &apps_smmu 0x1c89 0x0 0x1>,
+ 		    <0x501 &apps_smmu 0x1c90 0x0 0x1>;
  
--	pinctrl-0 = <&pcie1_clkreq_n>, <&pcie1_reset_n>, <&pcie1_wake_n>;
-+	pinctrl-0 = <&pcie1_reset_n>, <&pcie1_wake_n>, <&pcie1_clkreq_n>;
- 	pinctrl-names = "default";
- 
--	/* Support for QPS615 PCIe switch */
--	iommu-map = <0x0 &apps_smmu 0x1c80 0x0 0x1>,
--		    <0x100 &apps_smmu 0x1c81 0x0 0x1>,
--		    <0x208 &apps_smmu 0x1c84 0x0 0x1>,
--		    <0x210 &apps_smmu 0x1c85 0x0 0x1>,
--		    <0x218 &apps_smmu 0x1c86 0x0 0x1>,
--		    <0x300 &apps_smmu 0x1c87 0x0 0x1>,
--		    <0x400 &apps_smmu 0x1c88 0x0 0x1>,
--		    <0x500 &apps_smmu 0x1c89 0x0 0x1>,
--		    <0x501 &apps_smmu 0x1c90 0x0 0x1>;
-+	iommu-map = <0x0 &apps_smmu 0x1c80 0x1>,
-+		    <0x100 &apps_smmu 0x1c81 0x1>,
-+		    <0x208 &apps_smmu 0x1c84 0x1>,
-+		    <0x210 &apps_smmu 0x1c85 0x1>,
-+		    <0x218 &apps_smmu 0x1c86 0x1>,
-+		    <0x300 &apps_smmu 0x1c87 0x1>,
-+		    <0x400 &apps_smmu 0x1c88 0x1>,
-+		    <0x500 &apps_smmu 0x1c89 0x1>,
-+		    <0x501 &apps_smmu 0x1c90 0x1>;
- 
- 	status = "okay";
+-	status = "okay";
++	/*
++	 * Asius v0 does not use the M.2 slot. The wait for its absent link
++	 * delays the root device.
++	 */
++	status = "disabled";
  };
-@@ -572,6 +811,14 @@ pm7325_adc_default: adc-default-state {
+ 
+ &pcie1_phy {
+ 	vdda-phy-supply = <&vreg_l10c_0p88>;
+ 	vdda-pll-supply = <&vreg_l6b_1p2>;
+ 
+-	status = "okay";
++	status = "disabled";
+ };
+ 
+ &pm7325_gpios {
+@@ -572,6 +816,14 @@ pm7325_adc_default: adc-default-state {
  		function = PMIC_GPIO_FUNC_NORMAL;
  		bias-high-impedance;
  	};
@@ -552,7 +543,7 @@ index 696fef50f577..20058b7fca04 100644
  };
  
  &pm7325_temp_alarm {
-@@ -662,23 +909,27 @@ channel@14a {
+@@ -662,23 +914,27 @@ channel@14a {
  };
  
  &pon_pwrkey {
@@ -586,7 +577,7 @@ index 696fef50f577..20058b7fca04 100644
  		reg = <0>;
  
  		spi-max-frequency = <104000000>;
-@@ -703,7 +954,7 @@ &remoteproc_adsp {
+@@ -703,7 +959,7 @@ &remoteproc_adsp {
  };
  
  &remoteproc_cdsp {
@@ -595,7 +586,7 @@ index 696fef50f577..20058b7fca04 100644
  	status = "okay";
  };
  
-@@ -715,7 +966,7 @@ &sdhc_1 {
+@@ -715,7 +971,7 @@ &sdhc_1 {
  	vmmc-supply = <&vreg_l7b_2p96>;
  	vqmmc-supply = <&vreg_l19b_1p8>;
  
@@ -604,7 +595,7 @@ index 696fef50f577..20058b7fca04 100644
  };
  
  &sdhc_2 {
-@@ -726,27 +977,43 @@ &sdhc_2 {
+@@ -726,27 +982,43 @@ &sdhc_2 {
  	vqmmc-supply = <&vreg_l6c_2p96>;
  
  	cd-gpios = <&tlmm 91 GPIO_ACTIVE_LOW>;
@@ -654,7 +645,7 @@ index 696fef50f577..20058b7fca04 100644
  		};
  
  		platform {
-@@ -754,15 +1021,15 @@ platform {
+@@ -754,15 +1026,15 @@ platform {
  		};
  	};
  
@@ -676,7 +667,7 @@ index 696fef50f577..20058b7fca04 100644
  		};
  
  		platform {
-@@ -774,17 +1041,23 @@ platform {
+@@ -774,19 +1046,25 @@ platform {
  /* Pin 11, 29, 31, 32 in GPIO header */
  &spi7 {
  	qcom,enable-gsi-dma;
@@ -703,7 +694,9 @@ index 696fef50f577..20058b7fca04 100644
 +	/* Header pin 22 (GPIO57) controls the Panda IR illuminator. */
 +	status = "disabled";
  };
-@@ -953,6 +1226,21 @@ wcd_default: wcd-reset-n-active-state {
+ 
+ &swr0 {
+@@ -953,6 +1231,21 @@ wcd_default: wcd-reset-n-active-state {
  		bias-disable;
  		output-low;
  	};
@@ -725,7 +718,7 @@ index 696fef50f577..20058b7fca04 100644
  };
  
  &uart5 {
-@@ -1021,10 +1309,18 @@ &usb_2_hsphy {
+@@ -1021,10 +1314,18 @@ &usb_2_hsphy {
  };
  
  &venus {
@@ -745,7 +738,7 @@ index 696fef50f577..20058b7fca04 100644
  &pcie0_clkreq_n {
  	bias-pull-up;
  	drive-strength = <2>;
-@@ -1093,3 +1389,433 @@ &sdc2_data {
+@@ -1093,3 +1394,433 @@ &sdc2_data {
  	bias-pull-up;
  	drive-strength = <10>;
  };

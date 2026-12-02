@@ -16,7 +16,6 @@ import tempfile
 import time
 import urllib.parse
 import urllib.error
-import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator, Sequence
@@ -29,9 +28,9 @@ LEGACY_PRODUCTS = {"radxa-dragon-q6a"}
 
 
 def _supported_system_disk(path: Path) -> bool:
-  # Qualcomm UFS is exposed through the SCSI disk layer; NVMe uses its native
-  # block naming.  v1 deliberately has no SD/eMMC update target.
-  return re.fullmatch(r"(?:nvme\d+n\d+|sd[a-z]+)", path.name) is not None
+  # Qualcomm UFS is exposed through the SCSI disk layer. v1 deliberately has
+  # no NVMe, SD or eMMC update target.
+  return re.fullmatch(r"sd[a-z]+", path.name) is not None
 
 def _system_disk() -> Path:
   override = os.environ.get("VAMOS_DISK")
@@ -68,10 +67,7 @@ def _system_disk() -> Path:
       if _supported_system_disk(candidate):
         return candidate
 
-  for candidate in (Path("/dev/nvme0n1"), Path("/dev/sda")):
-    if candidate.exists():
-      return candidate
-  return Path("/dev/nvme0n1")
+  return Path("/dev/sda")
 
 
 DISK = _system_disk()
@@ -165,9 +161,8 @@ def run(command: Sequence[str], *, check: bool = True, capture: bool = True) -> 
 def disk_partition(number: int, disk: Path | None = None) -> Path:
   target = DISK if disk is None else disk
   if not _supported_system_disk(target):
-    raise UpdateError(f"unsupported system disk {target}; vamOS v1 supports only NVMe and UFS")
-  separator = "p" if target.name[-1:].isdigit() else ""
-  return Path(f"{target}{separator}{number}")
+    raise UpdateError(f"unsupported system disk {target}; vamOS v1 supports only UFS")
+  return Path(f"{target}{number}")
 
 
 def atomic_write_json(path: Path, value: object) -> None:
@@ -250,6 +245,8 @@ def sha256_file(path: Path, size: int | None = None, progress_callback: Callable
 
 
 def _read_url_bytes(source: str, maximum_size: int) -> bytes:
+  # The HTTP client costs 0.1 s to import. Boot commands never need it.
+  import urllib.request
   request = urllib.request.Request(source, headers={"Accept-Encoding": "identity", "User-Agent": "vamos-update/1"})
   with urllib.request.urlopen(request, timeout=60) as response:
     payload = response.read(maximum_size + 1)
@@ -351,6 +348,7 @@ def load_manifest(source: str) -> Manifest:
 
 @contextlib.contextmanager
 def open_image(spec: ImageSpec) -> Iterator[BinaryIO]:
+  import urllib.request
   parsed = urllib.parse.urlparse(spec.source)
   raw: BinaryIO
   response = None

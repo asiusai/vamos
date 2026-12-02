@@ -1,69 +1,28 @@
 diff --git c/arch/arm/dts/qcs6490-radxa-dragon-q6a-u-boot.dtsi w/arch/arm/dts/qcs6490-radxa-dragon-q6a-u-boot.dtsi
 new file mode 100644
-index 00000000000..b529f8cab13
+index 00000000000..70c43f431ba
 --- /dev/null
 +++ w/arch/arm/dts/qcs6490-radxa-dragon-q6a-u-boot.dtsi
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,69 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +
 +/*
 + * XBL does not pass the external ABL FDT that normally fills this range.
-+ * Keep U-Boot itself and its DMA allocations below 4 GiB: PCIe/NVMe runs
-+ * without Linux's SMMU IOVA setup here, and the Dragon endpoint cannot
-+ * complete admin-queue DMA to allocations at the top of the full 8 GiB.
++ * Keep U-Boot itself and its DMA allocations below 4 GiB: the SMMU identity
++ * map for UFS DMA and the early cache map cover only this range.
 + * The kernel is booted with its separate production DT and sees all RAM.
 + */
 +&{/memory@80000000} {
 +	reg = <0 0x80000000 0 0x80000000>;
 +};
 +
-+/* The product NVMe is on PCIe1. Avoid probing the unused Ethernet root port. */
-+&pcie0 {
-+	status = "disabled";
-+};
-+
-+&pcie0_phy {
-+	status = "disabled";
-+};
-+
-+&pcie1 {
-+	/*
-+	 * The Dragon firmware routes the root port and directly attached NVMe
-+	 * through the shared PCIe1 TBU stream.  Using SC7280's generic 0x1c81
-+	 * endpoint SID leaves bus-master DMA disconnected on this module.
-+	 */
-+	iommu-map = <0x0 &apps_smmu 0x1c80 0x1>,
-+		    <0x100 &apps_smmu 0x1c80 0x1>;
-+
-+	/* U-Boot does not model generated pipe-clock providers or their mux. */
-+	clocks = <&gcc GCC_PCIE_1_PIPE_CLK>,
-+		 <&rpmhcc RPMH_CXO_CLK>,
-+		 <&gcc GCC_PCIE_1_AUX_CLK>,
-+		 <&gcc GCC_PCIE_1_CFG_AHB_CLK>,
-+		 <&gcc GCC_PCIE_1_MSTR_AXI_CLK>,
-+		 <&gcc GCC_PCIE_1_SLV_AXI_CLK>,
-+		 <&gcc GCC_PCIE_1_SLV_Q2A_AXI_CLK>,
-+		 <&gcc GCC_AGGRE_NOC_PCIE_TBU_CLK>,
-+		 <&gcc GCC_DDRSS_PCIE_SF_CLK>,
-+		 <&gcc GCC_AGGRE_NOC_PCIE_CENTER_SF_AXI_CLK>,
-+		 <&gcc GCC_AGGRE_NOC_PCIE_1_AXI_CLK>;
-+	clock-names = "pipe", "ref", "aux", "cfg",
-+		      "bus_master", "bus_slave", "slave_q2a", "tbu",
-+		      "ddrss_sf_tbu", "aggre0", "aggre1";
-+	bootph-all;
-+};
-+
-+&pcie1_phy {
-+	bootph-all;
-+};
-+
-+/* QHEE leaves unmatched PCIe stream IDs faulting even though U-Boot is EL2. */
++/* QHEE leaves unmatched stream IDs faulting even though U-Boot is EL2. */
 +&apps_smmu {
 +	qcom,configure-at-el2;
 +	bootph-all;
 +};
 +
-+/* The production storage variants are mutually exclusive NVMe and UFS. */
++/* Asius v0 boots from UFS only. */
 +&ufs_mem_hc {
 +	reset-gpios = <&tlmm 175 GPIO_ACTIVE_LOW>;
 +	vcc-supply = <&vreg_l7b_2p96>;
@@ -187,10 +146,18 @@ index 343e825c6fd..e56b2bf0732 100644
  obj-$(CONFIG_EFI_HAVE_CAPSULE_SUPPORT) += capsule_update.o
  obj-$(CONFIG_OF_LIVE) += of_fixup.o
 diff --git c/arch/arm/mach-snapdragon/board.c w/arch/arm/mach-snapdragon/board.c
-index 35735f1551c..6ceb177426f 100644
+index 35735f1551c..637b7136087 100644
 --- c/arch/arm/mach-snapdragon/board.c
 +++ w/arch/arm/mach-snapdragon/board.c
-@@ -24,6 +24,8 @@
+@@ -14,6 +14,7 @@
+ #include <asm/io.h>
+ #include <asm/psci.h>
+ #include <asm/system.h>
++#include <cpu_func.h>
+ #include <dm/device.h>
+ #include <dm/pinctrl.h>
+ #include <dm/uclass-internal.h>
+@@ -24,6 +25,8 @@
  #include <init.h>
  #include <linux/arm-smccc.h>
  #include <linux/bug.h>
@@ -199,7 +166,7 @@ index 35735f1551c..6ceb177426f 100644
  #include <linux/psci.h>
  #include <linux/sizes.h>
  #include <lmb.h>
-@@ -31,6 +33,7 @@
+@@ -31,6 +34,7 @@
  #include <fdt_support.h>
  #include <usb.h>
  #include <sort.h>
@@ -207,7 +174,7 @@ index 35735f1551c..6ceb177426f 100644
  #include <time.h>
  
  #include "qcom-priv.h"
-@@ -39,6 +42,114 @@ DECLARE_GLOBAL_DATA_PTR;
+@@ -39,6 +43,120 @@ DECLARE_GLOBAL_DATA_PTR;
  
  enum qcom_boot_source qcom_boot_source __section(".data") = 0;
  
@@ -222,12 +189,8 @@ index 35735f1551c..6ceb177426f 100644
 +#define DRAGON_Q6A_TLMM_BASE		0x0f100000UL
 +#define DRAGON_Q6A_TLMM_STRIDE		0x1000
 +#define DRAGON_Q6A_SOM_ALIVE_GPIO	27
-+#define DRAGON_Q6A_UFS_CD_GPIO		7
 +#define DRAGON_Q6A_GPIO_OE		BIT(9)
-+#define DRAGON_Q6A_GPIO_IN		BIT(0)
 +#define DRAGON_Q6A_GPIO_OUT		BIT(1)
-+#define DRAGON_Q6A_GPIO_PULL_MASK	GENMASK(1, 0)
-+#define DRAGON_Q6A_GPIO_PULL_UP		3
 +#define DRAGON_Q6A_GPIO_FUNC_MASK	GENMASK(5, 2)
 +#define DRAGON_Q6A_GUNYAH_TAKEOVER_SMC	0x02000121
 +
@@ -249,30 +212,40 @@ index 35735f1551c..6ceb177426f 100644
 +}
 +
 +/*
-+ * GPIO7 is the UFS connector's active-low card-detect signal.  Sampling it
-+ * before bootcmd lets mutually exclusive product variants initialize their
-+ * real boot medium first, without paying an absent PCIe link timeout on UFS.
-+ * A pull-up makes the no-UFS/NVMe case deterministic.
++ * XBL enters U-Boot with the MMU and the caches off. Until relocation every
++ * data access then goes to the bus, and the device tree scan alone costs about
++ * 0.3 s. Map the first 4 GiB in 1 GiB blocks: devices below RAM, then RAM.
++ * enable_caches() replaces this map after relocation.
 + */
-+static bool dragon_q6a_ufs_present(void)
++static u64 dragon_early_map[512] __aligned(SZ_4K) __section(".data");
++
++static void dragon_early_caches(void)
 +{
-+	void __iomem *cfg;
-+	u32 value;
++	const u64 device = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) | PTE_BLOCK_NON_SHARE |
++			   PTE_BLOCK_PXN | PTE_BLOCK_UXN | PTE_BLOCK_AF | PTE_TYPE_BLOCK;
++	const u64 memory = PTE_BLOCK_MEMTYPE(MT_NORMAL) | PTE_BLOCK_INNER_SHARE |
++			   PTE_BLOCK_AF | PTE_TYPE_BLOCK;
++	const u64 tcr = TCR_T0SZ(39) | TCR_TG0_4K | TCR_SHARED_INNER | TCR_ORGN_WBWA |
++			TCR_IRGN_WBWA | TCR_EPD1_DISABLE | TCR_EL1_RSVD | (2ULL << 32);
 +
-+	cfg = (void __iomem *)(DRAGON_Q6A_TLMM_BASE +
-+			DRAGON_Q6A_UFS_CD_GPIO * DRAGON_Q6A_TLMM_STRIDE);
-+	value = readl(cfg);
-+	value &= ~(DRAGON_Q6A_GPIO_FUNC_MASK | DRAGON_Q6A_GPIO_OE |
-+		   DRAGON_Q6A_GPIO_PULL_MASK);
-+	writel(value | DRAGON_Q6A_GPIO_PULL_UP, cfg);
-+	udelay(10);
++	if (current_el() != 1 || (get_sctlr() & (CR_M | CR_C)))
++		return;
 +
-+	return !(readl(cfg + 4) & DRAGON_Q6A_GPIO_IN);
++	dragon_early_map[0] = device;
++	dragon_early_map[1] = device | SZ_1G;
++	dragon_early_map[2] = memory | (2ULL * SZ_1G);
++	dragon_early_map[3] = memory | (3ULL * SZ_1G);
++	set_ttbr_tcr_mair(1, (u64)dragon_early_map, tcr, MEMORY_ATTRIBUTES);
++	__asm_invalidate_tlb_all();
++	invalidate_icache_all();
++	invalidate_dcache_all();
++	set_sctlr(get_sctlr() | CR_M | CR_C | CR_I);
 +}
 +
 +/* Called from crt0 before the debug UART itself is initialized. */
 +void board_debug_uart_init(void)
 +{
++	dragon_early_caches();
 +	dragon_q6a_assert_som_alive();
 +}
 +
@@ -287,7 +260,7 @@ index 35735f1551c..6ceb177426f 100644
 +}
 +
 +/* The OS DT contains the complete 8 GiB topology. U-Boot deliberately keeps
-+ * its own allocator below 4 GiB for NVMe DMA, so the generic ARM fixup must
++ * its own allocator below 4 GiB for UFS DMA, so the generic ARM fixup must
 + * not replace the OS memory node with U-Boot's private 2 GiB allocation pool.
 + */
 +bool board_preserve_fdt_memory(void *blob)
@@ -322,11 +295,10 @@ index 35735f1551c..6ceb177426f 100644
  static struct mm_region rbx_mem_map[CONFIG_NR_DRAM_BANKS + 2] = { { 0 } };
  
  struct mm_region *mem_map = rbx_mem_map;
-@@ -508,6 +619,34 @@ void qcom_show_boot_source(void)
+@@ -508,6 +626,28 @@ void qcom_show_boot_source(void)
  
  void __weak qcom_late_init(void)
  {
-+	bool ufs_present;
 +	struct udevice *smem;
 +	size_t size;
 +	const u8 *pon;
@@ -349,20 +321,26 @@ index 35735f1551c..6ceb177426f 100644
 +			printf("vamOS: XBL power-on status %s\n", status);
 +		}
 +	}
-+
-+	ufs_present = dragon_q6a_ufs_present();
-+	env_set("vamos_storage", ufs_present ? "ufs" : "nvme");
-+	printf("vamOS: %s selected by UFS card detect\n",
-+	       ufs_present ? "UFS" : "NVMe");
  }
  
  #define KERNEL_COMP_SIZE	SZ_64M
+@@ -724,6 +864,10 @@ void enable_caches(void)
+ 	u64 pt_size;
+ 	ulong carveout_start;
+ 
++	/* Leave the early map of board_debug_uart_init(). */
++	if (mmu_status())
++		dcache_disable();
++
+ 	gd->arch.tlb_fillptr = tlb_addr;
+ 
+ 	build_mem_map();
 diff --git c/arch/arm/mach-snapdragon/secure_launch.c w/arch/arm/mach-snapdragon/secure_launch.c
 new file mode 100644
-index 00000000000..b3f06240f10
+index 00000000000..f6af5d885f3
 --- /dev/null
 +++ w/arch/arm/mach-snapdragon/secure_launch.c
-@@ -0,0 +1,1055 @@
+@@ -0,0 +1,1090 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +/*
 + * Qualcomm Secure Launch handoff for U-Boot.
@@ -374,6 +352,7 @@ index 00000000000..b3f06240f10
 + * slbounce: https://github.com/TravMurav/slbounce
 + */
 +
++#include <asm/armv8/mmu.h>
 +#include <asm/cache.h>
 +#include <asm/system.h>
 +#include <asm/unaligned.h>
@@ -611,8 +590,10 @@ index 00000000000..b3f06240f10
 +	} while (res.a0 == QCOM_PAS_SMC_INTERRUPTED &&
 +		 ++interrupts < QCOM_SL_MAX_INTERRUPTS);
 +
-+	printf("Dragon: PAS SCM cmd=%u resumes=%u a0=%lx result=%lx\n",
-+	       command, interrupts, res.a0, res.a1);
++	/* The console costs 87 microseconds per character. Report failures only. */
++	if (res.a0 || res.a1)
++		printf("Dragon: PAS SCM cmd=%u resumes=%u a0=%lx result=%lx\n",
++		       command, interrupts, res.a0, res.a1);
 +	if (res.a0 == QCOM_PAS_SMC_INTERRUPTED)
 +		return -ETIMEDOUT;
 +	if (res.a0)
@@ -809,8 +790,9 @@ index 00000000000..b3f06240f10
 +		     : : "cc", "memory", "x8", "x9", "x10", "x11", "x12",
 +			 "x13", "x14", "x15", "x16", "x17");
 +
-+	printf("Dragon: ACPI SCM %lx a0=%lx a1=%lx a2=%lx a3=%lx\n",
-+	       command, x0, x1, x2, x3);
++	if (x0)
++		printf("Dragon: ACPI SCM %lx a0=%lx a1=%lx a2=%lx a3=%lx\n",
++		       command, x0, x1, x2, x3);
 +	return x0 ? -EIO : 0;
 +}
 +
@@ -922,8 +904,9 @@ index 00000000000..b3f06240f10
 +	response->result = res.a1;
 +	response->type = res.a2;
 +	response->data = res.a3;
-+	printf("Dragon: QSEE SMC %lx resumes=%u a0=%lx result=%lx type=%lx data=%lx\n",
-+	       smc_id, interrupts, res.a0, res.a1, res.a2, res.a3);
++	if (res.a0)
++		printf("Dragon: QSEE SMC %lx resumes=%u a0=%lx result=%lx type=%lx data=%lx\n",
++		       smc_id, interrupts, res.a0, res.a1, res.a2, res.a3);
 +
 +	if (res.a0 == QCOM_SL_SMC_INTERRUPTED)
 +		return -ETIMEDOUT;
@@ -1349,6 +1332,33 @@ index 00000000000..b3f06240f10
 +	return qcom_acpi_register(&ctx);
 +}
 +
++/*
++ * Memory that TrustZone protects on the Dragon WP firmware. An access stops the
++ * CPU in EL3 with no report. Under Gunyah, stage 2 keeps speculative and
++ * prefetch accesses away from these ranges. At EL2 nothing does, so U-Boot must
++ * not map them. The ranges follow the no-map nodes of the Linux device tree.
++ * The command database and SMEM stay mapped: U-Boot reads them and they are not
++ * protected. The PAS boot command unmaps each started DSP region.
++ */
++static const struct {
++	phys_addr_t start;
++	size_t size;
++} qcom_sl_protected[] = {
++	{ 0x80000000, 0x00860000 },	/* hyp, xbl, aop */
++	{ 0x80880000, 0x00080000 },	/* xbl-uefi-res, sec-apps */
++	{ 0x80b00000, 0x00100000 },	/* cpucp */
++	{ 0xc0000000, 0x03a00000 },	/* tz-stat, tags, qtee, trusted-apps */
++};
++
++static void qcom_sl_unmap_protected(void)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(qcom_sl_protected); i++)
++		mmu_change_region_attr(qcom_sl_protected[i].start,
++				       qcom_sl_protected[i].size, PTE_TYPE_FAULT);
++}
++
 +int qcom_secure_launch(void)
 +{
 +	struct qcom_sl_context ctx = { 0 };
@@ -1378,17 +1388,20 @@ index 00000000000..b3f06240f10
 +		printf("Dragon: Secure Launch unavailable (a0=%lx)\n", ret);
 +		return -ENOSYS;
 +	}
-+	printf("Dragon: Secure Launch buffers params=%lx tcb=%lx/%llx args=%lx/%llx transition=%lx\n",
-+	       (ulong)ctx.params, (ulong)ctx.tcb,
-+	       (unsigned long long)ctx.tcb_size,
-+	       (ulong)ctx.tz, (unsigned long long)ctx.arg_size,
-+	       (ulong)qcom_sl_transition_entry);
++	debug("Dragon: Secure Launch buffers params=%lx tcb=%lx/%llx args=%lx/%llx transition=%lx\n",
++	      (ulong)ctx.params, (ulong)ctx.tcb,
++	      (unsigned long long)ctx.tcb_size,
++	      (ulong)ctx.tz, (unsigned long long)ctx.arg_size,
++	      (ulong)qcom_sl_transition_entry);
 +
 +	err = qcom_qsee_load_mssecapp(&ctx);
 +	if (err) {
 +		printf("Dragon: cannot load Secure Launch trusted app (%d)\n", err);
 +		return err;
 +	}
++
++	/* The page tables must be final before the cache clean and the launch. */
++	qcom_sl_unmap_protected();
 +
 +	/* AUTH may transfer RAM ownership, so clean every U-Boot cache first. */
 +	flush_dcache_all();
@@ -1561,10 +1574,10 @@ index 00000000000..102c1244e1d
 +	.zero 8 * 21
 diff --git c/board/qualcomm/asius-dragon-q6a.env w/board/qualcomm/asius-dragon-q6a.env
 new file mode 100644
-index 00000000000..80e9f537dcc
+index 00000000000..0a71b17c5d5
 --- /dev/null
 +++ w/board/qualcomm/asius-dragon-q6a.env
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,50 @@
 +stdin=serial
 +stdout=serial
 +stderr=serial
@@ -1601,34 +1614,16 @@ index 00000000000..80e9f537dcc
 +			booti ${kernel_addr_r} - ${fdt_addr_r};
 +		fi;
 +	fi
-+vamos_nvme=
-+	setenv vamos_interface nvme;
-+	setenv vamos_device 0;
-+	pci enum && nvme scan && vamosboot nvme 0 &&
-+	if test "${vamos_edl}" = "1"; then edl; else run vamos_load; fi;
-+	vamosboot nvme 0 fail && run vamos_load
-+vamos_ufs=
++vamos_boot=
 +	setenv vamos_interface scsi;
 +	setenv vamos_device 0;
-+	ufs init && scsi scan && vamosboot scsi 0 &&
++	ufs init && vamosscan && vamosboot scsi 0 &&
 +	if test "${vamos_edl}" = "1"; then edl; else run vamos_load; fi;
-+	vamosboot scsi 0 fail && run vamos_load
-+vamos_boot=
-+	if test "${vamos_storage}" = "ufs"; then
-+		run vamos_ufs;
-+		run vamos_nvme;
-+	else
-+		run vamos_nvme;
-+		run vamos_ufs;
-+	fi;
-+	echo vamOS: no bootable NVMe or UFS slot found
++	vamosboot scsi 0 fail && run vamos_load;
++	echo vamOS: no bootable UFS slot found
 +vamos_host_edl=
 +	setenv vamos_normal 0;
-+	if test "${vamos_storage}" = "ufs"; then
-+		ufs init && scsi scan && vamosboot scsi 0 usb-check;
-+	else
-+		pci enum && nvme scan && vamosboot nvme 0 usb-check;
-+	fi;
++	ufs init && vamosscan && vamosboot scsi 0 usb-check;
 +	if test "${vamos_normal}" != "1"; then edl; fi
 +bootcmd=
 +	if edlprobe; then run vamos_host_edl; fi;
@@ -1801,14 +1796,15 @@ index 00000000000..c532615621c
 +);
 diff --git c/cmd/qcom_edl.c w/cmd/qcom_edl.c
 new file mode 100644
-index 00000000000..cbb2d5c4131
+index 00000000000..80d00b96089
 --- /dev/null
 +++ w/cmd/qcom_edl.c
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,162 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/* Qualcomm software-only emergency download reset. */
 +
 +#include <command.h>
++#include <asm/armv8/mmu.h>
 +#include <asm/system.h>
 +#include <linux/arm-smccc.h>
 +#include <linux/kernel.h>
@@ -1949,9 +1945,16 @@ index 00000000000..cbb2d5c4131
 +
 +	ret = qcom_pas_boot((void *)firmware_addr, firmware_size, pas_id,
 +			    region_addr, region_size);
-+	if (ret)
++	if (ret) {
 +		printf("Dragon: PAS %lu boot failed (%d)\n", pas_id, ret);
-+	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
++		return CMD_RET_FAILURE;
++	}
++	/*
++	 * TrustZone now protects the region. U-Boot must not map it: after
++	 * Secure Launch a speculative access would stop the CPU in EL3.
++	 */
++	mmu_change_region_attr(region_addr, region_size, PTE_TYPE_FAULT);
++	return CMD_RET_SUCCESS;
 +}
 +
 +U_BOOT_CMD(
@@ -1961,10 +1964,10 @@ index 00000000000..cbb2d5c4131
 +);
 diff --git c/cmd/vamosboot.c w/cmd/vamosboot.c
 new file mode 100644
-index 00000000000..3aa87e0957f
+index 00000000000..13b3f453eeb
 --- /dev/null
 +++ w/cmd/vamosboot.c
-@@ -0,0 +1,480 @@
+@@ -0,0 +1,474 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/* Redundant vamOS A/B selector compatible with the existing GRUB records. */
 +
@@ -1976,6 +1979,7 @@ index 00000000000..3aa87e0957f
 +#include <linux/errno.h>
 +#include <linux/string.h>
 +#include <malloc.h>
++#include <scsi.h>
 +#include <vsprintf.h>
 +
 +#define VAMOS_ENV_PATH "EFI/vamos/grubenv"
@@ -2251,33 +2255,13 @@ index 00000000000..3aa87e0957f
 +	return ret_a && ret_b ? ret_a : 0;
 +}
 +
-+static void vamos_export_choice(const struct vamos_state *state,
-+				const char *interface, const char *device,
-+				char slot, const char *boot_state_arg)
++static void vamos_export_choice(const struct vamos_state *state, char slot,
++				const char *boot_state_arg)
 +{
 +	char esp[4] = { slot == 'a' ? '1' : '3', '\0' };
 +	char rootpart[4] = { slot == 'a' ? '2' : '4', '\0' };
 +	char slot_string[2] = { slot, '\0' };
 +	const char *root = slot == 'a' ? state->root_a : state->root_b;
-+	char legacy_root[24];
-+
-+	/*
-+	 * Factory and older recovery ESPs used PARTLABEL references. If both
-+	 * supported media are attached on a bench, those labels are duplicated.
-+	 * Keep their metadata readable but bind Linux to the storage U-Boot just
-+	 * selected. New factory images and OTA state use a persistent PARTUUID.
-+	 */
-+	if (!strncmp(root, "PARTLABEL=", 10) && !strcmp(device, "0")) {
-+		if (!strcmp(interface, "nvme")) {
-+			snprintf(legacy_root, sizeof(legacy_root),
-+				 "/dev/nvme0n1p%s", rootpart);
-+			root = legacy_root;
-+		} else if (!strcmp(interface, "scsi")) {
-+			snprintf(legacy_root, sizeof(legacy_root),
-+				 "/dev/sda%s", rootpart);
-+			root = legacy_root;
-+		}
-+	}
 +
 +	env_set("vamos_slot", slot_string);
 +	env_set("vamos_esp", esp);
@@ -2412,7 +2396,7 @@ index 00000000000..3aa87e0957f
 +		slot = chosen->active;
 +	}
 +
-+	vamos_export_choice(chosen, interface, device, slot, boot_state_arg);
++	vamos_export_choice(chosen, slot, boot_state_arg);
 +	chosen->prev_count = chosen->boot_count;
 +	strcpy(chosen->prev_stage, chosen->boot_stage);
 +	strcpy(chosen->prev_slot, chosen->boot_slot);
@@ -2438,6 +2422,19 @@ index 00000000000..3aa87e0957f
 +	       *boot_state_arg ? " (non-stable path)" : "");
 +	return CMD_RET_SUCCESS;
 +}
++
++static int do_vamosscan(struct cmd_tbl *cmdtp, int flag, int argc,
++			char *const argv[])
++{
++	/* "scsi scan" prints three lines for each unit: about 110 ms of console time. */
++	return scsi_scan(false) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
++}
++
++U_BOOT_CMD(
++	vamosscan, 1, 0, do_vamosscan,
++	"scan SCSI devices without the device list",
++	""
++);
 +
 +U_BOOT_CMD(
 +	vamosboot, 4, 0, do_vamosboot,
@@ -2534,60 +2531,11 @@ index 91e3fcc27cb..dbe4d8edbb6 100644
  	}
  
  	return qcom_gate_clk_en(priv, clk->id);
-diff --git c/drivers/iommu/iommu-uclass.c w/drivers/iommu/iommu-uclass.c
-index 31b40e5713a..fbde4363bfa 100644
---- c/drivers/iommu/iommu-uclass.c
-+++ w/drivers/iommu/iommu-uclass.c
-@@ -18,6 +18,7 @@ static int dev_pci_iommu_enable(struct udevice *dev)
- {
- 	struct udevice *parent = dev->parent;
- 	struct udevice *dev_iommu;
-+	const struct iommu_ops *ops;
- 	u32 *iommu_map;
- 	u32 iommu_map_mask, length, phandle, rid, rid_base;
- 	int i, count, len, ret;
-@@ -64,6 +65,16 @@ static int dev_pci_iommu_enable(struct udevice *dev)
- 			return ret;
- 		}
- 		dev->iommu = dev_iommu;
-+		ops = device_get_ops(dev->iommu);
-+		if (ops && ops->connect) {
-+			ret = ops->connect(dev);
-+			if (ret) {
-+				log_err("%s: Failed to connect PCI device '%s' to IOMMU '%s': %d\n",
-+					__func__, dev->name, dev->iommu->name, ret);
-+				free(iommu_map);
-+				return ret;
-+			}
-+		}
- 		break;
- 	}
- 
-@@ -79,8 +90,13 @@ int dev_iommu_enable(struct udevice *dev)
- 	const struct iommu_ops *ops;
- 	int i, count, ret = 0;
- 
--	if (!dev_has_ofnode(dev))
-+	if (!dev_has_ofnode(dev)) {
-+#if CONFIG_IS_ENABLED(PCI)
-+		if (device_is_on_pci_bus(dev))
-+			return dev_pci_iommu_enable(dev);
-+#endif
- 		return 0;
-+	}
- 
- 	count = dev_count_phandle_with_args(dev, "iommus",
- 					    "#iommu-cells", 0);
 diff --git c/drivers/iommu/qcom-hyp-smmu.c w/drivers/iommu/qcom-hyp-smmu.c
-index 5b37c21f66c..0c7c29e3511 100644
+index 5b37c21f66c..39d7e70e206 100644
 --- c/drivers/iommu/qcom-hyp-smmu.c
 +++ w/drivers/iommu/qcom-hyp-smmu.c
-@@ -10,10 +10,12 @@
- #include <cpu_func.h>
- #include <dm.h>
- #include <iommu.h>
-+#include <pci.h>
- #include <linux/bitfield.h>
+@@ -14,6 +14,7 @@
  #include <linux/bug.h>
  #include <linux/list.h>
  #include <linux/err.h>
@@ -2595,7 +2543,7 @@ index 5b37c21f66c..0c7c29e3511 100644
  #include <lmb.h>
  #include <memalign.h>
  #include <asm/io.h>
-@@ -32,6 +34,10 @@
+@@ -32,6 +33,10 @@
  
  #define ARM_SMMU_GR1_CBAR(n) (0x0 + ((n) << 2))
  #define ARM_SMMU_CBAR_TYPE GENMASK(17, 16)
@@ -2606,7 +2554,7 @@ index 5b37c21f66c..0c7c29e3511 100644
  #define ARM_SMMU_CBAR_VMID GENMASK(7, 0)
  enum arm_smmu_cbar_type {
  	CBAR_TYPE_S2_TRANS,
-@@ -45,20 +51,57 @@ enum arm_smmu_cbar_type {
+@@ -45,20 +50,57 @@ enum arm_smmu_cbar_type {
  
  /* Per-CB system control register */
  #define ARM_SMMU_CB_SCTLR 0x0
@@ -2664,7 +2612,7 @@ index 5b37c21f66c..0c7c29e3511 100644
  
  #define ARM_SMMU_GR0_SMR(n) (0x800 + ((n) << 2))
  #define ARM_SMMU_SMR_VALID BIT(31)
-@@ -100,6 +143,8 @@ struct qcom_smmu_priv {
+@@ -100,6 +142,8 @@ struct qcom_smmu_priv {
  	int num_smr;
  	u32 pgshift;
  	u32 cb_pg_offset;
@@ -2673,7 +2621,7 @@ index 5b37c21f66c..0c7c29e3511 100644
  };
  
  struct mmu_dev {
-@@ -127,13 +172,83 @@ struct mmu_dev {
+@@ -127,9 +171,30 @@ struct mmu_dev {
  #define cbx_writel(priv, cbx, offset, value) \
  	smmu_writel(priv, (priv->cb_pg_offset) + cbx, offset, value)
  
@@ -2701,63 +2649,10 @@ index 5b37c21f66c..0c7c29e3511 100644
 +			     << (FIELD_GET(ARM_SMMU_ID1_NUMPAGENDXB, val) + 1);
 +}
 +
-+static int get_pci_stream_id(struct udevice *dev)
-+{
-+	struct udevice *parent = dev->parent;
-+	u32 *iommu_map;
-+	u32 iommu_map_mask, rid, rid_base, sid, length;
-+	int count, len, ret;
-+
-+	while (parent) {
-+		len = dev_read_size(parent, "iommu-map");
-+		if (len > 0)
-+			break;
-+		parent = parent->parent;
-+	}
-+	if (len <= 0)
-+		return -ENOENT;
-+
-+	iommu_map = malloc(len);
-+	if (!iommu_map)
-+		return -ENOMEM;
-+
-+	count = len / sizeof(u32);
-+	ret = dev_read_u32_array(parent, "iommu-map", iommu_map, count);
-+	if (ret) {
-+		free(iommu_map);
-+		return ret;
-+	}
-+
-+	iommu_map_mask = dev_read_u32_default(parent, "iommu-map-mask", ~0);
-+	rid = (dm_pci_get_bdf(dev) >> 8) & iommu_map_mask;
-+	ret = -ENOENT;
-+	for (int i = 0; i < count; i += 4) {
-+		rid_base = iommu_map[i];
-+		length = iommu_map[i + 3];
-+		if (rid < rid_base || rid >= rid_base + length)
-+			continue;
-+
-+		sid = iommu_map[i + 2] + rid - rid_base;
-+		ret = sid;
-+		break;
-+	}
-+
-+	free(iommu_map);
-+	return ret;
-+}
-+
  static int get_stream_id(struct udevice *dev)
  {
  	ofnode node = dev_ofnode(dev);
- 	struct ofnode_phandle_args args;
-+
-+	if (device_is_on_pci_bus(dev))
-+		return get_pci_stream_id(dev);
-+
- 	int count = ofnode_parse_phandle_with_args(node, "iommus",
- 						   "#iommu-cells", 0, 0, &args);
- 
-@@ -177,6 +292,34 @@ static struct mmu_dev *alloc_dev(struct udevice *dev)
+@@ -177,6 +242,34 @@ static struct mmu_dev *alloc_dev(struct udevice *dev)
  	return mmu_dev;
  }
  
@@ -2792,7 +2687,7 @@ index 5b37c21f66c..0c7c29e3511 100644
  /* Find and init the first free context bank */
  static int alloc_cb(struct qcom_smmu_priv *priv)
  {
-@@ -199,13 +342,16 @@ static int alloc_cb(struct qcom_smmu_priv *priv)
+@@ -199,13 +292,16 @@ static int alloc_cb(struct qcom_smmu_priv *priv)
  		      priv->dev->name, i, cbar);
  		type = CBAR_TYPE_S1_TRANS_S2_BYPASS;
  		vmid = 0;
@@ -2813,7 +2708,7 @@ index 5b37c21f66c..0c7c29e3511 100644
  		return i;
  	}
  
-@@ -283,6 +429,14 @@ static int qcom_smmu_connect(struct udevice *dev)
+@@ -283,6 +379,14 @@ static int qcom_smmu_connect(struct udevice *dev)
  	if (priv->disable)
  		return 0;
  
@@ -2828,7 +2723,7 @@ index 5b37c21f66c..0c7c29e3511 100644
  	mdev = alloc_dev(dev);
  	if (IS_ERR(mdev) && PTR_ERR(mdev) != -EEXIST) {
  		printf("%s: %s Couldn't create mmu context\n", __func__,
-@@ -298,23 +452,42 @@ static int qcom_smmu_connect(struct udevice *dev)
+@@ -298,23 +402,42 @@ static int qcom_smmu_connect(struct udevice *dev)
  		return 0;
  	}
  
@@ -2880,7 +2775,7 @@ index 5b37c21f66c..0c7c29e3511 100644
  
  	/* Ensure that our writes went through */
  	mb();
-@@ -347,24 +520,16 @@ static inline void dump_boot_mappings(struct qcom_smmu_priv *priv)
+@@ -347,24 +470,16 @@ static inline void dump_boot_mappings(struct qcom_smmu_priv *priv)
  static int qcom_smmu_probe(struct udevice *dev)
  {
  	struct qcom_smmu_priv *priv;
@@ -3077,519 +2972,8 @@ index a62ae6a2478..896be795752 100644
 +	.of_match = geni_fw_only_ids,
 +	.probe = geni_se_fw_only_probe,
 +};
-diff --git c/drivers/nvme/nvme_pci.c w/drivers/nvme/nvme_pci.c
-index c24f8cf1eb1..cc60bd778c5 100644
---- c/drivers/nvme/nvme_pci.c
-+++ w/drivers/nvme/nvme_pci.c
-@@ -37,12 +37,26 @@ static int nvme_probe(struct udevice *udev)
- 	return nvme_init(udev);
- }
- 
-+static int nvme_remove(struct udevice *udev)
-+{
-+	int ret;
-+
-+	ret = nvme_shutdown(udev);
-+	/* The OS must never inherit an endpoint that can DMA into U-Boot queues. */
-+	dm_pci_clrset_config16(udev, PCI_COMMAND,
-+			       PCI_COMMAND_MASTER | PCI_COMMAND_MEMORY, 0);
-+
-+	return ret;
-+}
-+
- U_BOOT_DRIVER(nvme) = {
- 	.name	= "nvme",
- 	.id	= UCLASS_NVME,
- 	.bind	= nvme_bind,
- 	.probe	= nvme_probe,
-+	.remove	= nvme_remove,
- 	.priv_auto	= sizeof(struct nvme_dev),
-+	.flags	= DM_FLAG_OS_PREPARE,
- };
- 
- struct pci_device_id nvme_supported[] = {
-diff --git c/drivers/pci/pcie_dw_qcom.c w/drivers/pci/pcie_dw_qcom.c
-index ce6b4d97d1d..592c6bff4f6 100644
---- c/drivers/pci/pcie_dw_qcom.c
-+++ w/drivers/pci/pcie_dw_qcom.c
-@@ -22,7 +22,7 @@
- 
- struct qcom_pcie;
- 
--static const struct qcom_pcie_ops {
-+struct qcom_pcie_ops {
- 	int (*config_sid)(struct qcom_pcie *priv);
- };
- 
-@@ -48,7 +48,8 @@ struct qcom_pcie {
- #define PARF_PHY_CTRL				0x40
- #define PARF_PHY_REFCLK				0x4c
- #define PARF_CONFIG_BITS			0x50
--#define PARF_DBI_BASE_ADDR			0x168
-+#define PARF_DBI_BASE_ADDR_V2			0x350
-+#define PARF_DBI_BASE_ADDR_V2_HI		0x354
- #define PARF_MHI_CLOCK_RESET_CTRL		0x174
- #define PARF_AXI_MSTR_WR_ADDR_HALT		0x178
- #define PARF_AXI_MSTR_WR_ADDR_HALT_V2		0x1a8
-@@ -56,9 +57,16 @@ struct qcom_pcie {
- #define PARF_LTSSM				0x1b0
- #define PARF_SID_OFFSET				0x234
- #define PARF_BDF_TRANSLATE_CFG			0x24c
--#define PARF_SLV_ADDR_SPACE_SIZE		0x358
-+#define PARF_SLV_ADDR_SPACE_SIZE_V2		0x358
-+#define PARF_SLV_ADDR_SPACE_SIZE_V2_HI		0x35c
-+#define PARF_ATU_BASE_ADDR			0x634
-+#define PARF_ATU_BASE_ADDR_HI			0x638
- #define PARF_DEVICE_TYPE			0x1000
- #define PARF_BDF_TO_SID_TABLE_N			0x2000
-+#define PARF_BDF_TO_SID_CFG			0x2c00
-+
-+/* PARF_BDF_TO_SID_CFG fields */
-+#define BDF_TO_SID_BYPASS			BIT(0)
- 
- /* ELBI registers */
- #define ELBI_SYS_CTRL				0x04
-@@ -111,7 +119,7 @@ struct qcom_pcie {
- #define PHY_RX0_EQ(x)				FIELD_PREP(GENMASK(26, 24), x)
- 
- /* PARF_SLV_ADDR_SPACE_SIZE register value */
--#define SLV_ADDR_SPACE_SZ			0x10000000
-+#define SLV_ADDR_SPACE_SZ			0x80000000
- 
- /* PARF_MHI_CLOCK_RESET_CTRL register fields */
- #define AHB_CLK_EN				BIT(0)
-@@ -156,8 +164,8 @@ struct qcom_pcie {
- 
- #define PERST_DELAY_US				1000
- 
--#define LINK_WAIT_MAX_RETRIES			10
--#define LINK_WAIT_USLEEP			100000
-+#define LINK_WAIT_MAX_RETRIES			1000
-+#define LINK_WAIT_USLEEP			1000
- 
- #define QCOM_PCIE_CRC8_POLYNOMIAL		(BIT(2) | BIT(1) | BIT(0))
- 
-@@ -222,11 +230,20 @@ static int qcom_pcie_config_sid_1_9_0(struct qcom_pcie *priv)
- 	void *bdf_to_sid_base = priv->parf + PARF_BDF_TO_SID_TABLE_N;
- 	int i, nr_map, size = 0;
- 	u32 smmu_sid_base;
-+	u32 cfg;
- 
- 	dev_read_prop(priv->dw.dev, "iommu-map", &size);
- 	if (!size)
- 		return 0;
- 
-+	/*
-+	 * The table is ignored while bypass is set.  Firmware commonly leaves
-+	 * this clear, but do not depend on its state across cold boots.
-+	 */
-+	cfg = readl(priv->parf + PARF_BDF_TO_SID_CFG);
-+	cfg &= ~BDF_TO_SID_BYPASS;
-+	writel(cfg, priv->parf + PARF_BDF_TO_SID_CFG);
-+
- 	map = malloc(size);
- 	if (!map)
- 		return -ENOMEM;
-@@ -235,8 +252,13 @@ static int qcom_pcie_config_sid_1_9_0(struct qcom_pcie *priv)
- 
- 	nr_map = size / (sizeof(*map));
- 
--	/* Registers need to be zero out first */
--	memset_io(bdf_to_sid_base, 0, CRC8_TABLE_SIZE * sizeof(u32));
-+	/*
-+	 * These are 32-bit registers, not ordinary MMIO RAM.  ARM64 U-Boot's
-+	 * memset_io() uses 64-bit stores, which this PARF block does not accept
-+	 * reliably and leaves corrupt hash buckets behind.
-+	 */
-+	for (i = 0; i < CRC8_TABLE_SIZE; i++)
-+		writel(0, bdf_to_sid_base + i * sizeof(u32));
- 
- 	/* Extract the SMMU SID base from the first entry of iommu-map */
- 	smmu_sid_base = map[0].smmu_sid;
-@@ -247,7 +269,11 @@ static int qcom_pcie_config_sid_1_9_0(struct qcom_pcie *priv)
- 		u32 val;
- 		u8 hash;
- 
--		hash = crc8(QCOM_PCIE_CRC8_POLYNOMIAL, (u8 *)&bdf_be, sizeof(bdf_be));
-+		/* crc8() has the Qualcomm polynomial built in; its first argument is
-+		 * the initial CRC, not the polynomial.  Linux and the hardware start
-+		 * this BDF hash at zero.
-+		 */
-+		hash = crc8(0, (u8 *)&bdf_be, sizeof(bdf_be));
- 
- 		val = readl(bdf_to_sid_base + hash * sizeof(u32));
- 
-@@ -310,6 +336,8 @@ static int qcom_pcie_init_port(struct udevice *dev)
- 	udelay(PERST_DELAY_US);
- 
- 	for (vreg = 0; vreg < NUM_SUPPLIES; ++vreg) {
-+		if (!priv->vregs[vreg])
-+			continue;
- 		ret = regulator_set_enable(priv->vregs[vreg], true);
- 		if (ret && ret != -ENOSYS)
- 			dev_warn(dev, "failed to enable regulator %d (%d)\n", vreg, ret);
-@@ -345,8 +373,18 @@ static int qcom_pcie_init_port(struct udevice *dev)
- 	val &= ~PHY_TEST_PWR_DOWN;
- 	writel(val, priv->parf + PARF_PHY_CTRL);
- 
--	/* change DBI base address */
--	writel(0, priv->parf + PARF_DBI_BASE_ADDR);
-+	/* Program the v2 DBI/ATU windows used by SC7280 PCIe 1.9.0. */
-+	writel(lower_32_bits((uintptr_t)priv->dw.dbi_base),
-+	       priv->parf + PARF_DBI_BASE_ADDR_V2);
-+	writel(upper_32_bits((uintptr_t)priv->dw.dbi_base),
-+	       priv->parf + PARF_DBI_BASE_ADDR_V2_HI);
-+	writel(lower_32_bits((uintptr_t)priv->dw.atu_base),
-+	       priv->parf + PARF_ATU_BASE_ADDR);
-+	writel(upper_32_bits((uintptr_t)priv->dw.atu_base),
-+	       priv->parf + PARF_ATU_BASE_ADDR_HI);
-+	writel(0, priv->parf + PARF_SLV_ADDR_SPACE_SIZE_V2);
-+	writel(SLV_ADDR_SPACE_SZ,
-+	       priv->parf + PARF_SLV_ADDR_SPACE_SIZE_V2_HI);
- 
- 	/* MAC PHY_POWERDOWN MUX DISABLE  */
- 	val = readl(priv->parf + PARF_SYS_CTRL);
-@@ -488,6 +526,7 @@ static int qcom_pcie_probe(struct udevice *dev)
- 
- 	priv->dw.first_busno = dev_seq(dev);
- 	priv->dw.dev = dev;
-+	priv->ops = (struct qcom_pcie_ops *)dev_get_driver_data(dev);
- 
- 	ret = qcom_pcie_parse_dt(dev);
- 	if (ret)
-@@ -515,6 +554,23 @@ static int qcom_pcie_probe(struct udevice *dev)
- 						priv->dw.mem.size);
- }
- 
-+static int qcom_pcie_remove(struct udevice *dev)
-+{
-+	/*
-+	 * The NVMe child has already shut down its queues and disabled bus-master
-+	 * DMA.  Leave the firmware-trained root link active, matching the UEFI
-+	 * ExitBootServices contract used by Linux on this board.  Linux starts its
-+	 * host init by asserting endpoint PERST and then performs the complete PHY
-+	 * and controller reset itself.  Stopping LTSSM while the QMP PHY remains
-+	 * powered leaves this controller in a state from which its block reset can
-+	 * hang until the watchdog fires.
-+	 *
-+	 * LEAVE_PD_ON is equally important: collapsing the PCIe GDSC underneath
-+	 * the active firmware state also makes the first Linux access hang.
-+	 */
-+	return 0;
-+}
-+
- static const struct dm_pci_ops qcom_pcie_ops = {
- 	.read_config	= pcie_dw_read_config,
- 	.write_config	= pcie_dw_write_config,
-@@ -547,5 +603,7 @@ U_BOOT_DRIVER(qcom_dw_pcie) = {
- 	.of_match		= qcom_pcie_ids,
- 	.ops			= &qcom_pcie_ops,
- 	.probe			= qcom_pcie_probe,
-+	.remove			= qcom_pcie_remove,
- 	.priv_auto		= sizeof(struct qcom_pcie),
-+	.flags			= DM_FLAG_OS_PREPARE | DM_FLAG_LEAVE_PD_ON,
- };
-diff --git c/drivers/phy/qcom/phy-qcom-qmp-pcie.c w/drivers/phy/qcom/phy-qcom-qmp-pcie.c
-index 2f6ff259b35..d8e912a1d44 100644
---- c/drivers/phy/qcom/phy-qcom-qmp-pcie.c
-+++ w/drivers/phy/qcom/phy-qcom-qmp-pcie.c
-@@ -23,14 +23,18 @@
- #include <linux/ioport.h>
- 
- #include "phy-qcom-qmp.h"
-+#include "phy-qcom-qmp-pcs-v4.h"
- #include "phy-qcom-qmp-pcs-misc-v3.h"
- #include "phy-qcom-qmp-pcs-v5.h"
- #include "phy-qcom-qmp-pcs-v6.h"
- #include "phy-qcom-qmp-pcs-v6_20.h"
- #include "phy-qcom-qmp-pcs-pcie-v6.h"
- #include "phy-qcom-qmp-pcs-pcie-v6_20.h"
-+#include "phy-qcom-qmp-pcs-pcie-v4.h"
- #include "phy-qcom-qmp-pcie-qhp.h"
-+#include "phy-qcom-qmp-qserdes-com-v4.h"
- #include "phy-qcom-qmp-qserdes-com-v6.h"
-+#include "phy-qcom-qmp-qserdes-txrx-v4.h"
- #include "phy-qcom-qmp-qserdes-txrx-v6.h"
- #include "phy-qcom-qmp-qserdes-txrx-v6_20.h"
- #include "phy-qcom-qmp-qserdes-ln-shrd-v6.h"
-@@ -96,6 +100,13 @@ static const unsigned int pciephy_v5_regs_layout[QPHY_LAYOUT_SIZE] = {
- 	[QPHY_PCS_POWER_DOWN_CONTROL]	= QPHY_V5_PCS_POWER_DOWN_CONTROL,
- };
- 
-+static const unsigned int pciephy_v4_regs_layout[QPHY_LAYOUT_SIZE] = {
-+	[QPHY_SW_RESET]			= QPHY_V4_PCS_SW_RESET,
-+	[QPHY_START_CTRL]		= QPHY_V4_PCS_START_CONTROL,
-+	[QPHY_PCS_STATUS]		= QPHY_V4_PCS_PCS_STATUS1,
-+	[QPHY_PCS_POWER_DOWN_CONTROL]	= QPHY_V4_PCS_POWER_DOWN_CONTROL,
-+};
-+
- static const unsigned int pciephy_v6_regs_layout[QPHY_LAYOUT_SIZE] = {
- 	[QPHY_SW_RESET]			= QPHY_V6_PCS_SW_RESET,
- 	[QPHY_START_CTRL]		= QPHY_V6_PCS_START_CONTROL,
-@@ -514,6 +525,127 @@ static const struct qmp_pcie_init_tbl x1e80100_qmp_gen4x2_pcie_pcs_misc_tbl[] =
- 	QMP_PHY_INIT_CFG(QPHY_PCIE_V6_20_PCS_G4_FOM_EQ_CONFIG5, 0x8a),
- };
- 
-+/* QCM6490 uses the SM8250 generation-3 x2 PCIe PHY for its NVMe port. */
-+static const struct qmp_pcie_init_tbl sm8250_qmp_pcie_serdes_tbl[] = {
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_SYSCLK_EN_SEL, 0x08),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_CLK_SELECT, 0x34),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_CORECLK_DIV_MODE1, 0x08),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_PLL_IVCO, 0x0f),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_LOCK_CMP_EN, 0x42),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_VCO_TUNE1_MODE0, 0x24),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_VCO_TUNE2_MODE1, 0x03),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_VCO_TUNE1_MODE1, 0xb4),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_VCO_TUNE_MAP, 0x02),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_BIN_VCOCAL_HSCLK_SEL, 0x11),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_DEC_START_MODE0, 0x82),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_DIV_FRAC_START3_MODE0, 0x03),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_DIV_FRAC_START2_MODE0, 0x55),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_DIV_FRAC_START1_MODE0, 0x55),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_LOCK_CMP2_MODE0, 0x1a),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_LOCK_CMP1_MODE0, 0x0a),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_DEC_START_MODE1, 0x68),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_DIV_FRAC_START3_MODE1, 0x02),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_DIV_FRAC_START2_MODE1, 0xaa),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_DIV_FRAC_START1_MODE1, 0xab),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_LOCK_CMP2_MODE1, 0x34),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_LOCK_CMP1_MODE1, 0x14),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_HSCLK_SEL, 0x01),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_CP_CTRL_MODE0, 0x06),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_PLL_RCTRL_MODE0, 0x16),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_PLL_CCTRL_MODE0, 0x36),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_CP_CTRL_MODE1, 0x06),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_PLL_RCTRL_MODE1, 0x16),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_PLL_CCTRL_MODE1, 0x36),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_BIN_VCOCAL_CMP_CODE2_MODE0, 0x1e),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_BIN_VCOCAL_CMP_CODE1_MODE0, 0xca),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_BIN_VCOCAL_CMP_CODE2_MODE1, 0x18),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_BIN_VCOCAL_CMP_CODE1_MODE1, 0xa2),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_SSC_EN_CENTER, 0x01),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_SSC_PER1, 0x31),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_SSC_PER2, 0x01),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_SSC_STEP_SIZE1_MODE0, 0xde),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_SSC_STEP_SIZE2_MODE0, 0x07),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_SSC_STEP_SIZE1_MODE1, 0x4c),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_SSC_STEP_SIZE2_MODE1, 0x06),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_COM_CLK_ENABLE1, 0x90),
-+};
-+
-+static const struct qmp_pcie_init_tbl sm8250_qmp_pcie_tx_tbl[] = {
-+	QMP_PHY_INIT_CFG(QSERDES_V4_TX_RCV_DETECT_LVL_2, 0x12),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_TX_LANE_MODE_1, 0x35),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_TX_RES_CODE_LANE_OFFSET_TX, 0x11),
-+};
-+
-+static const struct qmp_pcie_init_tbl sm8250_qmp_pcie_rx_tbl[] = {
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_UCDR_FO_GAIN, 0x0c),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_UCDR_SO_GAIN, 0x03),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_GM_CAL, 0x1b),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_IDAC_TSETTLE_HIGH, 0x00),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_IDAC_TSETTLE_LOW, 0xc0),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_AUX_DATA_TCOARSE_TFINE, 0x30),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_VGA_CAL_CNTRL1, 0x04),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_VGA_CAL_CNTRL2, 0x07),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_UCDR_SO_SATURATION_AND_ENABLE, 0x7f),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_UCDR_PI_CONTROLS, 0x70),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_EQU_ADAPTOR_CNTRL2, 0x0e),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_EQU_ADAPTOR_CNTRL3, 0x4a),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_EQU_ADAPTOR_CNTRL4, 0x0f),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_SIGDET_CNTRL, 0x03),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_SIGDET_ENABLES, 0x1c),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_SIGDET_DEGLITCH_CNTRL, 0x1e),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_EQ_OFFSET_ADAPTOR_CNTRL1, 0x17),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_10_LOW, 0xd4),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_10_HIGH, 0x54),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_10_HIGH2, 0xdb),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_10_HIGH3, 0x3b),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_10_HIGH4, 0x31),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_01_LOW, 0x24),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_00_HIGH2, 0xff),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_00_HIGH3, 0x7f),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_DCC_CTRL1, 0x0c),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_01_HIGH, 0xe4),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_01_HIGH2, 0xec),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_01_HIGH3, 0x3b),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_01_HIGH4, 0x36),
-+};
-+
-+static const struct qmp_pcie_init_tbl sm8250_qmp_pcie_pcs_tbl[] = {
-+	QMP_PHY_INIT_CFG(QPHY_V4_PCS_P2U3_WAKEUP_DLY_TIME_AUXCLK_L, 0x01),
-+	QMP_PHY_INIT_CFG(QPHY_V4_PCS_RX_SIGDET_LVL, 0x77),
-+	QMP_PHY_INIT_CFG(QPHY_V4_PCS_RATE_SLEW_CNTRL1, 0x0b),
-+};
-+
-+static const struct qmp_pcie_init_tbl sm8250_qmp_pcie_pcs_misc_tbl[] = {
-+	QMP_PHY_INIT_CFG(QPHY_V4_PCS_PCIE_OSC_DTCT_ACTIONS, 0x00),
-+	QMP_PHY_INIT_CFG(QPHY_V4_PCS_PCIE_L1P1_WAKEUP_DLY_TIME_AUXCLK_L, 0x01),
-+	QMP_PHY_INIT_CFG(QPHY_V4_PCS_PCIE_L1P2_WAKEUP_DLY_TIME_AUXCLK_L, 0x01),
-+	QMP_PHY_INIT_CFG(QPHY_V4_PCS_PCIE_PRESET_P6_P7_PRE, 0x33),
-+	QMP_PHY_INIT_CFG(QPHY_V4_PCS_PCIE_PRESET_P10_PRE, 0x00),
-+	QMP_PHY_INIT_CFG(QPHY_V4_PCS_PCIE_PRESET_P10_POST, 0x58),
-+	QMP_PHY_INIT_CFG(QPHY_V4_PCS_PCIE_ENDPOINT_REFCLK_DRIVE, 0xc1),
-+};
-+
-+static const struct qmp_pcie_init_tbl sm8250_qmp_gen3x2_pcie_tx_tbl[] = {
-+	QMP_PHY_INIT_CFG(QSERDES_V4_TX_PI_QEC_CTRL, 0x20),
-+};
-+
-+static const struct qmp_pcie_init_tbl sm8250_qmp_gen3x2_pcie_rx_tbl[] = {
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_EQU_ADAPTOR_CNTRL1, 0x04),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_00_LOW, 0xbf),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_00_HIGH4, 0x15),
-+	QMP_PHY_INIT_CFG(QSERDES_V4_RX_DFE_CTLE_POST_CAL_OFFSET, 0x38),
-+};
-+
-+static const struct qmp_pcie_init_tbl sm8250_qmp_gen3x2_pcie_pcs_tbl[] = {
-+	QMP_PHY_INIT_CFG(QPHY_V4_PCS_REFGEN_REQ_CONFIG1, 0x05),
-+	QMP_PHY_INIT_CFG(QPHY_V4_PCS_EQ_CONFIG2, 0x0f),
-+};
-+
-+static const struct qmp_pcie_init_tbl sm8250_qmp_gen3x2_pcie_pcs_misc_tbl[] = {
-+	QMP_PHY_INIT_CFG(QPHY_V4_PCS_PCIE_POWER_STATE_CONFIG2, 0x0d),
-+	QMP_PHY_INIT_CFG(QPHY_V4_PCS_PCIE_POWER_STATE_CONFIG4, 0x07),
-+};
-+
- struct qmp_pcie_offsets {
- 	u16 serdes;
- 	u16 pcs;
-@@ -549,6 +681,8 @@ struct qmp_pcie_cfg {
- 
- 	/* Main init sequence for PHY blocks - serdes, tx, rx, pcs */
- 	const struct qmp_pcie_cfg_tbls tbls;
-+	/* Root-complex mode and lane-count overrides applied after tbls. */
-+	const struct qmp_pcie_cfg_tbls *tbls_rc;
- 
- 	/* regulators to be requested */
- 	const char * const *vreg_list;
-@@ -649,6 +783,16 @@ static const struct qmp_pcie_offsets qmp_pcie_offsets_v5 = {
- 	.rx2		= 0x1800,
- };
- 
-+static const struct qmp_pcie_offsets qmp_pcie_offsets_v4x2 = {
-+	.serdes		= 0,
-+	.pcs		= 0x0a00,
-+	.pcs_misc	= 0x0e00,
-+	.tx		= 0x0200,
-+	.rx		= 0x0400,
-+	.tx2		= 0x0600,
-+	.rx2		= 0x0800,
-+};
-+
- static const struct qmp_pcie_offsets qmp_pcie_offsets_v6_20 = {
- 	.serdes		= 0x1000,
- 	.pcs		= 0x1200,
-@@ -687,6 +831,40 @@ static const struct qmp_pcie_cfg sm8550_qmp_gen3x2_pciephy_cfg = {
- 	.phy_status		= PHYSTATUS,
- };
- 
-+static const struct qmp_pcie_cfg sm8250_qmp_gen3x2_pciephy_cfg = {
-+	.lanes			= 2,
-+	.offsets		= &qmp_pcie_offsets_v4x2,
-+	.tbls = {
-+		.serdes		= sm8250_qmp_pcie_serdes_tbl,
-+		.serdes_num	= ARRAY_SIZE(sm8250_qmp_pcie_serdes_tbl),
-+		.tx		= sm8250_qmp_pcie_tx_tbl,
-+		.tx_num		= ARRAY_SIZE(sm8250_qmp_pcie_tx_tbl),
-+		.rx		= sm8250_qmp_pcie_rx_tbl,
-+		.rx_num		= ARRAY_SIZE(sm8250_qmp_pcie_rx_tbl),
-+		.pcs		= sm8250_qmp_pcie_pcs_tbl,
-+		.pcs_num	= ARRAY_SIZE(sm8250_qmp_pcie_pcs_tbl),
-+		.pcs_misc	= sm8250_qmp_pcie_pcs_misc_tbl,
-+		.pcs_misc_num	= ARRAY_SIZE(sm8250_qmp_pcie_pcs_misc_tbl),
-+	},
-+	.tbls_rc = &(const struct qmp_pcie_cfg_tbls) {
-+		.tx		= sm8250_qmp_gen3x2_pcie_tx_tbl,
-+		.tx_num		= ARRAY_SIZE(sm8250_qmp_gen3x2_pcie_tx_tbl),
-+		.rx		= sm8250_qmp_gen3x2_pcie_rx_tbl,
-+		.rx_num		= ARRAY_SIZE(sm8250_qmp_gen3x2_pcie_rx_tbl),
-+		.pcs		= sm8250_qmp_gen3x2_pcie_pcs_tbl,
-+		.pcs_num	= ARRAY_SIZE(sm8250_qmp_gen3x2_pcie_pcs_tbl),
-+		.pcs_misc	= sm8250_qmp_gen3x2_pcie_pcs_misc_tbl,
-+		.pcs_misc_num	= ARRAY_SIZE(sm8250_qmp_gen3x2_pcie_pcs_misc_tbl),
-+	},
-+	.reset_list		= sdm845_pciephy_reset_l,
-+	.num_resets		= ARRAY_SIZE(sdm845_pciephy_reset_l),
-+	.vreg_list		= qmp_phy_vreg_l,
-+	.num_vregs		= ARRAY_SIZE(qmp_phy_vreg_l),
-+	.regs			= pciephy_v4_regs_layout,
-+	.pwrdn_ctrl		= SW_PWRDN | REFCLK_DRV_DSBL,
-+	.phy_status		= PHYSTATUS,
-+};
-+
- static const struct qmp_pcie_cfg sm8550_qmp_gen4x2_pciephy_cfg = {
- 	.lanes = 2,
- 
-@@ -802,9 +980,10 @@ static void qmp_pcie_configure(void __iomem *base,
- 	qmp_pcie_configure_lane(base, tbl, num, 0xff);
- }
- 
--static void qmp_pcie_init_registers(struct qmp_pcie_priv *qmp, const struct qmp_pcie_cfg *cfg)
-+static void qmp_pcie_init_tbls(struct qmp_pcie_priv *qmp,
-+			       const struct qmp_pcie_cfg_tbls *tbls)
- {
--	const struct qmp_pcie_cfg_tbls *tbls = &cfg->tbls;
-+	const struct qmp_pcie_cfg *cfg = qmp->cfg;
- 	void __iomem *serdes = qmp->serdes;
- 	void __iomem *tx = qmp->tx;
- 	void __iomem *rx = qmp->rx;
-@@ -830,6 +1009,14 @@ static void qmp_pcie_init_registers(struct qmp_pcie_priv *qmp, const struct qmp_
- 	qmp_pcie_configure(ln_shrd, tbls->ln_shrd, tbls->ln_shrd_num);
- }
- 
-+static void qmp_pcie_init_registers(struct qmp_pcie_priv *qmp,
-+				    const struct qmp_pcie_cfg *cfg)
-+{
-+	qmp_pcie_init_tbls(qmp, &cfg->tbls);
-+	if (cfg->tbls_rc)
-+		qmp_pcie_init_tbls(qmp, cfg->tbls_rc);
-+}
-+
- static int qmp_pcie_do_reset(struct qmp_pcie_priv *qmp)
- {
- 	const struct qmp_pcie_cfg *cfg = qmp->cfg;
-@@ -867,6 +1054,8 @@ static int qmp_pcie_power_on(struct phy *phy)
- 	int ret, i;
- 
- 	for (i = 0; i < qmp->vreg_count; i++) {
-+		if (!qmp->vregs[i])
-+			continue;
- 		ret = regulator_set_enable(qmp->vregs[i], true);
- 		if (ret && ret != -ENOSYS)
- 			dev_err(phy->dev, "failed to enable regulator %d (%d)\n", i, ret);
-@@ -945,7 +1134,8 @@ static int qmp_pcie_vreg_init(struct udevice *dev, struct qmp_pcie_priv *qmp)
- 		if (ret)
- 			dev_warn(dev, "failed to get regulator %d (%d)\n", vreg, ret);
- 
--		regulator_set_enable(qmp->vregs[vreg], true);
-+		if (qmp->vregs[vreg])
-+			regulator_set_enable(qmp->vregs[vreg], true);
- 	}
- 
- 	return 0;
-@@ -998,6 +1188,9 @@ static int qmp_pcie_clk_init(struct udevice *dev, struct qmp_pcie_priv *qmp)
- 
- 	for (i = 0; i < num; i++) {
- 		ret = clk_get_by_name(dev, qmp_pciephy_clk_l[i], &qmp->clks[i]);
-+		/* V4 bindings called the PHY rate-change clock "refgen". */
-+		if (ret && !strcmp(qmp_pciephy_clk_l[i], "rchng"))
-+			ret = clk_get_by_name(dev, "refgen", &qmp->clks[i]);
- 		/* Ignore failure to get ref clock */
- 		if (ret && strcmp(qmp_pciephy_clk_l[i], "ref") != 0) {
- 			dev_err(dev, "failed to get clock %d\n", i);
-@@ -1097,6 +1290,9 @@ static struct phy_ops qmp_pcie_ops = {
- 
- static const struct udevice_id qmp_pcie_ids[] = {
- 	{
-+		.compatible = "qcom,sm8250-qmp-gen3x2-pcie-phy",
-+		.data = (ulong)&sm8250_qmp_gen3x2_pciephy_cfg,
-+	}, {
- 		.compatible = "qcom,sm8550-qmp-gen3x2-pcie-phy",
- 		.data = (ulong)&sm8550_qmp_gen3x2_pciephy_cfg,
- 	}, {
 diff --git c/drivers/power/domain/qcom-rpmhpd.c w/drivers/power/domain/qcom-rpmhpd.c
-index f51bc9a4bbb..46711298023 100644
+index f51bc9a4bbb..6101768cdcd 100644
 --- c/drivers/power/domain/qcom-rpmhpd.c
 +++ w/drivers/power/domain/qcom-rpmhpd.c
 @@ -50,6 +50,42 @@ struct rpmhpd_desc {
@@ -3639,7 +3023,7 @@ index f51bc9a4bbb..46711298023 100644
  	.num_pds = ARRAY_SIZE(sa8775p_rpmhpds),
  };
  
-+/* SC7280 / QCS6490 RPMH power domains used by GCC, SMMU, PCIe and UFS. */
++/* SC7280 / QCS6490 RPMH power domains used by GCC, SMMU and UFS. */
 +static struct rpmhpd *sc7280_rpmhpds[] = {
 +	[SC7280_CX] = &cx,
 +	[SC7280_CX_AO] = &cx_ao,

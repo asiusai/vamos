@@ -27,7 +27,7 @@ if [[ ! -e "$RESET_MARKER" ]] || ! mountpoint -q /data; then
 fi
 
 data_source=$(readlink -f "$(findmnt -n -o SOURCE /data)")
-if [[ "$data_source" != /dev/nvme0n1p5 ]]; then
+if [[ "$data_source" != /dev/sda5 ]]; then
   echo "reset: refusing unexpected userdata source: $data_source" >&2
   exit 1
 fi

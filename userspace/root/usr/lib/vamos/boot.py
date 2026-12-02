@@ -7,6 +7,7 @@ import contextlib
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -43,11 +44,38 @@ BOOT_HEALTH_DEADLINE = 180
 WATCHDOG_START_DEADLINE = 30
 WATCHDOG_STOP_DEADLINE = 5
 VERSION_FILE = Path("/VERSION")
-PYTHON = "/usr/bin/python3"
 
 
 def is_trial_boot() -> bool:
   return "vamos.trial=1" in cmdline().split()
+
+
+def spawn_watchdog() -> int:
+  """Continue as the watchdog in a forked child. Return the child's process ID."""
+  pid = os.fork()
+  if pid:
+    return pid
+  # The child keeps the loaded interpreter. A second Python start cost 0.3 s of
+  # boot time before stage 1 could continue.
+  status = 1
+  try:
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for descriptor in (0, 1, 2):
+      os.dup2(null, descriptor)
+    for name in os.listdir("/proc/self/fd"):
+      if int(name) > 2:
+        with contextlib.suppress(OSError):
+          os.close(int(name))
+    watchdog()
+    status = 0
+  finally:
+    os._exit(status)
+
+
+def watchdog_exited(pid: int) -> bool:
+  finished, _status = os.waitpid(pid, os.WNOHANG)
+  return finished == pid
 
 
 def start_watchdog() -> None:
@@ -58,33 +86,28 @@ def start_watchdog() -> None:
   WATCHDOG_PID_FILE.unlink(missing_ok=True)
   WATCHDOG_READY_MARKER.unlink(missing_ok=True)
   WATCHDOG_DISARMED_MARKER.unlink(missing_ok=True)
-  WATCHDOG_LOG.write_text(f"boot watchdog launcher starting with {PYTHON}\n")
-  process = subprocess.Popen(
-    [PYTHON, "/usr/bin/vamos-boot", "watchdog"],
-    stdin=subprocess.DEVNULL,
-    stdout=subprocess.DEVNULL,
-    stderr=subprocess.DEVNULL,
-    start_new_session=True,
-    close_fds=True,
-  )
+  WATCHDOG_LOG.write_text("boot watchdog launcher starting\n")
+  pid = spawn_watchdog()
   with WATCHDOG_LOG.open("a") as output:
-    output.write(f"boot watchdog child {process.pid} launched\n")
+    output.write(f"boot watchdog child {pid} launched\n")
   deadline = time.monotonic() + WATCHDOG_START_DEADLINE
   while time.monotonic() < deadline:
-    if process.poll() is not None:
+    if watchdog_exited(pid):
       raise UpdateError(f"boot watchdog exited during startup; see {WATCHDOG_LOG}")
     if WATCHDOG_READY_MARKER.exists():
       return
     time.sleep(0.05)
   with WATCHDOG_LOG.open("a") as output:
-    output.write(f"boot watchdog child {process.pid} did not become ready\n")
+    output.write(f"boot watchdog child {pid} did not become ready\n")
     for detail in ("status", "wchan", "cmdline"):
       with contextlib.suppress(OSError):
-        value = Path(f"/proc/{process.pid}/{detail}").read_text(errors="replace")
-        output.write(f"/proc/{process.pid}/{detail}:\n{value}\n")
-  process.terminate()
-  with contextlib.suppress(subprocess.TimeoutExpired):
-    process.wait(timeout=5)
+        value = Path(f"/proc/{pid}/{detail}").read_text(errors="replace")
+        output.write(f"/proc/{pid}/{detail}:\n{value}\n")
+  with contextlib.suppress(ProcessLookupError):
+    os.kill(pid, signal.SIGTERM)
+  stop = time.monotonic() + 5
+  while time.monotonic() < stop and not watchdog_exited(pid):
+    time.sleep(0.05)
   raise UpdateError(f"boot watchdog did not become ready; see {WATCHDOG_LOG}")
 
 
@@ -230,25 +253,29 @@ def commit() -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
   parser = argparse.ArgumentParser(description="vamOS boot supervision and diagnostics")
-  parser.add_argument("command", choices=("early", "watchdog", "diagnose", "status", "reconcile", "commit"))
+  # Several commands share one interpreter start: each start costs boot time.
+  parser.add_argument("command", nargs="+",
+                      choices=("early", "watchdog", "diagnose", "status", "reconcile", "commit"))
   args = parser.parse_args(argv)
-  try:
-    if args.command == "early":
-      start_watchdog()
-    elif args.command == "watchdog":
-      watchdog()
-    elif args.command == "diagnose":
-      bootdiag.diagnose("userspace")
-    elif args.command == "status":
-      print(json.dumps(bootdiag.status(), indent=2))
-    elif args.command == "reconcile":
-      reconcile()
-    elif args.command == "commit":
-      commit()
-    return 0
-  except Exception as exc:
-    print(f"vamos-boot: ERROR: {exc}", file=sys.stderr)
-    return 1
+  result = 0
+  for command in args.command:
+    try:
+      if command == "early":
+        start_watchdog()
+      elif command == "watchdog":
+        watchdog()
+      elif command == "diagnose":
+        bootdiag.diagnose("userspace")
+      elif command == "status":
+        print(json.dumps(bootdiag.status(), indent=2))
+      elif command == "reconcile":
+        reconcile()
+      elif command == "commit":
+        commit()
+    except Exception as exc:
+      print(f"vamos-boot: ERROR: {command}: {exc}", file=sys.stderr)
+      result = 1
+  return result
 
 
 if __name__ == "__main__":

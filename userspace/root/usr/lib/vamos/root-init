@@ -22,7 +22,6 @@ mountpoint -q /run || mount -t tmpfs run /run -o mode=0755,nosuid,nodev
 root_device="$(findmnt -n -o SOURCE /)"
 disk="$(lsblk -n -o PKNAME "$root_device")"
 case "$disk" in
-    nvme[0-9]*n[0-9]*) userdata="/dev/${disk}p5" ;;
     sd[a-z]*) userdata="/dev/${disk}5" ;;
     *) echo "ERROR: unsupported root storage: $root_device"; exit 1 ;;
 esac

@@ -3,23 +3,30 @@
 
 # Copy services to writable location (runsv needs to create supervise/ dirs)
 mkdir -p /run/runit/service
+set --
 for svc in /etc/runit/runsvdir/default/*; do
     [ -L "$svc" ] || continue
-    name=$(basename "$svc")
-    target=$(readlink "$svc")
 
     # The image is also booted under QEMU. Do not supervise a serial getty for
     # a UART that is absent on the current machine; agetty otherwise restarts
     # every five seconds forever.
-    case "$name" in
+    case "${svc##*/}" in
         agetty-ttyAMA0) [ -c /dev/ttyAMA0 ] || continue ;;
         agetty-ttyMSM0) [ -c /dev/ttyMSM0 ] || continue ;;
     esac
 
-    # Copy the actual service directory (not symlink) to /run
-    rm -rf "/run/runit/service/$name"
-    cp -a "$target" "/run/runit/service/$name"
+    # The trailing slash selects the actual service directory, not the symlink.
+    set -- "$@" "$svc/"
 done
+# A restarted stage 2 finds the earlier copies. Remove them: they hold wrapped run files.
+if [ -n "$(ls -A /run/runit/service)" ]; then
+    for svc in "$@"; do
+        svc=${svc%/}
+        rm -rf "/run/runit/service/${svc##*/}"
+    done
+fi
+# One cp call for all services: a process start for each service costs 0.3 s in total.
+[ $# -eq 0 ] || cp -a "$@" /run/runit/service/
 
 # /data/continue.sh is the complete opt-in to the driving workload. A bare
 # vamOS installation never starts openpilot, its recovery clone, or the
@@ -46,5 +53,8 @@ ln -sf /run/runit/service /var/service
 # Create utmp file for agetty
 touch /var/run/utmp
 
-# Just run runsvdir - keep it simple
+# runsvdir waits one second when the service directory changed in the current
+# second. All changes are complete here: give the directory an old time.
+touch -d @1 /run/runit/service
+
 exec runsvdir -P /var/service

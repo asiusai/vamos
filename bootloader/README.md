@@ -68,17 +68,29 @@ Restore it with:
 ./tools/flash/uboot-local.sh --restore-stock
 ```
 
-The fast path samples the UFS connector's active-low card-detect GPIO and
-initializes that product variant's storage first. UFS devices therefore avoid
-the absent PCIe link timeout, while NVMe devices avoid probing UFS. The other
-backend remains a recovery fallback. U-Boot then reads the existing redundant
+The fast path initializes UFS, the only supported boot storage. U-Boot has no
+PCIe or NVMe support. U-Boot then reads the existing redundant
 `EFI/vamos/grubenv` records, persists a trial attempt before Linux, and boots a
 raw arm64 `Image` plus the slot DTB. This deliberately keeps the current OTA
 state format readable by both U-Boot and the old GRUB/UEFI path during rollout.
 
 U-Boot loads `adsp.mbn`, `cdsp.mbn` and `qupv3fw.elf` from the selected ESP's
 `EFI/vamos` directory. Initialize GENI firmware before the Secure Launch EL2 handoff.
-This ordering avoids the cold-start reset observed on Dragon.
+
+U-Boot must not map memory that TrustZone protects. An access to it stops the CPU in EL3 with no report.
+Under the hypervisor, stage 2 keeps speculative and prefetch accesses away from that memory. After Secure Launch nothing does.
+Before the launch, U-Boot therefore unmaps the hypervisor, XBL, AOP, CPUCP, and TrustZone ranges.
+The PAS boot command unmaps each DSP region after its start. The ranges follow the no-map nodes of the Linux device tree.
+The command database and SMEM stay mapped. Update the table in `secure_launch.c` when these device-tree ranges change.
+Without the unmap, U-Boot went silent just after the launch in 5 to 12 percent of boots.
+The earlier stalls inside the launch call are probably the same event; that is not separately confirmed.
+
+The console sends each character at line rate before U-Boot continues: 87 microseconds per character at 115200 baud.
+PAS, ACPI, and QSEE calls therefore print only when they fail, and the boot script scans UFS with `vamosscan`,
+which omits the unit list of `scsi scan`. This saved 0.25 s per boot. Keep new boot-path messages short.
+
+XBL enters U-Boot with the MMU and the caches off. At entry, U-Boot maps the first 4 GiB in 1 GiB blocks and turns on the MMU and both caches.
+`enable_caches()` replaces that map after relocation. This cut the time before relocation from 0.65 s to 0.14 s.
 U-Boot does not read the OS filesystem. EROFS compression
 therefore needs only a Linux decoder. `./vamos build esp` includes the same
 pinned DSP firmware used by the Linux runtime.
@@ -195,8 +207,8 @@ specific; missing data is reported as unavailable and zero watchdog flags do
 not establish that no watchdog reset occurred. Additional EDL/Firehose resets
 can replace hardware reset evidence before Linux starts.
 
-At a U-Boot prompt, `vamosboot scsi 0 status` reads the persisted stages on UFS;
-use `nvme 0` for NVMe. `vamosboot ... kernel` records the handoff stage and is
+At a U-Boot prompt, `vamosboot scsi 0 status` reads the persisted stages on UFS.
+`vamosboot ... kernel` records the handoff stage and is
 normally called by the boot script.
 
 UART remains an optional diagnostic route: `run vamos_boot` at the U-Boot

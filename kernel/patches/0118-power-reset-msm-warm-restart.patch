@@ -1,0 +1,97 @@
+From: Asius <dev@asius.ai>
+Subject: [PATCH] power: reset: msm: release PS_HOLD for warm restarts
+
+TrustZone on Dragon Q6A turns each PSCI system reset into a PMIC hard reset.
+The hard reset drops USB VBUS for a moment, which can stop an attached USB
+bridge. With qcom,warm-restart-only, the PS_HOLD driver handles a restart in
+reboot mode "warm" before PSCI. The PMIC then makes a warm reset and keeps
+its regulators on. Firmware keeps every other restart and power-off.
+See kernel/README.md for provenance and scope.
+
+---
+diff --git a/Documentation/devicetree/bindings/power/reset/qcom,pshold.yaml b/Documentation/devicetree/bindings/power/reset/qcom,pshold.yaml
+index 527962d..1d14563 100644
+--- a/Documentation/devicetree/bindings/power/reset/qcom,pshold.yaml
++++ b/Documentation/devicetree/bindings/power/reset/qcom,pshold.yaml
+@@ -21,6 +21,13 @@ properties:
+   reg:
+     maxItems: 1
+ 
++  qcom,warm-restart-only:
++    description:
++      Release PS_HOLD only for a restart in reboot mode "warm" without a
++      command. Firmware handles every other restart and power-off. Use this
++      when firmware turns each PSCI reset into a PMIC hard reset.
++    type: boolean
++
+ required:
+   - compatible
+   - reg
+diff --git a/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts b/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+index 3a7c41c..7026c58 100644
+--- a/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
++++ b/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+@@ -980,6 +980,18 @@
+ 	status = "disabled";
+ };
+ 
++&soc {
++	/*
++	 * A PSCI reset is a PMIC hard reset here. It drops USB VBUS for a
++	 * moment. Reboot mode "warm" releases PS_HOLD directly instead.
++	 */
++	restart@c264000 {
++		compatible = "qcom,pshold";
++		reg = <0x0 0x0c264000 0x0 0x4>;
++		qcom,warm-restart-only;
++	};
++};
++
+ &sound {
+ 	compatible = "qcom,qcs6490-rb3gen2-sndcard";
+ 	model = "QCS6490-Radxa-Dragon-Q6A";
+diff --git a/drivers/power/reset/msm-poweroff.c b/drivers/power/reset/msm-poweroff.c
+index c7eb6dc..385a9c6 100644
+--- a/drivers/power/reset/msm-poweroff.c
++++ b/drivers/power/reset/msm-poweroff.c
+@@ -9,6 +9,7 @@
+ #include <linux/io.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/property.h>
+ #include <linux/module.h>
+ #include <linux/reboot.h>
+ #include <linux/pm.h>
+@@ -23,12 +24,32 @@ static int do_msm_poweroff(struct sys_off_data *data)
+ 	return NOTIFY_DONE;
+ }
+ 
++/*
++ * TrustZone turns each PSCI system reset into a PMIC hard reset. That reset
++ * turns the regulators off for a moment. A direct PS_HOLD release keeps the
++ * PMIC's boot-time response, a warm reset with the regulators on.
++ */
++static int do_msm_warm_restart(struct sys_off_data *data)
++{
++	if (data->mode != REBOOT_WARM || data->cmd)
++		return NOTIFY_DONE;
++
++	return do_msm_poweroff(data);
++}
++
+ static int msm_restart_probe(struct platform_device *pdev)
+ {
+ 	msm_ps_hold = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(msm_ps_hold))
+ 		return PTR_ERR(msm_ps_hold);
+ 
++	/* Run before PSCI. Firmware keeps every other restart and power-off. */
++	if (device_property_read_bool(&pdev->dev, "qcom,warm-restart-only"))
++		return devm_register_sys_off_handler(&pdev->dev,
++						     SYS_OFF_MODE_RESTART,
++						     SYS_OFF_PRIO_HIGH,
++						     do_msm_warm_restart, NULL);
++
+ 	devm_register_sys_off_handler(&pdev->dev, SYS_OFF_MODE_RESTART,
+ 				      128, do_msm_poweroff, NULL);
+ 

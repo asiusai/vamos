@@ -166,6 +166,39 @@ A deliberate stop or supervisor exit skips that delay. A stop during backoff can
 This changes shutdown timing, not cold startup. Other service cleanup actions remain in their own finish handlers.
 Run `python3 -m unittest tools.test_service_finish` with runit installed to test the real supervisor behavior.
 
+## Start-up time
+
+Asius v0 boots from UFS only. The kernel has no NVMe driver, and the device tree disables PCIe1, the M.2 slot.
+The wait for the absent PCIe1 link delayed the root filesystem by 0.3 to 0.7 s.
+The three OS04C10 sensors probe asynchronously, so the UFS host does not wait for them.
+
+A Python start costs 0.07 s on Dragon, and an import of `vamos.update` 0.3 s more. Keep both out of the boot path:
+
+- `vamos-boot early` forks the boot watchdog. It does not start a second interpreter.
+- Stage 1 runs `vamos-boot diagnose reconcile` as one command.
+- Boot commands do not import the HTTP client. `tools.update.test_vamos_update` tests this.
+- Stage 1 skips `vamos-update expand` while `/data/.vamos-userdata-geometry` matches the disk and userdata sizes.
+- `03-hypervisor.sh` answers in shell when `/dev/kvm` exists.
+- Each service enters its resource group through a shell wrapper that `vamos-resources prepare` writes. Python handles failures only.
+
+Other rules:
+
+- A subshell of the wrapper moves the service into its group. A process that moves itself keeps the cgroup lock while it changes CPUs.
+- Stage 1 mounts cgroup v2 with `favordynmods`. About 40 services move at the same time; without the option every exec waits for them.
+- Stage 2 copies all services with one `cp` call.
+- Stage 2 gives the service directory an old time. `runsvdir` sleeps one second when the directory changed in the current second.
+- A one-shot service calls `sv down`. A `down` marker alone lets `runsv` restart it each second.
+- Stage 1 loads the radio modules in the background.
+- Stage 1 does not walk the home and data trees. A background job at idle priority repairs files with a wrong owner.
+  `/data/params` is small and stays in the boot path.
+- Shutdown makes userdata read-only after the root overlay. The next boot then mounts it without a journal replay.
+
+Find the next cost with a command trace: add `exec 9>/dev/kmsg; BASH_XTRACEFD=9; PS4='+s1 '; set -x` to a stage script and set
+`/proc/sys/kernel/printk_devkmsg` to `on`. The kernel log then gives a time for each command.
+
+Measured on one board with cameras and a Panda, 2026-12-02, seconds after kernel start: root filesystem 1.37 to 0.75,
+runit stage 2 4.1 to 2.6, `manager.py` 7.6 to 3.8, `pandad` 10.0 to 6.2.
+
 ## Device name
 
 At boot, the console hostname comes from `/data/params/d/DeviceName`, normalized
@@ -208,8 +241,26 @@ stuck-port recovery, adapted to Linux 7.2 in patch 0090 and the board DTS.
 Dragon's external port selects TX mode 0 and QMP v4 tap 31; receiver calibration
 and the internal USB controller retain their existing settings. See
 [kernel/README.md](kernel/README.md) for the comparison and validation limits.
-The matching [Openpilot firmware](https://github.com/asiusai/openpilot/tree/master/openpilot/system/hardware/chestnut)
-provides autonomous bridge recovery. Normal reboot and shutdown are unchanged.
+Chestnut runs the firmware from [asiusai/asm2464pd-firmware](https://github.com/asiusai/asm2464pd-firmware), which openpilot installs.
+Dragon cannot switch USB VBUS: the port follows `VCC_5V_PERI`, which the PMIC supply `VREG_L18B_1P8` enables.
+Every PMIC hard reset turns that supply off briefly. The dip either resets the Chestnut bridge or stops its CPU without a reset.
+VamOS therefore avoids hard resets. Stage 1 selects kernel reboot mode `warm`, and kernel patch 0118 then releases PS_HOLD directly.
+The PMIC makes a warm reset and VBUS stays on. A PSCI reset stays a hard reset; it remains for restarts with a command and for recovery.
+
+VamOS sends no request to the bridge. The firmware reaches SuperSpeed by itself:
+
+- A bridge that gets power before the host is ready falls back to USB2. When the host configures it there, the firmware restarts
+  once and tries SuperSpeed again. The SuperSpeed device appears about 1.7 seconds after kernel start.
+- The firmware selects USB3 mode at each start. Upstream firmware up to `aa25d202` kept the USB2 mode across a CPU restart.
+  The bridge then held a SuperSpeed link and answered nothing, in about one restart in twenty.
+- After a warm reset the bridge loses its host, falls back to USB2, and retries in the same way.
+
+Limits:
+
+- After about 3 percent of supply cycles with five seconds without power, the bridge does not start until the next VBUS drop.
+  VamOS does not detect this state.
+- The kernel selects DWC3 TX de-emphasis mode 0 for the USB-C board. A bare USB-A port counted about 2.5 link errors per second
+  with it. VamOS has no selection for each board.
 
 ## Model acceleration and builds
 

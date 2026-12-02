@@ -20,6 +20,12 @@ mkdir -p /run/runit
 install -m000 /dev/null /run/runit/stopit
 install -m000 /dev/null /run/runit/reboot
 
+# A PSCI restart is a PMIC hard reset on Dragon and drops USB VBUS. The warm mode
+# releases PS_HOLD directly: the regulators stay on and a Chestnut keeps running.
+if [ -f /ASIUS ] && [ -w /sys/kernel/reboot/mode ]; then
+    echo warm > /sys/kernel/reboot/mode || echo "WARN: cannot select the warm restart mode"
+fi
+
 # Take ownership before filesystem checks, migrations, udev, or firmware work.
 # U-Boot's timer and watchdog.open_timeout cover failures before this point.
 if [ -f /ASIUS ] && [ -x /usr/bin/vamos-boot ]; then
@@ -72,7 +78,9 @@ mountpoint -q /sys/kernel/debug || mount -t debugfs debugfs /sys/kernel/debug -o
 # boot health refuses activation rather than silently accepting an unbounded OS.
 echo "=> Setting up cgroups..."
 mkdir -p /sys/fs/cgroup
-if mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup -o nosuid,noexec,nodev; then
+# favordynmods: about 40 services move into their groups at the same time in
+# stage 2. Without it, each move and each exec in the system wait for one lock.
+if mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup -o nosuid,noexec,nodev,favordynmods; then
     echo "=> cgroup2 mounted successfully"
 else
     echo "ERROR: cgroup v2 mount failed"
@@ -96,9 +104,11 @@ elif [ -f /ASIUS ]; then
 else
     echo "WARN: /dev/sde4 not ready after 5s, will mount later"
 fi
-echo "=> Loading kernel modules..."
+# The radio modules take 0.3 s to load. Nothing in stage 1 needs them, and udev
+# loads the modules of all other devices. Do not wait for them.
+echo "=> Loading kernel modules in the background..."
 if [ -x /etc/runit/core-services/02-kmods.sh ]; then
-    /etc/runit/core-services/02-kmods.sh || echo "WARN: kmod loading had issues"
+    { /etc/runit/core-services/02-kmods.sh || echo "WARN: kmod loading had issues"; } &
 fi
 
 echo "=> Starting udev..."
@@ -144,28 +154,45 @@ fi
 storage_root="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
 [ ! -f /run/vamos-root-device ] || storage_root="$(cat /run/vamos-root-device)"
 storage_disk_name="$(lsblk -n -o PKNAME "$storage_root" 2>/dev/null | head -n 1)"
-if [ -z "$storage_disk_name" ]; then
-    for candidate in nvme0n1 sda; do
-        if [ -b "/dev/$candidate" ]; then
-            storage_disk_name="$candidate"
-            break
-        fi
-    done
+if [ -z "$storage_disk_name" ] && [ -b /dev/sda ]; then
+    storage_disk_name=sda
 fi
 case "$storage_disk_name" in
-    *[0-9]) userdata_candidate="/dev/${storage_disk_name}p5" ;;
     ?*) userdata_candidate="/dev/${storage_disk_name}5" ;;
     *) userdata_candidate="" ;;
 esac
 
 # A common factory image uses the smallest supported disk geometry. Grow its
-# userdata partition on larger NVMe or UFS media before mounting it.
+# userdata partition on larger UFS media before mounting it.
 # Legacy two-partition disks are expanded into A/B plus persistent userdata;
 # an interrupted migration is resumed on the next boot.
 ab_init_failed=0
-if [ -f /ASIUS ] && [ -x /usr/bin/vamos-update ]; then
-    /usr/bin/vamos-update expand ||
+# The expansion check costs 0.3 s of Python. Skip it when the disk and the
+# userdata partition have the sizes that an earlier check left unchanged.
+userdata_geometry() {
+    read -r disk_size < "/sys/class/block/$storage_disk_name/size" &&
+        read -r userdata_start < "/sys/class/block/${storage_disk_name}5/start" &&
+        read -r userdata_size < "/sys/class/block/${storage_disk_name}5/size" &&
+        echo "$disk_size $userdata_start $userdata_size"
+}
+geometry_stamp=/data/.vamos-userdata-geometry
+geometry_before="$(userdata_geometry 2>/dev/null)"
+geometry_checked=""
+[ ! -r "$geometry_stamp" ] || read -r geometry_checked < "$geometry_stamp"
+if [ -f /ASIUS ] && [ -x /usr/bin/vamos-update ] &&
+   { [ -z "$geometry_before" ] || [ "$geometry_before" != "$geometry_checked" ]; }; then
+    if /usr/bin/vamos-update expand; then
+        # Record only a check that changed nothing and left no resume marker.
+        if mountpoint -q /data && [ -n "$geometry_before" ] &&
+           [ "$geometry_before" = "$(userdata_geometry 2>/dev/null)" ] &&
+           [ ! -e /run/vamos-partition-table-before-expand.sfdisk ]; then
+            printf '%s\n' "$geometry_before" > "$geometry_stamp"
+        fi
+    else
         echo "WARN: userdata could not be expanded to fill the physical storage"
+    fi
+fi
+if [ -f /ASIUS ] && [ -x /usr/bin/vamos-update ]; then
     userdata_type="$(blkid -s TYPE -o value "$userdata_candidate" 2>/dev/null || true)"
     if [ ! -b "$userdata_candidate" ] || [ -z "$userdata_type" ]; then
         echo "=> Initializing rollback-safe A/B storage"
@@ -211,8 +238,9 @@ fi
 /usr/bin/vamos-clock restore || echo "WARN: failed to restore persistent clock"
 
 if [ -f /ASIUS ] && [ -x /usr/bin/vamos-boot ]; then
-    /usr/bin/vamos-boot diagnose || echo "WARN: failed to persist boot diagnostics"
-    /usr/bin/vamos-boot reconcile || echo "WARN: failed to reconcile vamOS boot state"
+    # One Python start for both steps. A failed step does not stop the next one.
+    /usr/bin/vamos-boot diagnose reconcile ||
+        echo "WARN: failed to persist boot diagnostics or to reconcile vamOS boot state"
 fi
 
 # Keep the operator home on persistent userdata. Image defaults are added on
@@ -221,8 +249,8 @@ if [ -f /ASIUS ] && [ -d /usr/default/home/comma ] && ! mountpoint -q /home; the
   if mountpoint -q /data; then
     echo "=> Mounting persistent /home"
     mkdir -p /data/home/comma /home
-    rsync -a --ignore-existing /usr/default/home/comma/ /data/home/comma/
-    chown -R comma:comma /data/home/comma
+    rsync -a --ignore-existing --chown=comma:comma /usr/default/home/comma/ /data/home/comma/
+    chown comma:comma /data/home/comma
     mount --bind /data/home /home || echo "ERROR: failed to bind persistent /home"
   else
     echo "=> Persistent userdata unavailable; mounting ephemeral /home overlay"
@@ -240,7 +268,16 @@ for d in /data/scons_cache /data/media/0/realdata /data/log /data/params/d /data
          /data/etc/NetworkManager/system-connections; do
   mkdir -p "$d" 2>/dev/null || true
 done
-chown -R comma:comma /data/scons_cache /data/media /data/log /data/params /data/stats /data/safe_staging 2>/dev/null || true
+chown comma:comma /data/scons_cache /data/media /data/media/0 /data/media/0/realdata /data/log /data/stats \
+      /data/safe_staging 2>/dev/null || true
+chown -R comma:comma /data/params 2>/dev/null || true
+# A recursive chown changes every inode: 0.5 s for 20,000 files at each boot.
+# New files have the correct owner. Repair other files outside the boot path,
+# at idle priority, and change only the files that have a wrong owner.
+{
+    ionice -c 3 nice -n 19 find /data/home/comma /data/scons_cache /data/media /data/log /data/stats /data/safe_staging \
+        \( ! -user comma -o ! -group comma \) -exec chown -h comma:comma {} + 2>/dev/null
+} &
 chmod 700 /data/etc/NetworkManager/system-connections 2>/dev/null || true
 # Restore only the user's password, retaining the new image's service accounts.
 /usr/comma/persist-password restore || exit 1

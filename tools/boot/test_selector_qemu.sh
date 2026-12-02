@@ -113,8 +113,8 @@ run_boot() {
     -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file="$AAVMF_CODE" \
     -drive if=pflash,format=raw,file="$temporary/vars.fd" \
-    -drive if=none,id=nvme,format=raw,file="$DISK" \
-    -device virtio-blk-device,drive=nvme,bootindex=0 \
+    -drive if=none,id=disk,format=raw,file="$DISK" \
+    -device virtio-blk-device,drive=disk,bootindex=0 \
     >"$output" 2>&1
   status=$?
   set -e

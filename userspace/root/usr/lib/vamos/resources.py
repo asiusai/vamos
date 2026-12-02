@@ -21,6 +21,28 @@ SERVICE = {"memory.max": str(128 * 1024 * 1024), "memory.oom.group": "1", "pids.
 # must also survive a background service exhausting its budget.
 UNLIMITED = {"openpilot", "github-runner", "agetty-ttyMSM0", "agetty-ttyAMA0",
              "vamos-boot-commit", "vamos-hypervisor-reboot"}
+TOOL = "/usr/bin/vamos-resources"
+IONICE = "ionice"
+# Each service start ran this module: about 40 Python starts at stage 2, 0.2 s
+# of CPU time each. The wrapper below does the same steps in shell. It hands
+# every failure to the Python path, which records it for the boot health gate.
+# A subshell moves the service: a process that moves itself keeps the cgroup
+# lock while it changes to the two background CPUs. All services then wait in
+# a queue behind it, and so does the openpilot start.
+WRAPPER = """#!/bin/sh
+# Written by vamos-resources prepare.
+same() {{ value=; read -r value < "$1" || [ -n "$value" ] || return 1; [ "$value" = "$2" ]; }}
+enabled() {{ case " $controllers " in *" $1 "*) return 0 ;; esac; return 1; }}
+if [ -e {ready} ] && [ ! -e {error} ] && [ -d {group} ] &&
+   read -r controllers < {cgroup}/cgroup.subtree_control &&
+   {checks} &&
+   ( echo $$ > {group}/cgroup.procs ) 2>/dev/null &&
+   {ionice} -p $$ &&
+   echo 0 2>/dev/null > {proc}/$$/oom_score_adj; then
+  exec {original} "$@"
+fi
+exec {tool} service {name} {original} "$@"
+"""
 
 
 def write(path: Path, value: str) -> None:
@@ -83,12 +105,15 @@ def healthy() -> None:
       raise RuntimeError(f"background policy changed: {name}")
 
 
+def ionice_class(background: bool) -> list[str]:
+  return ["-c", "3"] if background else ["-c", "2", "-n", "4"]
+
+
 def enter(group: Path, pid: int, background: bool = False, protect: bool = False) -> None:
   write(group / "cgroup.procs", str(pid))
   # mq-deadline uses task I/O priorities. BFQ weights are not active with this
   # scheduler, so do not claim or configure proportional cgroup I/O bandwidth.
-  subprocess.run(["ionice", "-c", "3" if background else "2", *([] if background else ["-n", "4"]),
-                  "-p", str(pid)], check=True)
+  subprocess.run([IONICE, *ionice_class(background), "-p", str(pid)], check=True)
   write(PROC / str(pid) / "oom_score_adj", "-500" if protect else "0")
 
 
@@ -102,6 +127,18 @@ def service_group(name: str) -> Path:
   return group
 
 
+def wrapper(name: str, group: Path, original: Path) -> str:
+  background = group.parent.name == "background"
+  checks = [f"enabled {controller}" for controller in sorted(CONTROLLERS)]
+  checks += [f"same {shlex.quote(str(CGROUP / 'background' / key))} {shlex.quote(value)}"
+             for key, value in BACKGROUND.items()]
+  return WRAPPER.format(
+    ready=shlex.quote(str(READY)), error=shlex.quote(str(ERROR)), cgroup=shlex.quote(str(CGROUP)),
+    group=shlex.quote(str(group)), proc=shlex.quote(str(PROC)), checks=" &&\n   ".join(checks),
+    ionice=shlex.join([IONICE, *ionice_class(background)]), tool=shlex.quote(TOOL),
+    name=shlex.quote(name), original=shlex.quote(str(original)))
+
+
 def prepare(directory: Path) -> None:
   # Wrap the writable runit copy, including distro-provided services. Leave the
   # source run scripts intact and keep runsv outside memory/PID limits.
@@ -113,10 +150,9 @@ def prepare(directory: Path) -> None:
       original = folder / "run-service"
       if not run.is_file() or original.exists():
         continue
-      service_group(name)  # Validate names and configure limits before startup.
+      group = service_group(name)  # Validate names and configure limits before startup.
       run.rename(original)
-      run.write_text("#!/bin/sh\nexec /usr/bin/vamos-resources service " + shlex.quote(name) +
-                     " " + shlex.quote(str(original)) + ' "$@"\n')
+      run.write_text(wrapper(name, group, original))
       run.chmod(0o755)
 
 

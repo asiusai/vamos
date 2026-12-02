@@ -34,7 +34,6 @@ by subsystem. Original authors remain credited in patch headers and source.
 | --- | --- |
 | 0016 | Qualcomm vendor PSCI reset modes, from Elliot Berman |
 | 0020 | SC7280 UFS Gear 4 initialization, from Xilin Wu |
-| 0021 | PCIe1 bandwidth/OPPs, from Xilin Wu; `sc7280.dtsi` is now `kodiak.dtsi` |
 | 0037 | RPMh resource/regulator readback, from Maulik Shah and Kamal Wadhwa (0037, 0038) |
 | 0042 | Removable UFS detection from Xilin Wu, plus device temperature support (0042, 0084) |
 | 0043 | Drain internal UFS commands before clock-scaling quiesce; fixes a 7.2.7 health-read deadlock |
@@ -66,6 +65,8 @@ by subsystem. Original authors remain credited in patch headers and source.
 | 0109-0114 | Correct AudioReach buffer release, graph teardown, ring wrap and hardware-pointer reset |
 | 0115, 0117 | Bound AudioReach topology configuration copies, tuple headers and offsets |
 | 0116 | Add intermediate GPU thermal trips before the critical trip |
+| 0118 | Release PS_HOLD directly for reboot mode `warm`: TrustZone makes each PSCI reset a PMIC hard reset, which drops USB VBUS |
+| 0119 | Probe the three OS04C10 sensors asynchronously: their probes ran one after another ahead of the UFS host and delayed the root device. With cameras, the UFS host registers 0.21 s earlier and all three cameras deliver frames |
 
 Patches 0103-0116 come from the pinned
 [Armbian QCS6490 series](https://github.com/armbian/build/tree/c17c62a7c4cf435de60e650831274a9291ced2c2/patch/kernel/archive/qcs6490-7.3).
@@ -180,6 +181,7 @@ The iPhone also passed reconnection while Chrome remained connected. Both client
 | 0029 | QSPI flash remains disabled because Linux probing it resets the board; boot firmware owns it |
 | 0035 | Extra GENI `MODULE_FIRMWARE` metadata is unnecessary for the explicitly packaged/built-in firmware |
 | 0047, 0049, 0052 | Display/HDMI-only patches; Asius v0 is headless |
+| 0021 | Asius v0 has UFS storage only. Patch 0054 disables PCIe1, the M.2 slot: the wait for its absent link delayed the root device by 0.3 to 0.7 s |
 
 The unused ath10k firmware, IMX577 and KVM overlay files from the old board
 patch are also gone.
@@ -197,6 +199,9 @@ The source checkout stays clean. Firmware remains under
 Bluetooth uses the in-tree `btusb` driver. No prebuilt `.ko`, forced module load,
 or external `aic_btusb` module is required. Both the system image and kernel
 modules must be deployed together when changing the kernel version.
+
+Magic SysRq input from the debug UART and from keyboards is off by default (`CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0x0`).
+A BREAK plus `b` on the UART otherwise resets the device at once. Root can still write to `/proc/sysrq-trigger`.
 
 The optional RTL8169 Ethernet driver is a module so its PHY lookup runs after
 asynchronous PCIe host discovery, outside that asynchronous probe context.
@@ -277,6 +282,8 @@ advantage. Mode 0 / tap 31 is selected because it passed on both tested boards.
 The equipped board still failed to enumerate after a cable flip with either
 setting, so the change is not a complete fix for orientation or attachment.
 Earlier stock USB-A tests favored stock settings; they are a different fixture.
+On 2026-11-28 a bare Dragon USB-A port with a stock Chestnut counted about 2.5 link errors per second with mode 0 and none with mode 1.
+The device tree keeps mode 0 for the USB-C board. No runtime selection exists.
 
 Patches 0086-0088 add an optional, validated board calibration without changing
 the common PHY table. Patch 0054 selects it for the external Dragon controller

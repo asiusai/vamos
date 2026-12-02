@@ -7,9 +7,17 @@ exec 2>&1
 
 service_dir="$(dirname "$0")"
 
-if [ ! -f /run/vamos-watchdog-ready ]; then
+# One-shot service. The marker controls the next runsv start only: runsv has
+# already selected the service as up, and restarts it each second after an
+# exit. Change the desired state too.
+finished() {
   touch "$service_dir/down"
+  sv down "$service_dir"
   exit 0
+}
+
+if [ ! -f /run/vamos-watchdog-ready ]; then
+  finished
 fi
 
 if [ -e /data/continue.sh ]; then
@@ -20,8 +28,7 @@ if [ -e /data/continue.sh ]; then
 fi
 
 if /usr/bin/vamos-boot commit; then
-  touch "$service_dir/down"
-  exit 0
+  finished
 fi
 
 echo "vamos-boot-commit: boot health check failed; waiting for watchdog reset"
