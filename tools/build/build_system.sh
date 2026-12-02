@@ -177,11 +177,12 @@ MOUNT_CONTAINER_ID="$MOUNT_CONTAINER_ID" ROOTFS_DIR="$ROOTFS_DIR" \
   "$DIR/vamos" profile
 
 EROFS_IMAGE="$BUILD_DIR/system.erofs.img"
-# Keep ownership and capabilities. Deduplication shares repeated data blocks.
+# Keep ownership and capabilities. Tail packing stores the end of each file beside its metadata.
+# Deduplication and fragments make mkfs.erofs single-threaded: 6 to 19 minutes for 4 to 13 % less.
 EROFS_COMPRESSION="${VAMOS_EROFS_COMPRESSION:-zstd,9}"
-echo "Building EROFS image ($EROFS_COMPRESSION, 64K clusters, deduplication)"
+echo "Building EROFS image ($EROFS_COMPRESSION, 64K clusters, tail packing)"
 exec_as_root mkfs.erofs \
-  "-z$EROFS_COMPRESSION" -C65536 -Ededupe -T0 --mkfs-time --quiet \
+  "-z$EROFS_COMPRESSION" -C65536 -Eztailpacking -T0 --mkfs-time --quiet \
   "$EROFS_IMAGE" "$ROOTFS_DIR"
 exec_as_root fsck.erofs --extract "$EROFS_IMAGE"
 exec_as_root dump.erofs --cat --path=/VERSION "$EROFS_IMAGE"

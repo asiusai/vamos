@@ -767,25 +767,6 @@ class BootControlSafetyTest(unittest.TestCase):
     sync.assert_called_once()
     run.assert_not_called()
 
-  def test_usb_mode_is_redundant_and_preserves_ota_state(self) -> None:
-    with (
-      mock.patch.object(update.os, "geteuid", return_value=0),
-      mock.patch.object(update, "selected_boot_control", return_value=self.control(phase="attempted")),
-      mock.patch.object(update, "_write_control_to_slot", return_value=True) as write,
-      mock.patch.object(update.os, "sync"),
-      mock.patch.object(update, "run") as run,
-    ):
-      generation = update.set_usb_mode("host", reboot=False)
-
-    self.assertEqual(generation, 8)
-    self.assertEqual([call.args[0] for call in write.call_args_list], ["a", "b"])
-    for call in write.call_args_list:
-      control = update.decode_boot_control(call.args[1])
-      self.assertEqual(control["phase"], "attempted")
-      self.assertEqual(control["pending"], "b")
-      self.assertEqual(control["usb_mode"], "host")
-    run.assert_not_called()
-
   def test_selector_migration_preserves_running_kernel(self) -> None:
     with tempfile.TemporaryDirectory() as temporary:
       esp = Path(temporary)

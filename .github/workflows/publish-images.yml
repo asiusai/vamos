@@ -125,7 +125,24 @@ jobs:
           endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
           aws s3api head-bucket --bucket "$R2_BUCKET" --endpoint-url "$endpoint"
 
+      - name: get kernel submodule ref
+        id: kernel-submodule
+        run: echo "ref=$(git ls-tree HEAD kernel/linux | awk '{print $3}')" | tee -a "$GITHUB_OUTPUT"
+
+      # The master build saves this cache. Without it the kernel build takes 45 minutes more.
+      - name: restore kernel compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-kernel-${{ steps.kernel-submodule.outputs.ref }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-kernel-${{ steps.kernel-submodule.outputs.ref }}-
+            ccache-kernel-
+
       - name: build kernel, root filesystem, and ESP
+        env:
+          # A release image is built once and downloaded by each device: use the smaller, slower setting.
+          VAMOS_EROFS_COMPRESSION: zstd,19
         run: |
           ./vamos build kernel
           ./vamos build system

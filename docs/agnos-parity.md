@@ -18,7 +18,7 @@ Source review does not establish hardware validation.
 | USB development link | ADB | SuperSpeed USB NCM at `192.168.42.2`, selected before Linux probes the controller |
 | Wi-Fi | NetworkManager | NetworkManager |
 | SSH control | `SshEnabled` parameter watcher | compatible `SshEnabled` directory watcher; safe across atomic Params replacement |
-| USB control | `AdbEnabled` parameter watcher | Redundant A/B `usb_mode` state selects host or NCM at the next boot |
+| USB control | `AdbEnabled` parameter watcher | `vamos-usb-role` selects host or NCM at run time from what is attached |
 | Local discovery | Avahi SSH publication | compatible Avahi SSH publication |
 | Clock sync | systemd-timesyncd | chrony with authenticated NTS; GPS and authenticated app time provide additional inputs |
 | Logs | rsyslog, journald, hourly logrotate; varwatch removed | rsyslog, bounded `journalctl` shim, hourly logrotate, native varwatch |

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Select the external USB port role: host for a USB device, NCM device for a PC.
+exec 2>&1
+[ -e /sys/class/usb_role/a600000.usb-role-switch/role ] || exec sleep infinity
+exec /usr/bin/vamos-usb-role

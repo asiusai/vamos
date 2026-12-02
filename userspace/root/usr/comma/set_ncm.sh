@@ -1,10 +1,10 @@
 #!/bin/sh
 set -eu
 
-case " $(cat /proc/cmdline) " in
-  *" vamos.usb_mode=ncm "*) ;;
-  *) exit 0 ;;
-esac
+# The external port starts as a USB device. Bind NCM, then hand the port to
+# vamos-usb-role, which finds the attached side and selects the role.
+controller=a600000.usb
+role="/sys/class/usb_role/$controller-role-switch/role"
 
 configfs=/sys/kernel/config
 gadget="$configfs/usb_gadget/vamos"
@@ -25,18 +25,17 @@ printf '250' > "$gadget/configs/c.1/MaxPower"
 mkdir -p "$gadget/functions/ncm.usb0"
 ln -s "$gadget/functions/ncm.usb0" "$gadget/configs/c.1/ncm.usb0" 2>/dev/null || true
 
-udc=""
+# Use the external controller only. The internal controller is a host.
 attempt=0
-while [ "$attempt" -lt 50 ]; do
-  udc="$(find /sys/class/udc -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | head -n 1)"
-  [ -n "$udc" ] && break
+while [ "$attempt" -lt 50 ] && [ ! -e "/sys/class/udc/$controller" ]; do
   attempt=$((attempt + 1))
   sleep 0.1
 done
-[ -n "$udc" ] || { echo 'NCM: no USB device controller appeared' >&2; exit 1; }
+[ -e "/sys/class/udc/$controller" ] || { echo 'NCM: no USB device controller appeared' >&2; exit 1; }
 
+# The gadget stays bound when the port changes its role.
 if [ -z "$(cat "$gadget/UDC")" ]; then
-  printf '%s' "$udc" > "$gadget/UDC"
+  printf '%s' "$controller" > "$gadget/UDC"
 fi
 
 attempt=0
@@ -46,3 +45,9 @@ while [ "$attempt" -lt 30 ] && ! ip link show usb0 >/dev/null 2>&1; do
 done
 ip address replace 192.168.42.2/24 dev usb0
 ip link set usb0 up
+
+# Start the first host probe now. A Chestnut bridge then reaches SuperSpeed
+# before openpilot looks for it. vamos-usb-role continues from this role.
+if [ -w "$role" ]; then
+  printf 'host' > "$role"
+fi

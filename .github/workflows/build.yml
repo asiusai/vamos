@@ -37,6 +37,10 @@ jobs:
              tools.test_trim \
              tools.test_download_source \
              tools.update.test_vamos_update \
+             tools.test_usb_role \
+             tools.test_boot_firmware \
+             tools.test_boot_firmware_release \
+             tools.test_stage1_helper \
             tools.build.test_package_ota
 
   build-kernel:

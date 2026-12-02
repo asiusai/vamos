@@ -39,10 +39,10 @@ def apply() -> bool:
   return True
 
 
-if __name__ == '__main__':
+def main(argv=None):
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--reload', action='store_true')
-  arguments = parser.parse_args()
+  arguments = parser.parse_args(argv)
   if os.geteuid() != 0:
     raise SystemExit('Root is required to apply the login policy')
   if apply() and arguments.reload:
@@ -50,3 +50,8 @@ if __name__ == '__main__':
       path = Path('/var/service') / service
       if path.exists():
         subprocess.run(['sv', action, str(path)], check=True, timeout=15)
+  return 0
+
+
+if __name__ == '__main__':
+  raise SystemExit(main())

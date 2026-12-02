@@ -134,13 +134,13 @@ def mount_identity():
   command("mount", "-t", "ext4", "-o", "ro,nosuid,nodev,noexec", str(device), str(PERSIST))
 
 
-def main():
+def main(argv=None):
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("action", choices=("initialize", "status", "replace"))
   parser.add_argument("--from-file", type=Path, help="Import an existing Asius root-secret file instead of generating one")
   parser.add_argument("--confirm-identity-change", action="store_true",
                       help="Accept a new device identity and loss of access through the previous identity")
-  args = parser.parse_args()
+  args = parser.parse_args(argv)
   if os.geteuid() != 0:
     parser.error("Run as root")
   if args.action != "replace" and (args.from_file or args.confirm_identity_change):

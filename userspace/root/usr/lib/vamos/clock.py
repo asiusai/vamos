@@ -191,7 +191,7 @@ def serve():
     checkpoint()
 
 
-def main():
+def main(argv=None):
   parser = argparse.ArgumentParser(description=__doc__)
   commands = parser.add_subparsers(dest='command', required=True)
   commands.add_parser('restore')
@@ -202,7 +202,7 @@ def main():
   sync.add_argument('--unix-ms', required=True, type=float)
   sync.add_argument('--source', choices=('app', 'gps'), required=True)
   sync.add_argument('--sample-mono', type=float)
-  args = parser.parse_args()
+  args = parser.parse_args(argv)
   if args.command == 'serve':
     serve()
   else:

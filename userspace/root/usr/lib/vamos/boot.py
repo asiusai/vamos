@@ -59,6 +59,9 @@ def spawn_watchdog() -> int:
   # boot time before stage 1 could continue.
   status = 1
   try:
+    # Stage 1 runs on the big cores. The watchdog stays, so it gets all CPUs.
+    with contextlib.suppress(OSError):
+      os.sched_setaffinity(0, range(os.cpu_count() or 1))
     os.setsid()
     null = os.open(os.devnull, os.O_RDWR)
     for descriptor in (0, 1, 2):

@@ -67,6 +67,8 @@ by subsystem. Original authors remain credited in patch headers and source.
 | 0116 | Add intermediate GPU thermal trips before the critical trip |
 | 0118 | Release PS_HOLD directly for reboot mode `warm`: TrustZone makes each PSCI reset a PMIC hard reset, which drops USB VBUS |
 | 0119 | Probe the three OS04C10 sensors asynchronously: their probes ran one after another ahead of the UFS host and delayed the root device. With cameras, the UFS host registers 0.21 s earlier and all three cameras deliver frames |
+| 0120 | Keep a USB port with `asius,dual-role` dual-role when boot firmware wrote a fixed `dr_mode`. Older U-Boot builds write `host` or `peripheral` for the saved USB mode; the role must change at run time |
+| 0121 | Make the external USB port dual-role with the device role at start. `vamos-usb-role` selects the role from what is attached |
 
 Patches 0103-0116 come from the pinned
 [Armbian QCS6490 series](https://github.com/armbian/build/tree/c17c62a7c4cf435de60e650831274a9291ced2c2/patch/kernel/archive/qcs6490-7.3).

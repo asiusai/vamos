@@ -1,0 +1,41 @@
+From: Asius <dev@asius.ai>
+Subject: [PATCH] usb: dwc3: keep an Asius dual-role port dual-role
+
+Asius boot firmware before the run-time role selection wrote dr_mode
+"host" or "peripheral" for the saved USB mode. On a port with
+asius,dual-role the controller must stay dual-role, or the role cannot
+change without a restart. Other ports keep their fixed mode.
+See kernel/README.md for provenance and scope.
+
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+index e42ad9477fd2..a9c96d692325 100644
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -1759,6 +1759,13 @@ static void dwc3_get_properties(struct dwc3 *dwc)
+ 	dwc->maximum_speed = usb_get_maximum_speed(dev);
+ 	dwc->max_ssp_rate = usb_get_maximum_ssp_rate(dev);
+ 	dwc->dr_mode = usb_get_dr_mode(dev);
++	/*
++	 * Asius: older boot firmware writes a fixed dr_mode for the saved USB
++	 * mode. On a port with asius,dual-role, VamOS selects the role at run
++	 * time, so the controller stays dual-role.
++	 */
++	if (device_property_read_bool(dev, "asius,dual-role"))
++		dwc->dr_mode = USB_DR_MODE_OTG;
+ 	dwc->hsphy_mode = of_usb_get_phy_mode(dev->of_node);
+ 
+ 	dwc->sysdev_is_parent = device_property_read_bool(dev,
+diff --git a/drivers/usb/dwc3/dwc3-qcom.c b/drivers/usb/dwc3/dwc3-qcom.c
+index f43f73ac36ff..13c88cdff029 100644
+--- a/drivers/usb/dwc3/dwc3-qcom.c
++++ b/drivers/usb/dwc3/dwc3-qcom.c
+@@ -684,6 +684,9 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
+ 		dwc3_qcom_select_utmi_clk(qcom);
+ 
+ 	qcom->mode = usb_get_dr_mode(dev);
++	/* Asius: a dual-role port ignores a fixed dr_mode from boot firmware. */
++	if (device_property_read_bool(dev, "asius,dual-role"))
++		qcom->mode = USB_DR_MODE_OTG;
+ 
+ 	if (qcom->mode == USB_DR_MODE_HOST) {
+ 		qcom->current_role = USB_ROLE_HOST;

@@ -1,0 +1,26 @@
+From: Asius <dev@asius.ai>
+Subject: [PATCH] arm64: dts: asius: select the external USB role at run time
+
+The external port serves a Chestnut bridge as a host and a PC as an NCM
+device. VamOS finds the attached side and sets the role.
+See kernel/README.md for provenance and scope.
+
+diff --git a/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts b/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+index e4648e992dc9..cbdb458e451f 100644
+--- a/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
++++ b/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
+@@ -1443,7 +1443,13 @@ &ufs_mem_phy {
+ 
+ &usb_1 {
+ 	status = "okay";
+-	dr_mode = "host";
++	/*
++	 * The external port serves a USB host or a USB device. VamOS selects
++	 * the role at run time through the role switch.
++	 */
++	dr_mode = "otg";
++	asius,dual-role;
++	role-switch-default-mode = "peripheral";
+ 	snps,dis-rxdet-u3-quirk;
+ 	xhci-missing-cas-quirk;
+ 	snps,tx_de_emphasis_quirk;

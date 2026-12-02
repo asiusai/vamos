@@ -105,10 +105,7 @@ The openpilot and app Developer settings provide a **Default USB/UART passwords*
 Changing it requires confirmed ignition-off status. Pairing and claiming do not change it.
 Remote SSH requires an individual authorized key. There is no shared bootstrap key.
 Users can change their password with `passwd`. Normal OS updates preserve this change.
-The boot firmware
-selects the external controller's role before Linux starts; use
-`vamos-update usb-mode host|ncm` to persist the other role and reboot without
-unsafe live switching.
+The external USB port changes its role without a restart: see [External USB role](#external-usb-role).
 Host tools use `~/.ssh/asius_operator_ed25519` by default. Set `DRAGON_SSH_KEY` to select another operator key.
 Add its public key through local access or the app. Authorized keys are stored in `/data/params/d/GithubSshKeys`.
 
@@ -172,10 +169,17 @@ Asius v0 boots from UFS only. The kernel has no NVMe driver, and the device tree
 The wait for the absent PCIe1 link delayed the root filesystem by 0.3 to 0.7 s.
 The three OS04C10 sensors probe asynchronously, so the UFS host does not wait for them.
 
+The four small cores run boot work about three times slower than the four big cores.
+Stage 1 runs on the big cores (`taskset`). Processes that stay after stage 1 get all CPUs again: `udevd` and the boot watchdog.
+The owner-repair job runs on the small cores.
+
 A Python start costs 0.07 s on Dragon, and an import of `vamos.update` 0.3 s more. Keep both out of the boot path:
 
-- `vamos-boot early` forks the boot watchdog. It does not start a second interpreter.
-- Stage 1 runs `vamos-boot diagnose reconcile` as one command.
+- One helper, `/usr/lib/vamos/stage1.py`, runs all Python steps of stage 1: watchdog takeover, resource groups, clock,
+  boot state, identity, and login policy. Six separate starts took 1.0 s of a 1.4 s stage 1; the helper takes 0.45 s.
+  Stage 1 writes a step name to the helper and reads `ok` or `fail`. The helper loads the next steps while stage 1 runs shell work.
+  A new Python step in stage 1 belongs in `STEPS` of that file. Without the helper, a step runs its own command.
+- The helper forks the boot watchdog. It does not start a second interpreter.
 - Boot commands do not import the HTTP client. `tools.update.test_vamos_update` tests this.
 - Stage 1 skips `vamos-update expand` while `/data/.vamos-userdata-geometry` matches the disk and userdata sizes.
 - `03-hypervisor.sh` answers in shell when `/dev/kvm` exists.
@@ -191,6 +195,10 @@ Other rules:
 - Stage 1 loads the radio modules in the background.
 - Stage 1 does not walk the home and data trees. A background job at idle priority repairs files with a wrong owner.
   `/data/params` is small and stays in the boot path.
+- Stage 1 reads the file metadata of the openpilot checkout and the Python environment in the background.
+  openpilot's build check at each start reads the same metadata; this takes 0.3 s out of its wait.
+- The kernel has drivers for the Qualcomm family only. `kernel/configs/vamos.config` turns the other 50 SoC families off:
+  the image is 10 MB smaller, loads 0.07 s faster in U-Boot, and init starts 0.17 s earlier.
 - Shutdown makes userdata read-only after the root overlay. The next boot then mounts it without a journal replay.
 
 Find the next cost with a command trace: add `exec 9>/dev/kmsg; BASH_XTRACEFD=9; PS4='+s1 '; set -x` to a stage script and set
@@ -198,6 +206,31 @@ Find the next cost with a command trace: add `exec 9>/dev/kmsg; BASH_XTRACEFD=9;
 
 Measured on one board with cameras and a Panda, 2026-12-02, seconds after kernel start: root filesystem 1.37 to 0.75,
 runit stage 2 4.1 to 2.6, `manager.py` 7.6 to 3.8, `pandad` 10.0 to 6.2.
+
+## External USB role
+
+The external port serves a USB device (Chestnut) as a host and a PC as an NCM device, in the same boot.
+The USB-C board has a Type-C controller, but no signal from it reaches the Dragon. `vamos-usb-role` finds the attached side:
+
+- The port starts as a device and `set_ncm.sh` binds NCM. The script then selects the host role for the first probe.
+- Host role, device found: keep the host role until the device is gone for 3 s. A Chestnut restart takes about 1 s.
+- Device role, host active (`addressed` or `configured`): keep the device role.
+- Nothing found: stay a device and try the host role for 1 s, first after 5 s, then after 10, 20, 40, and each 60 s.
+- `sudo sv 1 /var/service/vamos-usb-role` (USR1) starts a host probe at once.
+
+The NCM gadget and the address `192.168.42.2` stay configured while the port is a host.
+Kernel patches 0120 and 0121 keep the controller dual-role. Older boot firmware wrote a fixed role for the saved USB mode;
+the kernel ignores it on this port. The saved `usb_mode` value has no function for Linux.
+
+Limits:
+
+- A probe needs kernel events: a Chestnut at USB 2 is on the bus for only 70 ms before it restarts for SuperSpeed.
+- A USB 2 host that suspends the link and an unplugged USB 2 host look the same. Probes then run each 60 s:
+  a sleeping PC sees a 1 s disconnect.
+- A hot-plugged Chestnut waits for the next probe, up to 60 s. A PC is found at once.
+- A PC that takes the device role on a USB-C to USB-C cable gets no NCM link. Use a USB-A port or a host-only port.
+- Not tested with a PC: the bench has no USB link to the test computer. The host-role part ran 3 role changes and
+  3 detached-bridge tests with a Chestnut at 5000 Mbps.
 
 ## Device name
 
@@ -294,7 +327,9 @@ replace, or remove openpilot or other persistent userspace files.
 unchanged, but updates write and verify only the image bytes. EROFS payloads
 transfer without another compression layer. Local update manifests reuse the
 host's image hashes; the device checks them during writing and from storage.
-The default uses Zstandard level 9, 64 KiB clusters and deduplication.
+The default uses Zstandard level 9, 64 KiB clusters and tail packing: mkfs.erofs then uses all CPUs (1 minute in place of 6).
+Release builds set `VAMOS_EROFS_COMPRESSION=zstd,19`: 5 % smaller, 13 minutes on the release runner.
+Deduplication and fragments save 4 to 13 % more, but make mkfs.erofs single-threaded (17 to 22 minutes at level 15).
 For compression experiments, set `VAMOS_EROFS_COMPRESSION=lz4hc,12` or
 `VAMOS_EROFS_COMPRESSION=lzma,6` when running `./vamos build system`.
 LZMA makes smaller images but increases cold-read and startup times.

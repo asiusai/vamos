@@ -803,36 +803,6 @@ def request_edl(*, reboot: bool = True) -> int:
   return int(values["generation"])
 
 
-def set_usb_mode(mode: str, *, reboot: bool = True) -> int:
-  if os.geteuid() != 0:
-    raise UpdateError("changing USB mode requires root privileges")
-  if mode not in USB_MODES:
-    raise UpdateError(f"unsupported USB mode: {mode}")
-  previous = selected_boot_control()
-  if previous is None:
-    raise UpdateError("no valid redundant boot-control state found")
-
-  values: dict[str, str | int] = {
-    **previous,
-    "generation": int(previous["generation"]) + 1,
-    "active": str(previous["active"]),
-    "pending": str(previous.get("pending", "")),
-    "phase": str(previous["phase"]),
-    "root_a": str(previous["root_a"]),
-    "root_b": str(previous["root_b"]),
-    "edl_request": int(previous.get("edl_request", 0)),
-    "usb_mode": mode,
-  }
-  payload = encode_boot_control(values)
-  written = [_write_control_to_slot(slot, payload) for slot in ("a", "b")]
-  if not any(written):
-    raise UpdateError("no bootable ESP accepted the USB mode")
-  os.sync()
-  if reboot:
-    run(["reboot", "-f"], capture=False)
-  return int(values["generation"])
-
-
 def _install_selector_on_slot(
   slot: str,
   selector: bytes,
@@ -1456,10 +1426,6 @@ def main(argv: Sequence[str] | None = None) -> int:
   edl_parser = subparsers.add_parser("request-edl", help="request one-shot EDL through boot firmware")
   edl_parser.add_argument("--no-reboot", action="store_true")
 
-  usb_parser = subparsers.add_parser("usb-mode", help="select the USB role for the next boot")
-  usb_parser.add_argument("mode", choices=sorted(USB_MODES))
-  usb_parser.add_argument("--no-reboot", action="store_true")
-
   initialize_parser = subparsers.add_parser("initialize", help="migrate a legacy Dragon disk to A/B")
   initialize_parser.add_argument("--yes", action="store_true")
   subparsers.add_parser("expand", help="grow factory userdata to fill larger storage")
@@ -1480,8 +1446,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if verify_installed() else 1
       elif args.command == "request-edl":
         request_edl(reboot=not args.no_reboot)
-      elif args.command == "usb-mode":
-        set_usb_mode(args.mode, reboot=not args.no_reboot)
       elif args.command == "initialize":
         initialize_layout(confirm=args.yes)
       elif args.command == "expand":

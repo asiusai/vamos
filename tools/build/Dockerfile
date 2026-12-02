@@ -38,6 +38,12 @@ COPY ./userspace/varwatch/varwatch.c /tmp/vamos/varwatch.c
 RUN gcc -Wall -Wextra -Werror -O2 -o /usr/bin/vamos-varwatch /tmp/vamos/varwatch.c && \
     rm /tmp/vamos/varwatch.c
 
+# Select the external USB port role at run time: host for a USB device, NCM
+# device for a PC.
+COPY ./userspace/usb-role/usb-role.c /tmp/vamos/usb-role.c
+RUN gcc -Wall -Wextra -Werror -O2 -o /usr/bin/vamos-usb-role /tmp/vamos/usb-role.c && \
+    rm /tmp/vamos/usb-role.c
+
 # Persist a redundant one-shot request for the proven U-Boot EDL command.
 COPY ./userspace/reboot-edl/reboot-edl.c /tmp/vamos/reboot-edl.c
 RUN gcc -Wall -Wextra -Werror -O2 -o /usr/bin/reboot-edl /tmp/vamos/reboot-edl.c && \
@@ -138,6 +144,11 @@ RUN rm -rf \
       /usr/lib/libunwind.so.0 /usr/lib/libunwind.so.0.0.0 \
       /usr/lib/libutils.so* /usr/lib/libxml.so*
 
+# Boot firmware: the signed public U-Boot recipe. The device installs it after a healthy boot.
+# The flash tool and the device use the same recipe code.
+COPY ./bootloader/release/ /usr/share/vamos/boot-firmware/
+COPY ./tools/flash/uboot_recipe.py /usr/lib/vamos/uboot_recipe.py
+
 COPY ./build/BOOTAA64.EFI /usr/share/vamos/BOOTAA64.EFI
 COPY ./build/EDLAA64.EFI /usr/share/vamos/EDLAA64.EFI
 
@@ -150,7 +161,7 @@ RUN mkdir -p /root/.config
 # Enable the minimal Dragon services. Comma hardware services for its screen,
 # modem, and SDM845 remote processors remain disabled.
 RUN for svc in \
-  sshd rsyslogd chronyd vamos-clock nftables dnsmasq \
+  sshd rsyslogd chronyd vamos-clock nftables dnsmasq vamos-usb-role vamos-boot-firmware \
   avahi-ssh-publish ssh-param-watcher varwatch power_monitor \
   tailscaled \
   bluetoothd \
@@ -167,7 +178,7 @@ RUN rm -f /etc/runit/runsvdir/default/udevd
 RUN sed -i 's/FileCreateMode 0640/FileCreateMode 0644/' /etc/rsyslog.conf
 
 # Set executable permissions
-RUN chmod +x /usr/comma/comma.sh /usr/comma/get-serial.sh /usr/comma/set_ssh.sh /usr/comma/set_ncm.sh /usr/bin/journalctl /usr/bin/systemctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-hardware /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/tailscaled/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run
+RUN chmod +x /usr/comma/comma.sh /usr/comma/get-serial.sh /usr/comma/set_ssh.sh /usr/comma/set_ncm.sh /usr/bin/journalctl /usr/bin/systemctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-hardware /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/tailscaled/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware
 RUN chmod +x /etc/runit/1 /etc/runit/2 /etc/runit/3
 RUN chmod +x /usr/lib/vamos/root-init && \
     ln -sfn /usr/lib/vamos/root-init /usr/bin/init
@@ -228,9 +239,10 @@ RUN find /usr/share/locale -maxdepth 1 -mindepth 1 ! -name en_US ! -name en -exe
           /usr/local/venv/lib/python*/site-packages/ffmpeg/install/include/libavutil/hwcontext_opencl.h \
           /usr/share/cmake-*/Help/module/FindOpenCL.rst \
           /usr/share/cmake-*/Modules/FindOpenCL.cmake \
-          /usr/bin/run /usr/bin/lto-dump && \
+          /usr/bin/run /usr/bin/lto-dump \
+          /usr/lib/llvm/*/lib/clang/*/lib/*/libflang_rt.runtime.a && \
     rm -rf /usr/share/man /usr/share/doc /usr/share/info && \
-    rm -rf /var/cache/xbps
+    rm -rf /var/cache/xbps /root/.cache
 
 # ################# #
 # #### Cleanup #### #

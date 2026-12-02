@@ -3,6 +3,12 @@
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
 
+# The four small cores run this work about three times slower. Run stage 1 on the
+# big cores. Processes that stay after stage 1 get all CPUs again.
+big_cpus=4-7
+all_cpus=0-7
+taskset -pc "$big_cpus" $$ >/dev/null 2>&1 || true
+
 echo "=> vamOS runit stage 1 starting"
 
 echo "=> Mounting pseudo-filesystems..."
@@ -26,12 +32,26 @@ if [ -f /ASIUS ] && [ -w /sys/kernel/reboot/mode ]; then
     echo warm > /sys/kernel/reboot/mode || echo "WARN: cannot select the warm restart mode"
 fi
 
+# One Python process runs the Python steps of this stage. Six separate starts
+# took 1.0 s. A step runs its own command when the helper is not available.
+if [ -f /ASIUS ] && [ -x /usr/lib/vamos/stage1.py ]; then
+    coproc STAGE1 { exec /usr/lib/vamos/stage1.py; }
+fi
+python_step() {
+    step=$1
+    shift
+    if [ -n "${STAGE1_PID:-}" ] && echo "$step" >&"${STAGE1[1]}" 2>/dev/null && read -r reply <&"${STAGE1[0]}"; then
+        [ "$reply" = ok ]
+    else
+        "$@"
+    fi
+}
+
 # Take ownership before filesystem checks, migrations, udev, or firmware work.
 # U-Boot's timer and watchdog.open_timeout cover failures before this point.
 if [ -f /ASIUS ] && [ -x /usr/bin/vamos-boot ]; then
-    if ! /usr/bin/vamos-boot early 2>/run/vamos-boot-early.err; then
+    if ! python_step watchdog /usr/bin/vamos-boot early; then
         echo "ERROR: failed to take over the boot watchdog"
-        cat /run/vamos-boot-early.err
         sync
         reboot -f
         while true; do sleep 60; done
@@ -85,7 +105,7 @@ if mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup -o no
 else
     echo "ERROR: cgroup v2 mount failed"
 fi
-/usr/bin/vamos-resources initialize || echo "ERROR: resource isolation failed; boot health will reject this image"
+python_step resources /usr/bin/vamos-resources initialize || echo "ERROR: resource isolation failed; boot health will reject this image"
 
 # Mount /firmware early (before udev) so firmware is available when drivers load
 # The symlink /lib/firmware/updates -> /firmware/image requires /firmware to be mounted
@@ -113,7 +133,7 @@ fi
 
 echo "=> Starting udev..."
 if [ -x /usr/bin/udevd ]; then
-    /usr/bin/udevd --daemon
+    taskset -c "$all_cpus" /usr/bin/udevd --daemon 2>/dev/null || /usr/bin/udevd --daemon
     echo "=> udevd started, triggering events..."
     udevadm trigger --action=add --type=subsystems
     if [ -f /ASIUS ]; then
@@ -135,9 +155,9 @@ else
     ls -la /sbin/udev* 2>/dev/null || true
 fi
 
-# Boot firmware fixes the external DWC3 controller's role before Linux probes it.
-# Bind NCM immediately in peripheral mode so recovery networking comes up in
-# parallel with storage initialization and the remaining device probes.
+# The external DWC3 controller starts as a USB device. Bind NCM at once, so
+# recovery networking comes up in parallel with storage initialization and the
+# remaining device probes. The script then starts the first host probe.
 if [ -f /ASIUS ] && [ -x /usr/comma/set_ncm.sh ]; then
     /usr/comma/set_ncm.sh >/run/vamos-ncm.log 2>&1 &
 fi
@@ -235,11 +255,22 @@ elif [ -f /ASIUS ]; then
 fi
 
 # Restore time after mounting persistent storage and before starting workloads.
-/usr/bin/vamos-clock restore || echo "WARN: failed to restore persistent clock"
+python_step clock /usr/bin/vamos-clock restore || echo "WARN: failed to restore persistent clock"
+
+# openpilot checks its last build at each start: it reads the metadata of every
+# file in its checkout and in the Python environment. Reading them now, beside
+# the rest of this stage, takes that wait (0.3 s) out of the start.
+if [ -x /data/continue.sh ] && [ -d /data/openpilot/.git ]; then
+    {
+        find /data/openpilot -xdev -name .git -prune -o -links +100000 -print
+        find /usr/local/venv -xdev -links +100000 -print
+        cat /data/openpilot/.git/index /data/openpilot/.git/modules/*/index
+    } >/dev/null 2>&1 &
+fi
 
 if [ -f /ASIUS ] && [ -x /usr/bin/vamos-boot ]; then
     # One Python start for both steps. A failed step does not stop the next one.
-    /usr/bin/vamos-boot diagnose reconcile ||
+    python_step boot-state /usr/bin/vamos-boot diagnose reconcile ||
         echo "WARN: failed to persist boot diagnostics or to reconcile vamOS boot state"
 fi
 
@@ -275,15 +306,19 @@ chown -R comma:comma /data/params 2>/dev/null || true
 # New files have the correct owner. Repair other files outside the boot path,
 # at idle priority, and change only the files that have a wrong owner.
 {
-    ionice -c 3 nice -n 19 find /data/home/comma /data/scons_cache /data/media /data/log /data/stats /data/safe_staging \
+    taskset -c 0-3 ionice -c 3 nice -n 19 find /data/home/comma /data/scons_cache /data/media /data/log /data/stats /data/safe_staging \
         \( ! -user comma -o ! -group comma \) -exec chown -h comma:comma {} + 2>/dev/null
 } &
 chmod 700 /data/etc/NetworkManager/system-connections 2>/dev/null || true
 # Restore only the user's password, retaining the new image's service accounts.
 /usr/comma/persist-password restore || exit 1
 # Keep physical recovery available when identity storage is damaged.
-/usr/bin/vamos-identity initialize || echo "ERROR: identity unavailable; openpilot will not start"
-/usr/bin/python3 /usr/lib/vamos/physical_login.py || echo "ERROR: physical password policy unavailable"
+python_step identity /usr/bin/vamos-identity initialize || echo "ERROR: identity unavailable; openpilot will not start"
+python_step login /usr/bin/python3 /usr/lib/vamos/physical_login.py || echo "ERROR: physical password policy unavailable"
+# The Python steps are complete. The helper stops when its input closes.
+if [ -n "${STAGE1_PID:-}" ]; then
+    exec {STAGE1[1]}>&-
+fi
 echo "=> Setting hostname..."
 /usr/comma/set-hostname.sh
 
