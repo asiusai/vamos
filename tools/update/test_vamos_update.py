@@ -607,6 +607,32 @@ class ActivationSafetyTest(unittest.TestCase):
     activate.assert_not_called()
     self.assertEqual(state["state"], "verified")
 
+  def test_local_install_without_version_records_image_version(self) -> None:
+    with tempfile.TemporaryDirectory() as temporary:
+      directory = Path(temporary)
+      (directory / "esp.img").write_bytes(b"E" * 32)
+      (directory / "system.img").write_bytes(b"S" * 64)
+      with mock.patch.object(update, "ESP_SIZE", 32), mock.patch.object(update, "SYSTEM_SIZE", 64):
+        manifest = update.manifest_from_directory(directory)
+    self.assertEqual(manifest.version, "unspecified")
+    with (
+      mock.patch.object(update.os, "geteuid", return_value=0),
+      mock.patch.object(update, "verify_layout"),
+      mock.patch.object(update, "current_slot", return_value="a"),
+      mock.patch.object(update, "partition_path", side_effect=lambda slot, name: Path(f"/{slot}/{name}")),
+      mock.patch.object(update, "selected_boot_control", return_value={"generation": 1}),
+      mock.patch.object(update, "rollback_boot", return_value=2),
+      mock.patch.object(update, "write_image"),
+      mock.patch.object(update, "prepare_disk_selector", return_value=3),
+      mock.patch.object(update, "verify_system_contents", return_value="18.14") as verify_system,
+      mock.patch.object(update, "verify_esp_contents"),
+    ):
+      state = update.install(manifest, activate=False)
+
+    verify_system.assert_called_once_with(Path("/b/system"), "unspecified")
+    self.assertEqual(state["version"], "18.14")
+    self.assertEqual(json.loads(self.state_file.read_text())["version"], "18.14")
+
   def test_activate_rechecks_images_before_arming_trial(self) -> None:
     self.state_file.write_text(json.dumps({
       "state": "verified",

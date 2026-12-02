@@ -408,7 +408,8 @@ def manifest_from_directory(directory: Path) -> Manifest:
     log(f"hashing local {path.name}")
     images.append(inspect_local_image(path, name))
 
-  version = f"local-{int(time.time())}"
+  # Without a VERSION file, the installed system image names the version.
+  version = "unspecified"
   version_file = directory / "VERSION"
   if version_file.is_file():
     version = version_file.read_text(encoding="utf-8").strip()
@@ -505,7 +506,7 @@ def mounted_read_only(device: Path) -> Iterator[Path]:
       run(["umount", str(mount_path)], capture=False)
 
 
-def verify_system_contents(device: Path, expected_version: str) -> None:
+def verify_system_contents(device: Path, expected_version: str) -> str:
   filesystem = run(["blkid", "-p", "-s", "TYPE", "-o", "value", str(device)]).stdout.strip()
   if filesystem == "ext4":
     check = run(["e2fsck", "-fn", str(device)], check=False)
@@ -538,6 +539,7 @@ def verify_system_contents(device: Path, expected_version: str) -> None:
     actual_version = (root / "VERSION").read_text(encoding="utf-8").strip()
     if expected_version not in ("", "unspecified") and actual_version != expected_version:
       raise UpdateError(f"system image version {actual_version!r} does not match manifest {expected_version!r}")
+    return actual_version
 
 
 def verify_esp_contents(device: Path) -> None:
@@ -1048,7 +1050,9 @@ def install(manifest: Manifest, *, reboot: bool = False, activate: bool = True) 
     state.pop("image", None)
     state.pop("image_progress", None)
     save_state(state)
-    verify_system_contents(partition_path(target, "system"), manifest.version)
+    installed_version = verify_system_contents(partition_path(target, "system"), manifest.version)
+    if manifest.version in ("", "unspecified"):
+      state["version"] = installed_version
     verify_esp_contents(partition_path(target, "esp"))
 
     state.update({"state": "verified", "phase": "verified", "progress": 100})
@@ -1070,7 +1074,7 @@ def install(manifest: Manifest, *, reboot: bool = False, activate: bool = True) 
 
   if activate:
     return activate_staged(reboot=reboot)
-  log(f"vamOS {manifest.version} is verified in inactive slot {target}; activation is deferred")
+  log(f"vamOS {state['version']} is verified in inactive slot {target}; activation is deferred")
   return state
 
 
