@@ -18,6 +18,8 @@ xbps-install -Syu
 
 # Install all packages in one command to avoid "already installed" errors
 # xbps handles duplicates gracefully when in a single invocation
+# Void keeps only the newest revision of a package. A revision in a package
+# name here stops the build when Void replaces that revision.
 xbps-install -y \
   base-minimal \
   runit-void \
@@ -27,7 +29,7 @@ xbps-install -y \
   sudo \
   shadow \
   curl \
-  ca-certificates-20250419+3.132_1 \
+  ca-certificates \
   wget \
   alsa-utils \
   avahi \
