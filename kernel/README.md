@@ -18,6 +18,10 @@ This is the controller limit. The XYC-IRC18C-24 emitter allows 500 mA continuous
 Only the road boards have boot triggers. RSET limits each RGB sink to 18.52 mA nominal. The RGB LED allows 30 mA at 25 C and about 6 mA at 80 C.
 The kernel exposes the controller limits. Userspace applies temperature derating and the 0.5 A connector budget.
 RGB and IR updates share a mutex and the hardware UPDATE latch.
+A brightness request only records the value and queues one work item per board. The work writes every changed
+register, then one UPDATE latches them: all LEDs of a board change together, and the two road boards update in parallel.
+Before, the LED core's single ordered queue ran each channel with its own UPDATE, board after board, so one board
+visibly changed before the other.
 After an I2C failure, disable and clear all sinks. The next request reinitializes the controller without replaying stale IR output.
 RGB brightness uses a 0-65535 scale, with per-channel current scaling and PWM for smooth dim fades.
 The blue startup curve peaks at 5/255 equivalent brightness. IR retains its existing 0-100 scale and current cap.
