@@ -258,8 +258,8 @@ The 60 Hz table uses 16-bit brightness and linear interpolation without floating
 `tools/build/generate_boot_led_pattern.py` generates the table in patch 0062.
 Patches 0054 and 0077 map separate RGB triggers to each physical LED for U-Boot and stock EFI.
 Logical LEDs 1-8 map to camera 3 packages 3-0, then camera 2 packages 3-0.
-Openpilot uses the same curve and monotonic boot phase during handoff, then uses steady blue once startup is complete.
-Fresh wide-road exposure adjusts the peak from 5/255 to 127/255; otherwise, brightness remains at 5/255.
+The comet runs until openpilot is ready: offroad with fresh device and Panda states, onroad after its first selfdrive state.
+Openpilot then writes the LEDs directly and draws no comet. Fresh wide-road exposure sets its brightness from 5/255 to 127/255.
 
 Keep the previous kernel, DTB, modules, and boot metadata recoverable before a
 trial. Compare boot recovery, USB host/NCM, Wi-Fi, Bluetooth, UFS throughput,

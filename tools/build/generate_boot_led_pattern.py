@@ -3,7 +3,7 @@
 
 Columns follow the eight road-board LEDs from left to right.
 The peak is 5/255 (approximately 2%) until camera exposure is available.
-Keep this curve aligned with openpilot.selfdrive.v0.led_patterns.startup_levels.
+Only the OS draws this comet. Openpilot takes the LEDs over once it is ready and draws no comet.
 """
 import math
 import argparse
