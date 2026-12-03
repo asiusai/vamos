@@ -61,7 +61,7 @@ class DownloadSourceTests(unittest.TestCase):
       cached = store / oid[:2] / oid[2:4] / oid
       self.assertTrue((path / "model.bin").samefile(cached))
 
-  def test_factory_reset_rebuilds_only_factory_code_and_models(self):
+  def test_factory_reset_preserves_current_commit_and_branch(self):
     self.git("update-ref", "refs/remotes/origin/master", self.commit)
     self.git("checkout", "-qb", "experiment")
     (self.source / "private.txt").write_text("local experiment")
@@ -72,16 +72,32 @@ class DownloadSourceTests(unittest.TestCase):
     (self.source / "dependency/SConstruct").write_text("changed submodule")
     self.git("config", "example.access", "local setting")
 
-    restored = self.root / "restored"
+    self.git("remote", "add", "origin", "https://github.com/asiusai/openpilot.git")
+    self.git("branch", "--set-upstream-to", "origin/master")
+    current = subprocess.check_output(["git", "-C", self.source, "rev-parse", "HEAD"], text=True).strip()
     helper = Path(__file__).parents[1] / "userspace/root/usr/lib/vamos/reset_checkout.py"
-    subprocess.run(["python3", "-I", helper, self.source, restored], check=True)
-    self.assertEqual(source.validate_checkout(restored), self.commit)
-    for repo in [restored, restored / "dependency"]:
-      self.assertEqual((repo / "model.bin").read_bytes(), bytes(range(256)) * 8)
-    for name in ("untracked", "private.txt"):
-      self.assertFalse((restored / name).exists())
-    for args in (["config", "--get", "example.access"], ["rev-parse", "--verify", "experiment"]):
-      self.assertNotEqual(subprocess.run(["git", "-C", restored, *args], capture_output=True).returncode, 0)
+    for branch in ("experiment", ""):
+      with self.subTest(branch=branch):
+        if not branch:
+          self.git("checkout", "--detach")
+        restored = self.root / (branch or "detached")
+        subprocess.run(["python3", "-I", helper, self.source, restored], check=True)
+
+        def read(*args):
+          return subprocess.check_output(["git", "-C", restored, *args], text=True).strip()
+
+        self.assertEqual(read("rev-parse", "HEAD"), current)
+        self.assertEqual(read("rev-parse", "HEAD^"), self.commit)
+        self.assertEqual(read("branch", "--show-current"), branch)
+        if branch:
+          self.assertEqual(read("rev-parse", "@{upstream}"), self.commit)
+        self.assertEqual(read("status", "--porcelain", "--ignore-submodules=none"), "")
+        self.assertEqual((restored / "private.txt").read_text(), "local experiment")
+        self.assertEqual((restored / "launch_openpilot.sh").read_text(), "#!/bin/sh\n")
+        self.assertFalse((restored / "untracked").exists())
+        self.assertNotEqual(subprocess.run(["git", "-C", restored, "config", "--get", "example.access"]).returncode, 0)
+        for repo in [restored, restored / "dependency"]:
+          self.assertEqual((repo / "model.bin").read_bytes(), bytes(range(256)) * 8)
 
   def test_dependency_without_lfs_files_is_packaged(self):
     plain = self.root / "plain"

@@ -32,7 +32,7 @@ if [[ "$data_source" != /dev/sda5 ]]; then
   exit 1
 fi
 
-# Recover an interrupted checkout swap before preparing a clean master.
+# Recover an interrupted checkout swap before preparing a clean checkout.
 old=/data/.reset-old-openpilot
 if [[ ! -e "$OPENPILOT" && -d "$old" ]]; then
   mv -T "$old" "$OPENPILOT"
