@@ -1,9 +1,9 @@
 diff --git c/arch/arm/dts/qcs6490-radxa-dragon-q6a-u-boot.dtsi w/arch/arm/dts/qcs6490-radxa-dragon-q6a-u-boot.dtsi
 new file mode 100644
-index 00000000000..70c43f431ba
+index 00000000000..4811e029bb9
 --- /dev/null
 +++ w/arch/arm/dts/qcs6490-radxa-dragon-q6a-u-boot.dtsi
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,82 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +
 +/*
@@ -48,6 +48,19 @@ index 00000000000..70c43f431ba
 +};
 +
 +&uart5 {
++	bootph-all;
++};
++
++/* The console finds its pins before relocation: no error text at each boot. */
++&tlmm {
++	bootph-all;
++};
++
++&qup_uart5_tx {
++	bootph-all;
++};
++
++&qup_uart5_rx {
 +	bootph-all;
 +};
 +
@@ -146,7 +159,7 @@ index 343e825c6fd..e56b2bf0732 100644
  obj-$(CONFIG_EFI_HAVE_CAPSULE_SUPPORT) += capsule_update.o
  obj-$(CONFIG_OF_LIVE) += of_fixup.o
 diff --git c/arch/arm/mach-snapdragon/board.c w/arch/arm/mach-snapdragon/board.c
-index 35735f1551c..637b7136087 100644
+index 35735f1551c..c40a4e63cf2 100644
 --- c/arch/arm/mach-snapdragon/board.c
 +++ w/arch/arm/mach-snapdragon/board.c
 @@ -14,6 +14,7 @@
@@ -174,7 +187,7 @@ index 35735f1551c..637b7136087 100644
  #include <time.h>
  
  #include "qcom-priv.h"
-@@ -39,6 +43,120 @@ DECLARE_GLOBAL_DATA_PTR;
+@@ -39,6 +43,121 @@ DECLARE_GLOBAL_DATA_PTR;
  
  enum qcom_boot_source qcom_boot_source __section(".data") = 0;
  
@@ -285,9 +298,10 @@ index 35735f1551c..637b7136087 100644
 +			      0, 0, 0, 0, &res);
 +
 +	if (current_el() == 2)
-+		printf("Dragon: Gunyah handed Linux EL2\n");
-+	else
-+		printf("Dragon: WARNING: Gunyah EL2 takeover failed "
++		return;
++	/* The boot script silences the console for the handoff. This failure must show. */
++	gd->flags &= ~GD_FLG_SILENT;
++	printf("Dragon: WARNING: Gunyah EL2 takeover failed "
 +		       "(EL%u, a0=%lx a1=%lx)\n",
 +		       current_el(), res.a0, res.a1);
 +}
@@ -295,7 +309,7 @@ index 35735f1551c..637b7136087 100644
  static struct mm_region rbx_mem_map[CONFIG_NR_DRAM_BANKS + 2] = { { 0 } };
  
  struct mm_region *mem_map = rbx_mem_map;
-@@ -508,6 +626,28 @@ void qcom_show_boot_source(void)
+@@ -508,6 +627,28 @@ void qcom_show_boot_source(void)
  
  void __weak qcom_late_init(void)
  {
@@ -324,7 +338,7 @@ index 35735f1551c..637b7136087 100644
  }
  
  #define KERNEL_COMP_SIZE	SZ_64M
-@@ -724,6 +864,10 @@ void enable_caches(void)
+@@ -724,6 +865,10 @@ void enable_caches(void)
  	u64 pt_size;
  	ulong carveout_start;
  
@@ -337,10 +351,10 @@ index 35735f1551c..637b7136087 100644
  	build_mem_map();
 diff --git c/arch/arm/mach-snapdragon/secure_launch.c w/arch/arm/mach-snapdragon/secure_launch.c
 new file mode 100644
-index 00000000000..f6af5d885f3
+index 00000000000..3846c14fb46
 --- /dev/null
 +++ w/arch/arm/mach-snapdragon/secure_launch.c
-@@ -0,0 +1,1090 @@
+@@ -0,0 +1,1170 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +/*
 + * Qualcomm Secure Launch handoff for U-Boot.
@@ -634,26 +648,35 @@ index 00000000000..f6af5d885f3
 +	return res.a1 ? -EACCES : 0;
 +}
 +
-+/*
-+ * Load a combined Qualcomm MDT/MBN image exactly as Linux's qcom_mdt_loader
-+ * does. Radxa's firmware performs this for ADSP and CDSP before Secure Launch;
-+ * once Gunyah has taken ownership Linux is no longer allowed to authenticate
-+ * these images itself.
-+ */
-+int qcom_pas_boot(const void *firmware, size_t firmware_size, u32 pas_id,
-+		  ulong region_addr, size_t region_size)
++/* The layout of a combined Qualcomm MDT/MBN image. */
++struct qcom_pas_image {
++	const u8 *file;
++	const u8 *programs;
++	u32 metadata_header_size;
++	u32 hash_offset;
++	u32 hash_size;
++	u32 min_addr;
++	u32 max_addr;
++	u16 program_size;
++	u16 program_count;
++};
++
++/* One region whose image is copied and not yet started. */
++static struct {
++	const void *firmware;
++	size_t firmware_size;
++	ulong region_addr;
++	size_t region_size;
++} qcom_pas_loaded[2];
++
++static int qcom_pas_parse(struct qcom_pas_image *image, const void *firmware,
++			  size_t firmware_size, size_t region_size)
 +{
 +	const u8 *file = firmware;
-+	const u8 *programs;
-+	u8 *metadata = (void *)QCOM_PAS_METADATA_ADDR;
-+	u32 program_offset, metadata_header_size, hash_offset = 0;
-+	u32 hash_size = 0;
-+	u32 min_addr = U32_MAX, max_addr = 0;
-+	u16 program_size, program_count;
++	u32 program_offset;
 +	bool relocatable = false;
-+	size_t metadata_size;
 +	int hash_count = 0;
-+	int i, ret;
++	int i;
 +
 +	if (firmware_size < ELF32_HEADER_SIZE ||
 +	    get_unaligned_le32(file) != ELF_MAGIC ||
@@ -661,21 +684,27 @@ index 00000000000..f6af5d885f3
 +		return -EINVAL;
 +
 +	program_offset = get_unaligned_le32(file + 28);
-+	program_size = get_unaligned_le16(file + 42);
-+	program_count = get_unaligned_le16(file + 44);
-+	if (program_size < ELF32_PROGRAM_SIZE || !program_count ||
++	image->file = file;
++	image->program_size = get_unaligned_le16(file + 42);
++	image->program_count = get_unaligned_le16(file + 44);
++	image->hash_offset = 0;
++	image->hash_size = 0;
++	image->min_addr = U32_MAX;
++	image->max_addr = 0;
++	if (image->program_size < ELF32_PROGRAM_SIZE || !image->program_count ||
 +	    !range_valid(firmware_size, program_offset,
-+			 program_size * (size_t)program_count))
++			 image->program_size * (size_t)image->program_count))
 +		return -EINVAL;
-+	programs = file + program_offset;
++	image->programs = file + program_offset;
 +
 +	/* Qualcomm stores the complete ELF/program-header block in segment 0. */
-+	metadata_header_size = get_unaligned_le32(programs + 16);
-+	if (!metadata_header_size || metadata_header_size > firmware_size)
++	image->metadata_header_size = get_unaligned_le32(image->programs + 16);
++	if (!image->metadata_header_size ||
++	    image->metadata_header_size > firmware_size)
 +		return -EINVAL;
 +
-+	for (i = 0; i < program_count; i++) {
-+		const u8 *program = programs + i * program_size;
++	for (i = 0; i < image->program_count; i++) {
++		const u8 *program = image->programs + i * image->program_size;
 +		u32 type = get_unaligned_le32(program);
 +		u32 offset = get_unaligned_le32(program + 4);
 +		u32 paddr = get_unaligned_le32(program + 12);
@@ -690,8 +719,8 @@ index 00000000000..f6af5d885f3
 +			if (!file_size ||
 +			    !range_valid(firmware_size, offset, file_size))
 +				return -EINVAL;
-+			hash_offset = offset;
-+			hash_size = file_size;
++			image->hash_offset = offset;
++			image->hash_size = file_size;
 +			hash_count++;
 +			continue;
 +		}
@@ -702,21 +731,103 @@ index 00000000000..f6af5d885f3
 +		     !range_valid(firmware_size, offset, file_size)) ||
 +		    paddr > U32_MAX - memory_size)
 +			return -EINVAL;
-+		min_addr = min(min_addr, paddr);
-+		max_addr = max(max_addr, ALIGN(paddr + memory_size, SZ_4K));
++		image->min_addr = min(image->min_addr, paddr);
++		image->max_addr = max(image->max_addr,
++				      ALIGN(paddr + memory_size, SZ_4K));
 +		if (flags & QCOM_ELF_RELOCATABLE)
 +			relocatable = true;
 +	}
-+	if (hash_count != 1 || min_addr >= max_addr)
++	if (hash_count != 1 || image->min_addr >= image->max_addr)
 +		return -EINVAL;
-+	if (!relocatable || max_addr - min_addr > region_size)
++	if (!relocatable || image->max_addr - image->min_addr > region_size)
 +		return -EINVAL;
++	return 0;
++}
 +
-+	metadata_size = metadata_header_size + hash_size;
++static void qcom_pas_copy(const struct qcom_pas_image *image, ulong region_addr,
++			  size_t region_size)
++{
++	int i;
++
++	memset((void *)region_addr, 0, region_size);
++	for (i = 0; i < image->program_count; i++) {
++		const u8 *program = image->programs + i * image->program_size;
++		u32 type = get_unaligned_le32(program);
++		u32 offset = get_unaligned_le32(program + 4);
++		u32 paddr = get_unaligned_le32(program + 12);
++		u32 file_size = get_unaligned_le32(program + 16);
++		u32 memory_size = get_unaligned_le32(program + 20);
++		u32 flags = get_unaligned_le32(program + 24);
++		u32 segment_type = (flags & QCOM_ELF_SEGMENT_TYPE_MASK) >>
++				   QCOM_ELF_SEGMENT_TYPE_SHIFT;
++
++		if (type != ELF_PT_LOAD || !memory_size ||
++		    segment_type == QCOM_ELF_SEGMENT_HASH)
++			continue;
++		memcpy((void *)(region_addr + paddr - image->min_addr),
++		       image->file + offset, file_size);
++	}
++	flush_dcache_range(region_addr,
++			   ALIGN(region_addr + region_size, ARCH_DMA_MINALIGN));
++}
++
++/*
++ * Copy an image into its region ahead of qcom_pas_boot(). This makes no
++ * TrustZone call, so the boot script can run it while the USB host probe waits.
++ */
++int qcom_pas_load(const void *firmware, size_t firmware_size, ulong region_addr,
++		  size_t region_size)
++{
++	struct qcom_pas_image image;
++	int i, slot = -1, ret;
++
++	for (i = 0; i < ARRAY_SIZE(qcom_pas_loaded); i++) {
++		if (qcom_pas_loaded[i].region_addr == region_addr) {
++			slot = i;
++			break;
++		}
++		if (slot < 0 && !qcom_pas_loaded[i].region_size)
++			slot = i;
++	}
++	if (slot < 0)
++		return -ENOSPC;
++	qcom_pas_loaded[slot].region_size = 0;
++	ret = qcom_pas_parse(&image, firmware, firmware_size, region_size);
++	if (ret)
++		return ret;
++	qcom_pas_copy(&image, region_addr, region_size);
++	qcom_pas_loaded[slot].firmware = firmware;
++	qcom_pas_loaded[slot].firmware_size = firmware_size;
++	qcom_pas_loaded[slot].region_addr = region_addr;
++	qcom_pas_loaded[slot].region_size = region_size;
++	return 0;
++}
++
++/*
++ * Load a combined Qualcomm MDT/MBN image exactly as Linux's qcom_mdt_loader
++ * does. Radxa's firmware performs this for ADSP and CDSP before Secure Launch;
++ * once Gunyah has taken ownership Linux is no longer allowed to authenticate
++ * these images itself.
++ */
++int qcom_pas_boot(const void *firmware, size_t firmware_size, u32 pas_id,
++		  ulong region_addr, size_t region_size)
++{
++	struct qcom_pas_image image;
++	u8 *metadata = (void *)QCOM_PAS_METADATA_ADDR;
++	size_t metadata_size;
++	bool loaded = false;
++	int i, ret;
++
++	ret = qcom_pas_parse(&image, firmware, firmware_size, region_size);
++	if (ret)
++		return ret;
++
++	metadata_size = image.metadata_header_size + image.hash_size;
 +	if (metadata_size > QCOM_PAS_METADATA_MAX_SIZE)
 +		return -E2BIG;
-+	memcpy(metadata, file, metadata_header_size);
-+	memcpy(metadata + metadata_header_size, file + hash_offset, hash_size);
++	memcpy(metadata, image.file, image.metadata_header_size);
++	memcpy(metadata + image.metadata_header_size,
++	       image.file + image.hash_offset, image.hash_size);
 +	flush_dcache_range((ulong)metadata,
 +			   ALIGN((ulong)metadata + metadata_size,
 +				 ARCH_DMA_MINALIGN));
@@ -726,44 +837,29 @@ index 00000000000..f6af5d885f3
 +	if (ret)
 +		return ret;
 +	ret = qcom_pas_scm(QCOM_PAS_MEM_SETUP, QCOM_SCM_ARGS_3,
-+			   pas_id, region_addr, max_addr - min_addr);
++			   pas_id, region_addr, image.max_addr - image.min_addr);
 +	if (ret)
 +		return ret;
 +
-+	memset((void *)region_addr, 0, region_size);
-+	for (i = 0; i < program_count; i++) {
-+		const u8 *program = programs + i * program_size;
-+		u32 type = get_unaligned_le32(program);
-+		u32 offset = get_unaligned_le32(program + 4);
-+		u32 paddr = get_unaligned_le32(program + 12);
-+		u32 file_size = get_unaligned_le32(program + 16);
-+		u32 memory_size = get_unaligned_le32(program + 20);
-+		u32 flags = get_unaligned_le32(program + 24);
-+		u32 segment_type = (flags & QCOM_ELF_SEGMENT_TYPE_MASK) >>
-+				   QCOM_ELF_SEGMENT_TYPE_SHIFT;
-+		size_t destination_offset;
-+
-+		if (type != ELF_PT_LOAD || !memory_size ||
-+		    segment_type == QCOM_ELF_SEGMENT_HASH)
-+			continue;
-+		destination_offset = paddr - min_addr;
-+		memcpy((void *)(region_addr + destination_offset),
-+		       file + offset, file_size);
++	for (i = 0; i < ARRAY_SIZE(qcom_pas_loaded); i++) {
++		if (qcom_pas_loaded[i].firmware == firmware &&
++		    qcom_pas_loaded[i].firmware_size == firmware_size &&
++		    qcom_pas_loaded[i].region_addr == region_addr &&
++		    qcom_pas_loaded[i].region_size == region_size)
++			loaded = true;
++		if (qcom_pas_loaded[i].region_addr == region_addr)
++			qcom_pas_loaded[i].region_size = 0;
 +	}
-+	flush_dcache_range(region_addr,
-+			   ALIGN(region_addr + region_size, ARCH_DMA_MINALIGN));
++	if (!loaded)
++		qcom_pas_copy(&image, region_addr, region_size);
 +
 +	ret = qcom_pas_scm(QCOM_PAS_AUTH_AND_RESET, QCOM_SCM_ARGS_1,
 +			   pas_id, 0, 0);
 +	if (!ret && pas_id == QCOM_VENUS_PAS_ID)
 +		ret = qcom_venus_protect_memory();
-+	if (!ret)
-+		printf("Dragon: PAS %u started from %zu-byte image at %lx/%zx\n",
-+		       pas_id, firmware_size, region_addr, region_size);
 +	return ret;
 +}
 +
-+/* Match ScmDxe's raw fast-call wrapper, including interrupted-call resumes. */
 +static int qcom_acpi_scm(ulong command, ulong arginfo, ulong arg0,
 +			 ulong arg1, ulong arg2)
 +{
@@ -1059,7 +1155,6 @@ index 00000000000..f6af5d885f3
 +		       response.result, response.type);
 +		return -EACCES;
 +	}
-+	printf("Dragon: QSEE started mssecapp as app %lu\n", response.data);
 +
 +	ret = qcom_qsee_lookup_mssecapp(&app_id);
 +	if (ret) {
@@ -1067,7 +1162,6 @@ index 00000000000..f6af5d885f3
 +		       ret);
 +		return ret;
 +	}
-+	printf("Dragon: QSEE verified qcom.tz.mssecapp as app %u\n", app_id);
 +	return 0;
 +}
 +
@@ -1133,7 +1227,8 @@ index 00000000000..f6af5d885f3
 +	if (res.a0 == QCOM_SL_SMC_INTERRUPTED)
 +		printf("Dragon: Secure Launch SMC did not complete after %u resumes\n",
 +		       interrupts);
-+	if (command != QCOM_SL_CMD_IS_AVAILABLE || res.a0)
++	/* Console output costs 87 us for each character: report only a deviation. */
++	if (res.a0 || interrupts)
 +		printf("Dragon: Secure Launch SMC cmd=%u resumes=%u timers=%lx/%lx a0=%lx a1=%lx a2=%lx a3=%lx a6=%lx\n",
 +		       command, interrupts, cntp_ctl, cntv_ctl, res.a0, res.a1,
 +		       res.a2, res.a3, quirk.state.a6);
@@ -1428,7 +1523,6 @@ index 00000000000..f6af5d885f3
 +		return -EIO;
 +	}
 +
-+	puts("Dragon: Secure Launch handed U-Boot EL2\n");
 +	return 0;
 +}
 diff --git c/arch/arm/mach-snapdragon/secure_launch_transition.S w/arch/arm/mach-snapdragon/secure_launch_transition.S
@@ -1574,10 +1668,10 @@ index 00000000000..102c1244e1d
 +	.zero 8 * 21
 diff --git c/board/qualcomm/asius-dragon-q6a.env w/board/qualcomm/asius-dragon-q6a.env
 new file mode 100644
-index 00000000000..0a71b17c5d5
+index 00000000000..49f2efa3ba5
 --- /dev/null
 +++ w/board/qualcomm/asius-dragon-q6a.env
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,77 @@
 +stdin=serial
 +stdout=serial
 +stderr=serial
@@ -1586,20 +1680,40 @@ index 00000000000..0a71b17c5d5
 +fdt_addr_r=a5000000
 +qupfw_addr_r=a6000000
 +dspfw_addr_r=a7000000
++cdspfw_addr_r=a8000000
 +fdt_high=ffffffffffffffff
++silent=1
++adsp_region=8b800000 2800000
++cdsp_region=8e000000 1e00000
 +bootargs_base=console=ttyMSM0,115200n8 earlycon rootwait rw fw_devlink=permissive quiet loglevel=3 msm.separate_gpu_kms=1
 +vamos_dtb=qcs6490-radxa-dragon-q6a.dtb
-+vamos_load=
++vamos_storage=
++	if test "${vamos_ready}" != "1"; then
++		ufs init && vamosscan && setenv vamos_ready 1;
++	fi;
++	test "${vamos_ready}" = "1"
++vamos_fetch=
++	setenv vamos_loaded_esp;
 +	if fatload ${vamos_interface} ${vamos_device}:${vamos_esp} ${dspfw_addr_r} EFI/vamos/adsp.mbn &&
-+	   dspboot ${dspfw_addr_r} ${filesize} 1 8b800000 2800000 &&
-+	   fatload ${vamos_interface} ${vamos_device}:${vamos_esp} ${dspfw_addr_r} EFI/vamos/cdsp.mbn &&
-+	   dspboot ${dspfw_addr_r} ${filesize} 12 8e000000 1e00000 &&
++	   setenv vamos_adsp_size ${filesize} &&
++	   dspload ${dspfw_addr_r} ${filesize} ${adsp_region} && edlprobe poll &&
++	   fatload ${vamos_interface} ${vamos_device}:${vamos_esp} ${cdspfw_addr_r} EFI/vamos/cdsp.mbn &&
++	   setenv vamos_cdsp_size ${filesize} &&
++	   dspload ${cdspfw_addr_r} ${filesize} ${cdsp_region} && edlprobe poll &&
 +	   fatload ${vamos_interface} ${vamos_device}:${vamos_esp} ${qupfw_addr_r} EFI/vamos/qupv3fw.elf &&
-+	   genifw ${qupfw_addr_r} ${filesize} &&
-+	   sllaunch &&
-+	   fatload ${vamos_interface} ${vamos_device}:${vamos_esp} ${kernel_addr_r} EFI/vamos/Image &&
-+	   fatload ${vamos_interface} ${vamos_device}:${vamos_esp} ${fdt_addr_r} ${vamos_dtb}; then
-+		fdt addr ${fdt_addr_r};
++	   setenv vamos_qup_size ${filesize} &&
++	   fatload ${vamos_interface} ${vamos_device}:${vamos_esp} ${fdt_addr_r} ${vamos_dtb} && edlprobe poll &&
++	   fatload ${vamos_interface} ${vamos_device}:${vamos_esp} ${kernel_addr_r} EFI/vamos/Image; then
++		setenv vamos_loaded_esp ${vamos_esp};
++	fi
++vamos_load=
++	if test "${vamos_loaded_esp}" != "${vamos_esp}"; then run vamos_fetch; fi;
++	if test "${vamos_loaded_esp}" = "${vamos_esp}" &&
++	   dspboot ${dspfw_addr_r} ${vamos_adsp_size} 1 ${adsp_region} &&
++	   dspboot ${cdspfw_addr_r} ${vamos_cdsp_size} 12 ${cdsp_region} &&
++	   genifw ${qupfw_addr_r} ${vamos_qup_size} &&
++	   sllaunch; then
++		fdt addr -q ${fdt_addr_r};
 +		fdt resize 1000;
 +		fdt memory 80000000 200000000;
 +		if test "${vamos_usb_mode}" = "host"; then
@@ -1611,21 +1725,28 @@ index 00000000000..0a71b17c5d5
 +		fi;
 +		setenv bootargs ${bootargs_base} root=${vamos_root} vamos.slot=${vamos_slot} ${vamos_state_arg} ${vamos_usb_arg} ${vamos_diag_arg} vamos.pon=${vamos_pon} vamos.watchdog=1 watchdog.open_timeout=45;
 +		if vamosboot ${vamos_interface} ${vamos_device} kernel; then
++			echo Starting kernel ...;
++			setenv silent 1;
 +			booti ${kernel_addr_r} - ${fdt_addr_r};
++			setenv silent;
 +		fi;
 +	fi
 +vamos_boot=
-+	setenv vamos_interface scsi;
-+	setenv vamos_device 0;
-+	ufs init && vamosscan && vamosboot scsi 0 &&
++	run vamos_storage && vamosboot scsi 0 &&
 +	if test "${vamos_edl}" = "1"; then edl; else run vamos_load; fi;
 +	vamosboot scsi 0 fail && run vamos_load;
 +	echo vamOS: no bootable UFS slot found
 +vamos_host_edl=
 +	setenv vamos_normal 0;
-+	ufs init && vamosscan && vamosboot scsi 0 usb-check;
++	run vamos_storage && vamosboot scsi 0 usb-check;
 +	if test "${vamos_normal}" != "1"; then edl; fi
 +bootcmd=
++	setenv silent;
++	echo ${ver};
++	setenv vamos_interface scsi;
++	setenv vamos_device 0;
++	edlprobe start;
++	if run vamos_storage && vamosboot scsi 0 peek; then run vamos_fetch; fi;
 +	if edlprobe; then run vamos_host_edl; fi;
 +	run vamos_boot
 diff --git c/boot/Kconfig w/boot/Kconfig
@@ -1649,6 +1770,24 @@ index c67dc0ba493..9c1908b949d 100644
  config AUTOBOOT_KEYED
  	bool "Stop autobooting via specific input key / string"
  	help
+diff --git c/boot/image-fdt.c w/boot/image-fdt.c
+index 9e0e0f93edd..af472587371 100644
+--- c/boot/image-fdt.c
++++ w/boot/image-fdt.c
+@@ -226,12 +226,7 @@ int boot_relocate_fdt(char **of_flat_tree, ulong *of_size)
+ 			/* All ones means use fdt in place */
+ 			of_start = fdt_blob;
+ 			addr = map_to_sysmem(fdt_blob);
+-			printf("WARNING:\n"
+-			       "The 'fdt_high' environment variable is set to ~0. This is known to cause\n"
+-			       "boot failures due to placement of DT at non-8-byte-aligned addresses.\n"
+-			       "This system will likely fail to boot. Unset the 'fdt_high' environment\n"
+-			       "variable and submit a fix upstream.\n");
+-
++			/* The boot script loads the device tree at an aligned address. */
+ 			err = lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &addr,
+ 					    of_len, LMB_NONE);
+ 			if (err) {
 diff --git c/cmd/Kconfig w/cmd/Kconfig
 index ff90a87024c..6e4bf6c0e44 100644
 --- c/cmd/Kconfig
@@ -1698,15 +1837,16 @@ index ce772e5555b..7c34b19869f 100644
  obj-$(CONFIG_CMD_UFS) += ufs.o
 diff --git c/cmd/edlprobe.c w/cmd/edlprobe.c
 new file mode 100644
-index 00000000000..c532615621c
+index 00000000000..391d9e2c416
 --- /dev/null
 +++ w/cmd/edlprobe.c
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,124 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/* Detect an upstream USB host without treating connector VBUS as EDL. */
 +
 +#include <command.h>
 +#include <console.h>
++#include <cyclic.h>
 +#include <time.h>
 +#include <usb.h>
 +#include <watchdog.h>
@@ -1714,6 +1854,10 @@ index 00000000000..c532615621c
 +#include <linux/usb/gadget.h>
 +
 +static bool host_seen;
++/* A started probe listens while storage and the boot files load. */
++static struct udevice *probe_udc;
++static ulong probe_start;
++static struct cyclic_info probe_cyclic;
 +
 +static int edlprobe_bind(struct usb_gadget *gadget)
 +{
@@ -1747,59 +1891,86 @@ index 00000000000..c532615621c
 +	.disconnect = edlprobe_disconnect,
 +};
 +
++static void edlprobe_poll(struct cyclic_info *cyclic)
++{
++	if (probe_udc)
++		dm_usb_gadget_handle_interrupts(probe_udc);
++}
++
++static int edlprobe_start(void)
++{
++	int ret;
++
++	if (probe_udc)
++		return 0;
++	host_seen = false;
++	ret = udc_device_get_by_index(0, &probe_udc);
++	if (ret) {
++		probe_udc = NULL;
++		printf("EDL: USB controller unavailable (%d)\n", ret);
++		return ret;
++	}
++	ret = usb_gadget_register_driver(&edlprobe_driver);
++	if (ret) {
++		printf("EDL: USB probe could not attach (%d)\n", ret);
++		udc_device_put(probe_udc);
++		probe_udc = NULL;
++		return ret;
++	}
++	probe_start = get_timer(0);
++	/* schedule() runs this in the delays of other commands. */
++	cyclic_register(&probe_cyclic, edlprobe_poll, 1000, "edlprobe");
++	return 0;
++}
++
 +static int do_edlprobe(struct cmd_tbl *cmdtp, int flag, int argc,
 +		       char *const argv[])
 +{
-+	struct udevice *udc;
-+	ulong timeout = 750, start;
-+	int ret;
++	ulong timeout = 750;
 +
++	if (argc > 1 && !strcmp(argv[1], "start"))
++		return edlprobe_start() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
++	if (argc > 1 && !strcmp(argv[1], "poll")) {
++		edlprobe_poll(NULL);
++		return CMD_RET_SUCCESS;
++	}
 +	if (argc > 1 && (strict_strtoul(argv[1], 10, &timeout) ||
 +			!timeout || timeout > 10000))
 +		return CMD_RET_USAGE;
 +
-+	host_seen = false;
-+	ret = udc_device_get_by_index(0, &udc);
-+	if (ret) {
-+		printf("EDL: USB controller unavailable (%d)\n", ret);
++	/* The time counts from the start: a started probe has used a part of it. */
++	if (edlprobe_start())
 +		return CMD_RET_FAILURE;
-+	}
-+
-+	ret = usb_gadget_register_driver(&edlprobe_driver);
-+	if (ret) {
-+		printf("EDL: USB probe could not attach (%d)\n", ret);
-+		goto out;
-+	}
-+
-+	start = get_timer(0);
-+	while (!host_seen && get_timer(start) < timeout) {
++	while (!host_seen && get_timer(probe_start) < timeout) {
 +		if (ctrlc())
 +			break;
-+		ret = dm_usb_gadget_handle_interrupts(udc);
-+		if (ret)
++		if (dm_usb_gadget_handle_interrupts(probe_udc))
 +			break;
 +		schedule();
 +		udelay(100);
 +	}
 +	printf("EDL: USB host %s (%lu ms)\n",
-+	       host_seen ? "detected" : "not detected", get_timer(start));
++	       host_seen ? "detected" : "not detected", get_timer(probe_start));
++	cyclic_unregister(&probe_cyclic);
 +	usb_gadget_unregister_driver(&edlprobe_driver);
-+out:
-+	udc_device_put(udc);
++	udc_device_put(probe_udc);
++	probe_udc = NULL;
 +	return host_seen ? CMD_RET_SUCCESS : CMD_RET_FAILURE;
 +}
 +
 +U_BOOT_CMD(
 +	edlprobe, 2, 0, do_edlprobe,
 +	"detect a USB host for automatic EDL entry",
-+	"[timeout_ms] - succeeds only on a host descriptor request (default 750 ms)"
++	"[timeout_ms] - succeeds only on a host descriptor request (default 750 ms)\n"
++	"edlprobe start - listen for a host while other commands run; edlprobe then waits for the rest of the time\n"
++	"edlprobe poll - handle waiting USB events of a started probe"
 +);
 diff --git c/cmd/qcom_edl.c w/cmd/qcom_edl.c
 new file mode 100644
-index 00000000000..80d00b96089
+index 00000000000..48819f8eec4
 --- /dev/null
 +++ w/cmd/qcom_edl.c
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,190 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/* Qualcomm software-only emergency download reset. */
 +
@@ -1918,8 +2089,7 @@ index 00000000000..80d00b96089
 +{
 +	int ret = qcom_secure_launch();
 +
-+	printf("Dragon: Secure Launch command completed at EL%u (%d)\n",
-+	       current_el(), ret);
++	printf("Dragon: Secure Launch EL%u (%d)\n", current_el(), ret);
 +	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 +}
 +
@@ -1957,6 +2127,35 @@ index 00000000000..80d00b96089
 +	return CMD_RET_SUCCESS;
 +}
 +
++static int do_qcom_pas_load(struct cmd_tbl *cmdtp, int flag, int argc,
++			    char *const argv[])
++{
++	ulong firmware_addr, firmware_size, region_addr, region_size;
++	int ret;
++
++	if (argc != 5)
++		return CMD_RET_USAGE;
++	firmware_addr = hextoul(argv[1], NULL);
++	firmware_size = hextoul(argv[2], NULL);
++	region_addr = hextoul(argv[3], NULL);
++	region_size = hextoul(argv[4], NULL);
++
++	ret = qcom_pas_load((void *)firmware_addr, firmware_size, region_addr,
++			    region_size);
++	if (ret) {
++		printf("Dragon: PAS image for %lx not loaded (%d)\n", region_addr, ret);
++		return CMD_RET_FAILURE;
++	}
++	return CMD_RET_SUCCESS;
++}
++
++U_BOOT_CMD(
++	dspload, 5, 0, do_qcom_pas_load,
++	"copy a Qualcomm PAS firmware image into its region",
++	"<firmware_addr> <firmware_size> <region_addr> <region_size>\n"
++	"    - dspboot with the same image and region then skips the copy"
++);
++
 +U_BOOT_CMD(
 +	dspboot, 6, 0, do_qcom_pas_boot,
 +	"authenticate and start a Qualcomm PAS firmware image",
@@ -1964,10 +2163,10 @@ index 00000000000..80d00b96089
 +);
 diff --git c/cmd/vamosboot.c w/cmd/vamosboot.c
 new file mode 100644
-index 00000000000..13b3f453eeb
+index 00000000000..9df49552d49
 --- /dev/null
 +++ w/cmd/vamosboot.c
-@@ -0,0 +1,474 @@
+@@ -0,0 +1,489 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/* Redundant vamOS A/B selector compatible with the existing GRUB records. */
 +
@@ -2280,14 +2479,15 @@ index 00000000000..13b3f453eeb
 +	int valid = 0, i;
 +	const char *boot_state_arg = "";
 +	bool usb_check;
-+	bool kernel, status;
++	bool kernel, status, peek;
 +
 +	if (argc < 3 || argc > 4)
 +		return CMD_RET_USAGE;
 +	usb_check = argc == 4 && !strcmp(argv[3], "usb-check");
 +	kernel = argc == 4 && !strcmp(argv[3], "kernel");
 +	status = argc == 4 && !strcmp(argv[3], "status");
-+	if (argc == 4 && !usb_check && !kernel && !status && strcmp(argv[3], "fail"))
++	peek = argc == 4 && !strcmp(argv[3], "peek");
++	if (argc == 4 && !usb_check && !kernel && !status && !peek && strcmp(argv[3], "fail"))
 +		return CMD_RET_USAGE;
 +	interface = argv[1];
 +	device = argv[2];
@@ -2313,6 +2513,20 @@ index 00000000000..13b3f453eeb
 +		printf("vamOS: boot %lu slot %s stage %s; previous %lu slot %s stage %s\n",
 +		       chosen->boot_count, chosen->boot_slot, chosen->boot_stage,
 +		       chosen->prev_count, chosen->prev_slot, chosen->prev_stage);
++		return CMD_RET_SUCCESS;
++	}
++	if (peek) {
++		/*
++		 * Name the ESP that a normal boot will read, without a change of
++		 * state. The boot files load from it while the USB host probe runs.
++		 */
++		if (chosen->edl_request)
++			return CMD_RET_FAILURE;
++		slot = chosen->phase == VAMOS_PHASE_ARMED ? chosen->pending :
++							     chosen->active;
++		if (slot != 'a' && slot != 'b')
++			return CMD_RET_FAILURE;
++		env_set("vamos_esp", slot == 'a' ? "1" : "3");
 +		return CMD_RET_SUCCESS;
 +	}
 +	if (kernel) {
@@ -2787,13 +3001,13 @@ index 5b37c21f66c..39d7e70e206 100644
  	INIT_LIST_HEAD(&priv->devices);
  
 -	priv->disable = current_el() > 1;
-+	priv->disable = current_el() > 1 &&
-+			!dev_read_bool(dev, "qcom,configure-at-el2");
- 
+-
 -	/* Read SMMU config */
 -	val = gr0_readl(priv, ARM_SMMU_GR0_ID0);
 -	priv->num_smr = FIELD_GET(ARM_SMMU_ID0_NUMSMRG, val);
--
++	priv->disable = current_el() > 1 &&
++			!dev_read_bool(dev, "qcom,configure-at-el2");
+ 
 -	val = gr0_readl(priv, ARM_SMMU_GR0_ID1);
 -	priv->num_cb = FIELD_GET(ARM_SMMU_ID1_NUMCB, val);
 -	priv->pgshift = FIELD_GET(ARM_SMMU_ID1_PAGESIZE, val) ? 16 : 12;
@@ -2804,7 +3018,7 @@ index 5b37c21f66c..39d7e70e206 100644
  	dump_boot_mappings(priv);
  
 diff --git c/drivers/misc/qcom_geni.c w/drivers/misc/qcom_geni.c
-index a62ae6a2478..896be795752 100644
+index a62ae6a2478..b77b29efb68 100644
 --- c/drivers/misc/qcom_geni.c
 +++ w/drivers/misc/qcom_geni.c
 @@ -7,6 +7,8 @@
@@ -2838,7 +3052,7 @@ index a62ae6a2478..896be795752 100644
  		return -EINVAL;
  	}
  
-@@ -488,6 +486,66 @@ static int probe_children_load_firmware(struct udevice *dev)
+@@ -488,6 +486,64 @@ static int probe_children_load_firmware(struct udevice *dev)
  
  #define MAX_FW_BUF_SIZE (128 * 1024)
  
@@ -2874,8 +3088,6 @@ index a62ae6a2478..896be795752 100644
 +		return 0;
 +	}
 +
-+	printf("GENI-SE: initialized %d wrapper%s from %zu-byte firmware\n",
-+	       wrappers, wrappers == 1 ? "" : "s", fw_size);
 +	return 0;
 +}
 +
@@ -2905,7 +3117,7 @@ index a62ae6a2478..896be795752 100644
  /*
   * Load firmware for QCOM GENI peripherals from the dedicated partition on storage and bind/probe
   * all the peripheral devices that need firmware to be loaded.
-@@ -544,23 +602,7 @@ static int qcom_geni_fw_initialise(void)
+@@ -544,23 +600,7 @@ static int qcom_geni_fw_initialise(void)
  		return 0;
  	}
  
@@ -2930,7 +3142,7 @@ index a62ae6a2478..896be795752 100644
  }
  
  EVENT_SPY_SIMPLE(EVT_LAST_STAGE_INIT, qcom_geni_fw_initialise);
-@@ -578,3 +620,41 @@ U_BOOT_DRIVER(geni_se_qup) = {
+@@ -578,3 +618,41 @@ U_BOOT_DRIVER(geni_se_qup) = {
  	.plat_auto = sizeof(struct geni_se_plat),
  	.flags = DM_FLAG_DEFAULT_PD_CTRL_OFF,
  };
@@ -3089,12 +3301,52 @@ index ff91e0018fa..687e615adda 100644
  #error Clocks cannot be set at early debug. Change CONFIG_BAUDRATE
  #endif
  
+diff --git c/drivers/usb/dwc3/core.c w/drivers/usb/dwc3/core.c
+index be198041f08..1023aa1e195 100644
+--- c/drivers/usb/dwc3/core.c
++++ w/drivers/usb/dwc3/core.c
+@@ -106,7 +106,7 @@ done:
+ 	if (DWC3_VER_IS_WITHIN(DWC31, ANY, 180A))
+ 		mdelay(50);
+ 
+-	mdelay(100);
++	mdelay(1);
+ 
+ 	return 0;
+ }
+@@ -522,7 +522,7 @@ static void dwc3_phy_setup(struct dwc3 *dwc)
+ 
+ 	dwc3_hsphy_mode_setup(dwc);
+ 
+-	mdelay(100);
++	mdelay(1);
+ 
+ 	reg = dwc3_readl(dwc->regs, DWC3_GUSB2PHYCFG(0));
+ 
+@@ -546,7 +546,7 @@ static void dwc3_phy_setup(struct dwc3 *dwc)
+ 
+ 	dwc3_writel(dwc->regs, DWC3_GUSB2PHYCFG(0), reg);
+ 
+-	mdelay(100);
++	mdelay(1);
+ }
+ 
+ /* set global incr burst type configuration registers */
+@@ -805,7 +805,7 @@ static int dwc3_core_init_mode(struct dwc3 *dwc)
+ static void dwc3_gadget_run(struct dwc3 *dwc)
+ {
+ 	dwc3_writel(dwc->regs, DWC3_DCTL, DWC3_DCTL_RUN_STOP);
+-	mdelay(100);
++	mdelay(1);
+ }
+ 
+ static void dwc3_core_stop(struct dwc3 *dwc)
 diff --git c/include/qcom_secure_launch.h w/include/qcom_secure_launch.h
 new file mode 100644
-index 00000000000..475fdd95e21
+index 00000000000..0045f7f7a30
 --- /dev/null
 +++ w/include/qcom_secure_launch.h
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,15 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef __QCOM_SECURE_LAUNCH_H
 +#define __QCOM_SECURE_LAUNCH_H
@@ -3104,6 +3356,8 @@ index 00000000000..475fdd95e21
 +int qcom_secure_launch_available(void);
 +int qcom_secure_launch_prepare_platform(void);
 +int qcom_secure_launch(void);
++int qcom_pas_load(const void *firmware, size_t firmware_size, ulong region_addr,
++		  size_t region_size);
 +int qcom_pas_boot(const void *firmware, size_t firmware_size, u32 pas_id,
 +		  ulong region_addr, size_t region_size);
 +

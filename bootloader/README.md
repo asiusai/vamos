@@ -77,6 +77,16 @@ state format readable by both U-Boot and the old GRUB/UEFI path during rollout.
 U-Boot loads `adsp.mbn`, `cdsp.mbn` and `qupv3fw.elf` from the selected ESP's
 `EFI/vamos` directory. Initialize GENI firmware before the Secure Launch EL2 handoff.
 
+The USB host probe sets the pace: 750 ms from the start of the USB controller. The boot script starts the probe first.
+UFS start-up, the five boot files, and the copy of the DSP images into their regions (`dspload`) then run inside that time.
+`vamosboot scsi 0 peek` names the ESP for this without a change of the boot records.
+Every step that changes state waits for the probe result: the boot records, the DSP start (`dspboot`), GENI, and Secure Launch.
+A host found by the probe therefore meets the same state as before at the EDL reset.
+`dspload` makes no TrustZone call. `dspboot` skips the copy for an image that `dspload` copied.
+
+The DWC3 driver waits 1 ms where it waited 100 ms: three times at the controller start and once at the stop.
+Linux uses no such waits on this controller. The 256 MiB heap is not cleared at start (90 ms).
+
 U-Boot must not map memory that TrustZone protects. An access to it stops the CPU in EL3 with no report.
 Under the hypervisor, stage 2 keeps speculative and prefetch accesses away from that memory. After Secure Launch nothing does.
 Before the launch, U-Boot therefore unmaps the hypervisor, XBL, AOP, CPUCP, and TrustZone ranges.
@@ -86,8 +96,12 @@ Without the unmap, U-Boot went silent just after the launch in 5 to 12 percent o
 The earlier stalls inside the launch call are probably the same event; that is not separately confirmed.
 
 The console sends each character at line rate before U-Boot continues: 87 microseconds per character at 115200 baud.
-PAS, ACPI, and QSEE calls therefore print only when they fail, and the boot script scans UFS with `vamosscan`,
+PAS, GENI, ACPI, and QSEE calls therefore print only when they fail, and the boot script scans UFS with `vamosscan`,
 which omits the unit list of `scsi scan`. This saved 0.25 s per boot. Keep new boot-path messages short.
+The environment starts with `silent=1`: U-Boot prints nothing before the boot script. The script ends the silence and
+prints the version. It sets the silence again for `booti`, after its own `Starting kernel ...` line.
+A stop at the UART rescue window ends the silence too. Failure messages after the start of the script stay visible.
+This saved another 0.15 s. The rescue window is 10 ms; `dragon.py` sends a byte each 5 ms.
 
 XBL enters U-Boot with the MMU and the caches off. At entry, U-Boot maps the first 4 GiB in 1 GiB blocks and turns on the MMU and both caches.
 `enable_caches()` replaces that map after relocation. This cut the time before relocation from 0.65 s to 0.14 s.
@@ -127,7 +141,7 @@ variant. This avoids leaving the usual software request pending for the next
 normal boot. Missing storage or unreadable boot metadata does not prevent the
 EDL reset. Connector VBUS alone does not trigger recovery. The probe waits up
 to 750 ms after USB initialization, then releases the controller and continues
-normal boot if no host is detected. Its USB2-only configuration does not
+normal boot if no host is detected. The boot files load in that time. Its USB2-only configuration does not
 initialize the shared USB3/DisplayPort PHY or change the separate Linux device tree.
 
 A PC connected at power-on therefore enters `05c6:9008` without the separate
@@ -202,13 +216,16 @@ The device and the flash tool run the same recipe code, `tools/flash/uboot_recip
 
 `vamos-boot-firmware status` shows the state without a write. `/data/vamos-boot-firmware/state.json` holds the last result.
 
-One sector takes about 67 ms. An update from the U-Boot published on 2026-11-23 changes 345 sectors: about 23 s.
+One sector takes about 67 ms. An update from an earlier VamOS U-Boot changes about 340 sectors: about 23 s.
 A power cut in that time leaves a device that starts in EDL. The recipe then completes the installation:
 the device firmware ranges in XBL are never rewritten, so `vamos uboot` rebuilds XBL from the template and those ranges.
 `tools/flash/test_uboot_recipe.py` tests this for a cut after each part of the write, with private reference images.
 
 The recipe accepts stock firmware 260916 and 260120, each with stock XBL, the U-Boot of 2026-11-23, or another VamOS U-Boot
-whose device firmware ranges are in place. The signed result hash decides.
+whose device firmware ranges are in place. The signed result hash decides. A reference image for a variant needs the stock DEVCFG.
+
+Measure a boot without a UART: the ARM counter starts at the SoC reset, 0.23 s after supply-on on the bench.
+`CNTVCT_EL0 / CNTFRQ_EL0` minus `CLOCK_MONOTONIC_RAW` is the time of the kernel clock start.
 
 Publish a new U-Boot in this order: build it, test it on a device, generate the recipe from the private references,
 sign `uboot.json`, replace `bootloader/release/`, upload the same files to `dist.asius.ai/bootloader/`, and release the OS.

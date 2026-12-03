@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "product": "asius-v0",
   "nor_size": 33554432,
-  "core_sha256": "830d4dcac7af49b3d47a0e316b9a4c6ea06b7a105d666a6636ee0cf0da86cfc5",
+  "core_sha256": "e4d19e4e1f4672bf392ead07a02272e374dd4a224eab1bca11d0a098e2a04f20",
   "variants": [
     {
       "label": "spinor-260916-stock",
@@ -185,11 +185,11 @@
         "result_sha256": "e23b03b593ccc728d10908c40ffca7334bdafc64dc5ebee0d9d0f87b1fdbd124"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-d5e8edce6633b8d961bde633b63f8d229b123ac7c2732d8c8f29637e04e99193.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-3b42a7bf8a6e91ebed972705b4f2e3314b823a280828fb6fa5996026df7946b7.bin",
         "size": 4026368,
-        "sha256": "d5e8edce6633b8d961bde633b63f8d229b123ac7c2732d8c8f29637e04e99193"
+        "sha256": "3b42a7bf8a6e91ebed972705b4f2e3314b823a280828fb6fa5996026df7946b7"
       },
-      "result_sha256": "345c916c8481dc9199d14fdda54191570dc94e3aa90a51971f981491c7b532e4"
+      "result_sha256": "b6e13c8eafe85400bacbcece11e45bbeb3e6c13ad0d7d48b1753b036912e9bc2"
     },
     {
       "label": "spinor-260916-uboot",
@@ -363,11 +363,11 @@
         "result_sha256": "e23b03b593ccc728d10908c40ffca7334bdafc64dc5ebee0d9d0f87b1fdbd124"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-d5e8edce6633b8d961bde633b63f8d229b123ac7c2732d8c8f29637e04e99193.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-3b42a7bf8a6e91ebed972705b4f2e3314b823a280828fb6fa5996026df7946b7.bin",
         "size": 4026368,
-        "sha256": "d5e8edce6633b8d961bde633b63f8d229b123ac7c2732d8c8f29637e04e99193"
+        "sha256": "3b42a7bf8a6e91ebed972705b4f2e3314b823a280828fb6fa5996026df7946b7"
       },
-      "result_sha256": "345c916c8481dc9199d14fdda54191570dc94e3aa90a51971f981491c7b532e4"
+      "result_sha256": "b6e13c8eafe85400bacbcece11e45bbeb3e6c13ad0d7d48b1753b036912e9bc2"
     },
     {
       "label": "spinor-260916-uboot-v1",
@@ -541,11 +541,11 @@
         "result_sha256": "e23b03b593ccc728d10908c40ffca7334bdafc64dc5ebee0d9d0f87b1fdbd124"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-d5e8edce6633b8d961bde633b63f8d229b123ac7c2732d8c8f29637e04e99193.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-3b42a7bf8a6e91ebed972705b4f2e3314b823a280828fb6fa5996026df7946b7.bin",
         "size": 4026368,
-        "sha256": "d5e8edce6633b8d961bde633b63f8d229b123ac7c2732d8c8f29637e04e99193"
+        "sha256": "3b42a7bf8a6e91ebed972705b4f2e3314b823a280828fb6fa5996026df7946b7"
       },
-      "result_sha256": "345c916c8481dc9199d14fdda54191570dc94e3aa90a51971f981491c7b532e4"
+      "result_sha256": "b6e13c8eafe85400bacbcece11e45bbeb3e6c13ad0d7d48b1753b036912e9bc2"
     },
     {
       "label": "spinor-260120-stock",
@@ -728,11 +728,11 @@
         "result_sha256": "a32371942956368bfc988c117cd3d6c80b3e4956fc194ee10efe7a7d172a6305"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-73fdf6b6d918f94f431a59710c86386c07b0145655ce4ba948ee6d5b50dbc90f.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-85b1a927c9bc170006fc9292d4851d834a4da3e39c2e9452fefef73b317f098e.bin",
         "size": 4026368,
-        "sha256": "73fdf6b6d918f94f431a59710c86386c07b0145655ce4ba948ee6d5b50dbc90f"
+        "sha256": "85b1a927c9bc170006fc9292d4851d834a4da3e39c2e9452fefef73b317f098e"
       },
-      "result_sha256": "b9920461e3098fdcde5229a3a09726af6f81f3b7b412c082127392f134001276"
+      "result_sha256": "4ed3f55868a453b9320ccc5672553ad3199379eabe95a8cb82b6b4279756d8e6"
     },
     {
       "label": "spinor-260120-uboot-v1",
@@ -906,11 +906,11 @@
         "result_sha256": "a32371942956368bfc988c117cd3d6c80b3e4956fc194ee10efe7a7d172a6305"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-73fdf6b6d918f94f431a59710c86386c07b0145655ce4ba948ee6d5b50dbc90f.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-85b1a927c9bc170006fc9292d4851d834a4da3e39c2e9452fefef73b317f098e.bin",
         "size": 4026368,
-        "sha256": "73fdf6b6d918f94f431a59710c86386c07b0145655ce4ba948ee6d5b50dbc90f"
+        "sha256": "85b1a927c9bc170006fc9292d4851d834a4da3e39c2e9452fefef73b317f098e"
       },
-      "result_sha256": "b9920461e3098fdcde5229a3a09726af6f81f3b7b412c082127392f134001276"
+      "result_sha256": "4ed3f55868a453b9320ccc5672553ad3199379eabe95a8cb82b6b4279756d8e6"
     },
     {
       "label": "spinor-260120-uboot-local-1",
@@ -1084,11 +1084,11 @@
         "result_sha256": "a32371942956368bfc988c117cd3d6c80b3e4956fc194ee10efe7a7d172a6305"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-73fdf6b6d918f94f431a59710c86386c07b0145655ce4ba948ee6d5b50dbc90f.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-85b1a927c9bc170006fc9292d4851d834a4da3e39c2e9452fefef73b317f098e.bin",
         "size": 4026368,
-        "sha256": "73fdf6b6d918f94f431a59710c86386c07b0145655ce4ba948ee6d5b50dbc90f"
+        "sha256": "85b1a927c9bc170006fc9292d4851d834a4da3e39c2e9452fefef73b317f098e"
       },
-      "result_sha256": "b9920461e3098fdcde5229a3a09726af6f81f3b7b412c082127392f134001276"
+      "result_sha256": "4ed3f55868a453b9320ccc5672553ad3199379eabe95a8cb82b6b4279756d8e6"
     }
   ]
 }
