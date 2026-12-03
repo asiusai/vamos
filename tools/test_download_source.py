@@ -26,8 +26,8 @@ class DownloadSourceTests(unittest.TestCase):
     (self.source / "model.bin").write_bytes(bytes(range(256)) * 8)
     (self.source / "SConstruct").write_text("# source build\n")
     (self.source / "launch_openpilot.sh").write_text("#!/bin/sh\n")
-    (self.source / "lfs.py").write_text('import subprocess\nsubprocess.run(["git", "lfs", "install", "--local"], check=True)\n'
-                                      'subprocess.run(["git", "lfs", "pull"], check=True)\n')
+    (self.source / "lfs.py").write_text('import subprocess, sys\nsubprocess.run(["git", "lfs", "install", "--local"], check=True)\n'
+                                      'if sys.argv[1:] == ["pull"]: subprocess.run(["git", "lfs", "pull"], check=True)\n')
     self.git("add", ".")
     self.git("commit", "-qm", "Source")
     dependency = self.root / "dependency"
@@ -60,6 +60,28 @@ class DownloadSourceTests(unittest.TestCase):
                                            "--git-path", "lfs/objects"], text=True).strip())
       cached = store / oid[:2] / oid[2:4] / oid
       self.assertTrue((path / "model.bin").samefile(cached))
+
+  def test_factory_reset_rebuilds_only_factory_code_and_models(self):
+    self.git("update-ref", "refs/remotes/origin/master", self.commit)
+    self.git("checkout", "-qb", "experiment")
+    (self.source / "private.txt").write_text("local experiment")
+    self.git("add", "private.txt")
+    self.git("commit", "-qm", "Experiment")
+    (self.source / "launch_openpilot.sh").write_text("local edit")
+    (self.source / "untracked").touch()
+    (self.source / "dependency/SConstruct").write_text("changed submodule")
+    self.git("config", "example.access", "local setting")
+
+    restored = self.root / "restored"
+    helper = Path(__file__).parents[1] / "userspace/root/usr/lib/vamos/reset_checkout.py"
+    subprocess.run(["python3", "-I", helper, self.source, restored], check=True)
+    self.assertEqual(source.validate_checkout(restored), self.commit)
+    for repo in [restored, restored / "dependency"]:
+      self.assertEqual((repo / "model.bin").read_bytes(), bytes(range(256)) * 8)
+    for name in ("untracked", "private.txt"):
+      self.assertFalse((restored / name).exists())
+    for args in (["config", "--get", "example.access"], ["rev-parse", "--verify", "experiment"]):
+      self.assertNotEqual(subprocess.run(["git", "-C", restored, *args], capture_output=True).returncode, 0)
 
   def test_dependency_without_lfs_files_is_packaged(self):
     plain = self.root / "plain"

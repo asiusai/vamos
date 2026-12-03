@@ -31,6 +31,11 @@ case "$image_uuid" in
 esac
 
 mount -t ext4 -o rw,discard,noatime,nosuid,nodev "$userdata" /data
+# Start a reset from the immutable image. Stage 1 removes the old overlays
+# after the watchdog starts. Never unlink the upper directory of a live mount.
+if [ -e /data/__system_reset__ ] && [ -e /data/vamos-root ]; then
+    mv -T /data/vamos-root "$(mktemp -d /data/.reset-root.XXXXXX)"
+fi
 umask 077
 state="/data/vamos-root/$image_uuid"
 mkdir -p "$state/upper" "$state/work"

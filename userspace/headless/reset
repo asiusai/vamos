@@ -32,36 +32,50 @@ if [[ "$data_source" != /dev/sda5 ]]; then
   exit 1
 fi
 
-# Preserve a valid optional openpilot checkout, but make factory reset equally
-# valid on a bare vamOS installation.
-has_openpilot=0
-if git -C "$OPENPILOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  has_openpilot=1
-  git -C "$OPENPILOT" reset --hard HEAD
-  git -C "$OPENPILOT" clean -dffx
-  git -C "$OPENPILOT" submodule foreach --recursive git reset --hard
-  git -C "$OPENPILOT" submodule foreach --recursive git clean -dffx
+# Recover an interrupted checkout swap before preparing a clean master.
+old=/data/.reset-old-openpilot
+if [[ ! -e "$OPENPILOT" && -d "$old" ]]; then
+  mv -T "$old" "$OPENPILOT"
+fi
+if [[ -d "$RESET_MARKER" ]]; then
+  # The app prepares and checks the whole checkout before it requests a reboot.
+  # An empty marker directory means the rename finished on a previous attempt.
+  if [[ -d "$RESET_MARKER/openpilot" ]]; then
+    rm -rf -- "$OPENPILOT"
+    mv -T "$RESET_MARKER/openpilot" "$OPENPILOT"
+  elif [[ ! -d "$OPENPILOT/.git" ]]; then
+    echo "reset: prepared checkout missing" >&2
+    exit 1
+  fi
+elif [[ -e "$OPENPILOT" ]]; then
+  stage=$(mktemp -d /data/.reset-checkout.XXXXXX)
+  trap 'rm -rf -- "$stage"' EXIT
+  chown comma:comma "$stage"
+  setpriv --reuid=comma --regid=comma --init-groups --reset-env \
+    python3 -I /usr/lib/vamos/reset_checkout.py "$OPENPILOT" "$stage"
+  rm -rf -- "$old"
+  sync
+  mv -T "$OPENPILOT" "$old"
+  mv -T "$stage" "$OPENPILOT"
+  sync
 fi
 
-if [[ "$has_openpilot" -eq 1 ]]; then
-  find /data -mindepth 1 -maxdepth 1 \
-    ! -name openpilot \
-    ! -name .vamos-userdata \
-    ! -name .vamos-ab-ready \
-    -exec rm -rf -- {} +
+# root-init has already moved all old image overlays out of vamos-root.
+find /data -mindepth 1 -maxdepth 1 \
+  ! -name openpilot ! -name vamos-root ! -name __system_reset__ \
+  ! -name .vamos-userdata ! -name .vamos-ab-ready \
+  -exec rm -rf -- {} +
+if [[ -d "$OPENPILOT" ]]; then
   cat > "$CONTINUE.tmp" <<'CONTINUE_SCRIPT'
 #!/usr/bin/env bash
 cd /data/openpilot
 exec /data/openpilot/launch_openpilot.sh
 CONTINUE_SCRIPT
   chmod 755 "$CONTINUE.tmp"
-  mv "$CONTINUE.tmp" "$CONTINUE"
-  chown -R comma:comma "$OPENPILOT" "$CONTINUE"
-else
-  find /data -mindepth 1 -maxdepth 1 \
-    ! -name .vamos-userdata \
-    ! -name .vamos-ab-ready \
-    -exec rm -rf -- {} +
+  chown comma:comma "$CONTINUE.tmp"
+  mv -T "$CONTINUE.tmp" "$CONTINUE"
 fi
+sync
+rm -rf -- "$RESET_MARKER"
 sync
 echo "reset: user state erased"

@@ -7,6 +7,15 @@ set --
 for svc in /etc/runit/runsvdir/default/*; do
     [ -L "$svc" ] || continue
 
+    # An interrupted erase can leave old keys and settings in userdata.
+    # Start only local recovery consoles until the reset completes.
+    if [ -e /data/__system_reset__ ]; then
+        case "${svc##*/}" in
+            agetty-*) ;;
+            *) continue ;;
+        esac
+    fi
+
     # The image is also booted under QEMU. Do not supervise a serial getty for
     # a UART that is absent on the current machine; agetty otherwise restarts
     # every five seconds forever.

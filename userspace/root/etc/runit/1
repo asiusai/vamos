@@ -239,7 +239,8 @@ if [ "$ab_init_failed" -eq 0 ] && [ -b "$userdata_candidate" ]; then
         if [ -e /data/__system_reset__ ]; then
             echo "=> Performing requested headless factory reset"
             if ! /usr/comma/reset --early; then
-                echo "ERROR: factory reset failed; preserving reset marker for diagnosis"
+                echo "ERROR: factory reset failed; keeping the marker for recovery"
+                exit 0
             fi
         elif [ ! -f /data/.vamos-userdata ] || [ ! -f /data/.vamos-ab-ready ]; then
             echo "=> Resuming interrupted A/B initialization"
