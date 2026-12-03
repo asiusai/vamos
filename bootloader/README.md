@@ -34,6 +34,11 @@ Build with:
 ./vamos build uboot
 ```
 
+The build applies `patches/u-boot` to the U-Boot checkout and removes the patch again at exit, so the
+checkout stays clean. A checkout that already holds the patch stays as it is: to change U-Boot, apply the
+patch, edit the tree, and regenerate the patch with `git add -N . && git diff HEAD`. The patched signing
+tools go to `build/qtestsign`; `package_uboot.py` and `uboot-local.sh` use that copy.
+
 The XBL-ready result is `build/u-boot/u-boot-xbl-core.bin`; it is
 `u-boot.bin` linked at the Dragon XBL segment base, `0x9f000000`. The build starts from
 `qcm6490_defconfig`, applies `configs/dragon-q6a.config`, and fails if the

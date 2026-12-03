@@ -24,6 +24,21 @@ done
 
 mkdir -p "$OUT"
 
+# The build applies the committed patches to the submodule checkouts and removes them
+# again at exit, so a build leaves the checkouts clean. A checkout that already holds a
+# patch (patch development: edit the tree, then regenerate the patch) stays as it is.
+APPLIED=()
+
+restore_patches() {
+  local i entry
+  for ((i = ${#APPLIED[@]} - 1; i >= 0; i--)); do
+    entry="${APPLIED[$i]}"
+    git -C "${entry%%|*}" apply --reverse "${entry#*|}" ||
+      echo "WARNING: could not remove ${entry#*|} from ${entry%%|*}" >&2
+  done
+}
+trap restore_patches EXIT
+
 apply_patch_set() {
   local tree="$1"
   local patch_dir="$2"
@@ -37,11 +52,21 @@ apply_patch_set() {
     echo "Applying $(basename "$patch")"
     git -C "$tree" apply --check "$patch"
     git -C "$tree" apply "$patch"
+    APPLIED+=("$tree|$patch")
   done
 }
 
 apply_patch_set "$UBOOT" "$UBOOT_PATCH_DIR"
-apply_patch_set "$DIR/bootloader/qtestsign" "$QTESTSIGN_PATCH_DIR"
+# Signing tools: a patched copy in build/qtestsign. The flash and packaging tools use it.
+QTESTSIGN_OUT="$DIR/build/qtestsign"
+rm -rf "$QTESTSIGN_OUT"
+mkdir -p "$QTESTSIGN_OUT"
+git -C "$DIR/bootloader/qtestsign" archive HEAD | tar -x -C "$QTESTSIGN_OUT"
+for patch in "$QTESTSIGN_PATCH_DIR"/*.patch; do
+  [ -e "$patch" ] || continue
+  echo "Applying $(basename "$patch") to build/qtestsign"
+  git apply --directory="${QTESTSIGN_OUT#"$DIR"/}" "$patch"
+done
 
 echo "== Configuring Dragon Q6A U-Boot =="
 make -C "$UBOOT" O="$OUT" CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}" qcm6490_defconfig

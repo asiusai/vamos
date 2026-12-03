@@ -17,7 +17,9 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'bootloader/qtestsign'))
+# The patched signing tools from ./vamos build uboot.
+QTESTSIGN = ROOT / 'build/qtestsign'
+sys.path.insert(0, str(QTESTSIGN))
 from mbn.elf import Elf  # noqa: E402
 from devcfg_edit import apply as apply_devcfg, edits as devcfg_edits  # noqa: E402
 from embed_secure_launch import BLOB_OFFSET, embedded_firmware, fat12_file, validate_tcb, validate_mssecapp, validate_acpi  # noqa: E402
@@ -121,8 +123,8 @@ def generate(reference, core, output, base_url):
     blob = struct.pack('<8sIIII', b'VAMOS-SL', 3, len(tcb), len(mssecapp), len(acpi))
     combined = core_bytes + bytes(BLOB_OFFSET - len(core_bytes)) + blob + tcb + mssecapp + acpi
     (work / 'core.bin').write_bytes(combined)
-    subprocess.run([sys.executable, str(ROOT / 'bootloader/qtestsign/patchxbl.py'), str(original), '-c', str(work / 'core.bin'), '-o', str(work / 'unsigned')], check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([sys.executable, str(ROOT / 'bootloader/qtestsign/qtestsign.py'), '-v6', 'sbl1', str(work / 'unsigned'), '-o', str(work / 'signed')], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([sys.executable, str(QTESTSIGN / 'patchxbl.py'), str(original), '-c', str(work / 'core.bin'), '-o', str(work / 'unsigned')], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([sys.executable, str(QTESTSIGN / 'qtestsign.py'), '-v6', 'sbl1', str(work / 'unsigned'), '-o', str(work / 'signed')], check=True, stdout=subprocess.DEVNULL)
     signed = (work / 'signed').read_bytes()
     signed += bytes((-len(signed)) % SECTOR)
     if len(signed) > xbl_size:
