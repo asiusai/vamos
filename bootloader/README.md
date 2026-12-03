@@ -149,6 +149,17 @@ EDL-button wire. This still depends on working early XBL and U-Boot; keep access
 to the onboard EDL button for boot-firmware recovery. Other USB hosts can also
 trigger it. The probe detects host traffic, not a particular computer identity.
 
+The probe driver has no-op reset, suspend, and resume callbacks: DWC3 calls them without a NULL check.
+The host resets the bus again after the refused request. Without them U-Boot jumped to address 0 and the board
+reset in a loop instead of entering EDL. The probe also stops all USB work before its console line.
+
+EDL entered from U-Boot ends after about 3 s on the bench `c75af62d`, and hardware EDL after about 14 s:
+the board holds the power key (KPDPWR), and the PMIC resets it (`PM: xVdd reset. keypad S3`).
+Linux turns that reset off at start (kernel patch 0059), and the PMIC keeps the setting across the EDL reset,
+so EDL requested from Linux (`reboot-edl`, `dragon.py edl --software-only`) stays up. A 3 s session is enough
+for `dragon.py normal`. For a longer session, boot Linux first, or write in sessions shorter than the limit.
+U-Boot cannot turn the reset off itself: its SPMI write at EL1 under the hypervisor resets the board.
+
 To boot Linux while leaving the PC cable attached, use `./dragon.py normal`
 from EDL, or `./dragon.py normal --storage ufs` for a UFS module. The command
 uses only the EDL USB connection. Firehose locates the existing boot records

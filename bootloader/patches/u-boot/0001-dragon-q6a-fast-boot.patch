@@ -1837,10 +1837,10 @@ index ce772e5555b..7c34b19869f 100644
  obj-$(CONFIG_CMD_UFS) += ufs.o
 diff --git c/cmd/edlprobe.c w/cmd/edlprobe.c
 new file mode 100644
-index 00000000000..391d9e2c416
+index 00000000000..820f5bc261a
 --- /dev/null
 +++ w/cmd/edlprobe.c
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,133 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/* Detect an upstream USB host without treating connector VBUS as EDL. */
 +
@@ -1882,6 +1882,10 @@ index 00000000000..391d9e2c416
 +	return -EOPNOTSUPP;
 +}
 +
++/*
++ * DWC3 calls reset and resume without a NULL check. A host resets the bus again
++ * after the refused request; without these the next poll jumps to address 0.
++ */
 +static struct usb_gadget_driver edlprobe_driver = {
 +	.function = "EDL host probe",
 +	.speed = USB_SPEED_HIGH,
@@ -1889,6 +1893,9 @@ index 00000000000..391d9e2c416
 +	.unbind = edlprobe_disconnect,
 +	.setup = edlprobe_setup,
 +	.disconnect = edlprobe_disconnect,
++	.reset = edlprobe_disconnect,
++	.suspend = edlprobe_disconnect,
++	.resume = edlprobe_disconnect,
 +};
 +
 +static void edlprobe_poll(struct cyclic_info *cyclic)
@@ -1926,7 +1933,7 @@ index 00000000000..391d9e2c416
 +static int do_edlprobe(struct cmd_tbl *cmdtp, int flag, int argc,
 +		       char *const argv[])
 +{
-+	ulong timeout = 750;
++	ulong timeout = 750, elapsed;
 +
 +	if (argc > 1 && !strcmp(argv[1], "start"))
 +		return edlprobe_start() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
@@ -1949,12 +1956,14 @@ index 00000000000..391d9e2c416
 +		schedule();
 +		udelay(100);
 +	}
-+	printf("EDL: USB host %s (%lu ms)\n",
-+	       host_seen ? "detected" : "not detected", get_timer(probe_start));
++	elapsed = get_timer(probe_start);
++	/* Stop the USB work before the slow console output. */
 +	cyclic_unregister(&probe_cyclic);
 +	usb_gadget_unregister_driver(&edlprobe_driver);
 +	udc_device_put(probe_udc);
 +	probe_udc = NULL;
++	printf("EDL: USB host %s (%lu ms)\n",
++	       host_seen ? "detected" : "not detected", elapsed);
 +	return host_seen ? CMD_RET_SUCCESS : CMD_RET_FAILURE;
 +}
 +
