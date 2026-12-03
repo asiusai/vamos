@@ -268,3 +268,15 @@ RUN chmod +x /etc/sv/sshd/run
 RUN ldconfig
 
 # Note: /data mount is handled in runit stage 1 (/etc/runit/1)
+
+# Bytecode for the read-only image. mkfs.erofs -T0 sets every file time to 0, so bytecode that
+# checks the source time is always stale, and nothing can store new bytecode in the image:
+# each Python start compiled about 200 modules again (4.2 s instead of 2.3 s for ledd's imports
+# on a small core). Hash-based bytecode without a check fits an image that cannot change.
+# A file that does not compile (for example Python 2 test data) stays source only.
+RUN for python in /usr/local/venv/bin/python3 /usr/bin/python3; do \
+      dirs=$($python -c 'import sysconfig; print(*sorted({sysconfig.get_path(k) for k in ("stdlib", "purelib", "platlib")}))') && \
+      { $python -m compileall -f -q -j0 --invalidation-mode unchecked-hash -x '/tests?/' $dirs /usr/lib/vamos > /tmp/compileall.log 2>&1 || true; } && \
+      echo "$python: $(grep -c '^\*\*\*' /tmp/compileall.log) files stay source only" && \
+      $python -c 'import importlib.util, os; cached = importlib.util.find_spec("json.decoder").cached; assert os.path.exists(cached), cached; assert int.from_bytes(open(cached, "rb").read(8)[4:8], "little") == 1, "not unchecked-hash bytecode"' || exit 1; \
+    done && rm -f /tmp/compileall.log
