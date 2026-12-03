@@ -127,11 +127,17 @@ UART. It can also control a dock with real ganged VBUS switching:
 
 ```bash
 ./dragon.py edl                 # request reboot-edl over NCM
+./dragon.py edl --rts           # cold-start in hardware EDL using a wired FTDI adapter
 ./dragon.py normal              # leave EDL over USB (UFS module)
 ./dragon.py normal --storage ufs # same command for a Dragon with UFS
 ./dragon.py dock status
 ./dragon.py dock on|off|cycle
 ```
+
+For `edl --rts`, connect the Dragon and adapter grounds. Wire a BAT85S Schottky diode between Q6A SW1 pad 2 and the adapter's RTS# output.
+Connect the banded end to RTS#. The diode lets RTS pull EDL low while the Dragon supplies its own 1.8 V pull-up.
+The command selects a single FT232R adapter and releases RTS after EDL appears or the wait expires.
+Set `DRAGON_UART` to the wired adapter's device path to select it explicitly.
 
 The Dragon U-Boot also detects an upstream USB host at power-on and enters EDL
 without the button wire. A connected PC triggers this through USB requests;

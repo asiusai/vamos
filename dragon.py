@@ -9,6 +9,7 @@ Usage:
   dragon.py off                       Power off
   dragon.py reboot                    Power off, settle, power on
   dragon.py edl                       Enter EDL through a running vamOS device
+  dragon.py edl --rts                 Enter hardware EDL using the UART adapter's RTS pin
   dragon.py edl --bios                Cold cycle + navigate BIOS menu to EDL
   dragon.py edl --no-cycle            Skip power cycle, just navigate
   dragon.py normal --storage ufs       Leave EDL over USB, bypassing host detection once
@@ -26,6 +27,7 @@ Usage:
 import argparse
 import codecs
 import datetime
+import glob
 import json
 import os
 import re
@@ -261,10 +263,8 @@ def check_ssh_cmd(cmd):
 
 def check_uart():
     try:
-        import serial
-        s = serial.Serial(PORT, BAUD, timeout=0.3)
-        s.close()
-        return True
+        with uart_connection(PORT, timeout=0.3):
+            return True
     except Exception:
         return False
 
@@ -328,13 +328,41 @@ def wait_for_usb(vid_pid, timeout=30):
         time.sleep(0.5)
     return False
 
+def cmd_edl_rts():
+    port = os.environ.get("DRAGON_UART")
+    if not port:
+        adapters = glob.glob("/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_*-if00-port0")
+        if len(adapters) != 1:
+            sys.exit("[edl] Set DRAGON_UART to the adapter wired to the EDL button")
+        port = adapters[0]
+
+    try:
+        with uart_connection(port, timeout=0.1) as uart:
+            # Assert before changing power. Release even if the USB wait is interrupted.
+            try:
+                uart.rts = True
+                print(f"[edl] holding EDL via RTS on {port}", flush=True)
+                power(0)
+                time.sleep(OFF_SETTLE_SECS)
+                power(255)
+                entered = wait_for_edl_usb(timeout=8)
+            finally:
+                uart.rts = False
+    except (ImportError, OSError) as exc:
+        sys.exit(f"[edl] RTS control on {port}: {exc}")
+
+    if entered:
+        print("[edl] EDL USB device detected (05c6:9008), RTS released")
+        return 0
+    print("[edl] EDL USB device did not appear, RTS released", file=sys.stderr)
+    return 2
+
 def run_uboot_command(command, timeout=10):
     """Catch the next U-Boot rescue window and send one console command."""
     try:
-        import serial
         # U-Boot has a zero-delay autoboot check.  A long blocking read makes
         # the nominal 5 ms poke interval miss that single tstc() window.
-        with serial.Serial(PORT, BAUD, timeout=0.001) as uart:
+        with uart_connection(PORT, timeout=0.001) as uart:
             uart.reset_input_buffer()
             deadline = time.monotonic() + timeout
             response = bytearray()
@@ -415,6 +443,9 @@ def cmd_edl(args):
         print("[edl] Dragon is already in EDL mode (05c6:9008)")
         return 0
 
+    if args.rts:
+        return cmd_edl_rts()
+
     iface, _host_ip = check_ncm()
     if iface and not args.bios:
         ensure_ncm()
@@ -472,12 +503,9 @@ def cmd_edl(args):
 
 def cmd_edl_bios(args):
     try:
-        import serial
+        s = uart_connection(PORT, timeout=0.2)
     except ImportError:
         sys.exit("pyserial not installed — run: pip3 install --user pyserial")
-
-    try:
-        s = serial.Serial(PORT, BAUD, timeout=0.2)
     except Exception as e:
         sys.exit(f"[edl] open {PORT}: {e}")
 
@@ -568,14 +596,20 @@ def cmd_normal(args):
 
 # -- uart --
 
+def uart_connection(port, timeout):
+    import serial
+    # pyserial asserts RTS on open by default. Ordinary console use must release EDL.
+    uart = serial.Serial(baudrate=BAUD, timeout=timeout)
+    uart.rts = False
+    uart.port = port
+    uart.open()
+    return uart
+
 def open_port():
     try:
-        import serial
+        return uart_connection(PORT, timeout=0.1)
     except ImportError:
         sys.exit("pyserial not installed — run: pip3 install --user pyserial")
-    try:
-        return serial.Serial(PORT, BAUD, bytesize=8, parity='N', stopbits=1,
-                             rtscts=False, xonxoff=False, timeout=0.1)
     except Exception as e:
         sys.exit(f"open {PORT}: {e}")
 
@@ -792,6 +826,8 @@ def main():
 
     edl_p = sub.add_parser("edl", help="Enter EDL mode over NCM, with BIOS fallback")
     edl_method = edl_p.add_mutually_exclusive_group()
+    edl_method.add_argument("--rts", action="store_true",
+                            help="Power-cycle with the hardware EDL button held via UART RTS")
     edl_method.add_argument("--bios", action="store_true",
                             help="Force the legacy BIOS navigation method")
     edl_method.add_argument("--software-only", action="store_true",
@@ -827,6 +863,8 @@ def main():
                           help="Remote openpilot checkout to test (default: /data/openpilot).")
 
     args = ap.parse_args()
+    if args.cmd == "edl" and args.rts and args.no_cycle:
+        edl_p.error("--rts requires a power cycle and cannot be used with --no-cycle")
     if not args.cmd:
         ap.print_help()
         sys.exit(1)
