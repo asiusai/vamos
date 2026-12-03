@@ -5,7 +5,7 @@ diff --git a/drivers/leds/leds-aw21024.c b/drivers/leds/leds-aw21024.c
 new file mode 100644
 --- /dev/null
 +++ b/drivers/leds/leds-aw21024.c
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,285 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* OUT1..10: joined IR sinks; OUT11..12: unused; OUT13..24: four RGB LEDs. */
 +#include <linux/delay.h>
@@ -42,7 +42,6 @@ new file mode 100644
 +	struct mutex lock;		/* I2C sequence and the state below */
 +	bool needs_init;
 +	u8 color_scale[24];
-+	unsigned long used;		/* registered channels */
 +	spinlock_t pending_lock;	/* pending and dirty */
 +	unsigned int pending[AW21024_RGB_COUNT + 1];
 +	unsigned long dirty;
@@ -105,9 +104,17 @@ new file mode 100644
 +
 +static void aw21024_clear(struct aw21024 *chip)
 +{
++	unsigned long flags;
 +	int i;
 +
-+	/* Disable on failure; a later request must safely initialize all sinks. */
++	/*
++	 * Disable on failure; a later request must safely initialize all sinks.
++	 * Forget the pending values: never replay an old IR or RGB request.
++	 */
++	spin_lock_irqsave(&chip->pending_lock, flags);
++	memset(chip->pending, 0, sizeof(chip->pending));
++	chip->dirty = 0;
++	spin_unlock_irqrestore(&chip->pending_lock, flags);
 +	chip->needs_init = true;
 +	aw21024_write(chip, 0x00, 0);
 +	for (i = 0; i < 24; i++)
@@ -135,11 +142,10 @@ new file mode 100644
 +		goto unlock;
 +
 +	if (chip->needs_init) {
++		/* Init zeroes every sink. Only the new requests are written after it. */
 +		ret = aw21024_init(chip);
 +		if (ret < 0)
 +			goto clear;
-+		/* Init zeroed every sink: write all registered channels again. */
-+		dirty = chip->used;
 +	}
 +
 +	/* COL is immediate; blank a channel before changing its current to avoid a flash. */
@@ -251,7 +257,6 @@ new file mode 100644
 +		ret = fwnode_property_read_u32(child, "reg", &channel);
 +		if (ret || channel > AW21024_RGB_COUNT || test_and_set_bit(channel, &used))
 +			return -EINVAL;
-+		chip->used = used;
 +		led = &chip->leds[channel];
 +		led->chip = chip;
 +		led->channel = channel;
