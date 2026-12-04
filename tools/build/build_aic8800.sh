@@ -30,6 +30,10 @@ while IFS= read -r patch; do
   patch --batch --forward --fuzz=0 -d "$AIC_BUILD_DIR" -p1 \
     -i "$AIC_BUILD_DIR/debian/patches/$patch"
 done < "$SOURCE_DIR/debian/patches/series"
+# VamOS changes on top of Radxa's series.
+for patch in "$DIR"/kernel/aic8800-patches/*.patch; do
+  patch --batch --forward --fuzz=0 -d "$AIC_BUILD_DIR" -p1 -i "$patch"
+done
 
 export ARCH=arm64
 export CCACHE_DIR="${CCACHE_DIR:-$DIR/.ccache}"

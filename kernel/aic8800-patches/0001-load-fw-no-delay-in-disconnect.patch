@@ -1,0 +1,13 @@
+--- a/src/USB/driver_fw/drivers/aic8800/aic_load_fw/aic_txrxif.c
++++ b/src/USB/driver_fw/drivers/aic8800/aic_load_fw/aic_txrxif.c
+@@ -93,7 +93,9 @@
+     }
+     printk("%s", __func__);
+ 
+-	mdelay(500);
++    /* Teardown runs in the USB hub thread after the firmware restarts the chip. A delay here only
++     * holds the hub: the chip cannot enumerate as the Wi-Fi device until it ends. Stopping the bus
++     * below kills the URBs synchronously. */
+     bus_if = dev_get_drvdata(dev);
+     aicwf_bus_stop(bus_if);
+ 

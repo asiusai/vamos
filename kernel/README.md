@@ -202,6 +202,12 @@ loader against the same kernel configuration and symbol versions as the image.
 The source checkout stays clean. Firmware remains under
 `kernel/firmware/aic8800_fw/USB`.
 
+`aic8800-patches/` holds VamOS changes applied after that series. Patch 0001 drops a
+500 ms busy-wait from the firmware loader's disconnect: it held the USB hub, so the chip
+re-enumerated as the Wi-Fi device 0.8 s after its firmware restart instead of 0.3 s.
+`wlan0` now appears at 5.2-5.5 s kernel time (was 5.8-6.1 s). The rest is the chip's RF
+calibration (1.3 s, `MM_SET_RF_CALIB`), which stays.
+
 Bluetooth uses the in-tree `btusb` driver. No prebuilt `.ko`, forced module load,
 or external `aic_btusb` module is required. Both the system image and kernel
 modules must be deployed together when changing the kernel version.
