@@ -161,7 +161,7 @@ RUN mkdir -p /root/.config
 # Enable the minimal Dragon services. Comma hardware services for its screen,
 # modem, and SDM845 remote processors remain disabled.
 RUN for svc in \
-  sshd rsyslogd chronyd vamos-clock nftables dnsmasq vamos-usb-role vamos-boot-firmware \
+  sshd rsyslogd chronyd vamos-clock nftables dnsmasq vamos-usb-role vamos-boot-firmware vamos-wifi-scan \
   avahi-ssh-publish ssh-param-watcher varwatch power_monitor \
   tailscaled \
   bluetoothd \
@@ -178,7 +178,7 @@ RUN rm -f /etc/runit/runsvdir/default/udevd
 RUN sed -i 's/FileCreateMode 0640/FileCreateMode 0644/' /etc/rsyslog.conf
 
 # Set executable permissions
-RUN chmod +x /usr/comma/comma.sh /usr/comma/get-serial.sh /usr/comma/set_ssh.sh /usr/comma/set_ncm.sh /usr/bin/journalctl /usr/bin/systemctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-hardware /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/tailscaled/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware
+RUN chmod +x /usr/comma/comma.sh /usr/comma/get-serial.sh /usr/comma/set_ssh.sh /usr/comma/set_ncm.sh /usr/bin/journalctl /usr/bin/systemctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/tailscaled/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware
 RUN chmod +x /etc/runit/1 /etc/runit/2 /etc/runit/3
 RUN chmod +x /usr/lib/vamos/root-init && \
     ln -sfn /usr/lib/vamos/root-init /usr/bin/init

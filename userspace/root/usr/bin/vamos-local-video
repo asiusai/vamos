@@ -41,6 +41,14 @@ class AccessPoint:
     self.children = []
 
   def start(self, ssid, password):
+    # The AIC8800 sometimes rejects the first beacon setup after an earlier AP interface. A second start works.
+    try:
+      self.start_once(ssid, password)
+    except RuntimeError:
+      time.sleep(.5)
+      self.start_once(ssid, password)
+
+  def start_once(self, ssid, password):
     if not Path(f'/sys/class/net/{INTERFACE}').exists():
       raise RuntimeError('Device Wi-Fi is unavailable')
     if Path(f'/sys/class/net/{AP_INTERFACE}').exists():
@@ -63,7 +71,7 @@ class AccessPoint:
         self.children.append(subprocess.Popen(['hostapd', str(config)], stdout=output, stderr=output, preexec_fn=stop_with_parent))
       with (ROOT / 'dnsmasq.log').open('w') as output:
         self.children.append(subprocess.Popen([
-        'dnsmasq', '--keep-in-foreground', '--conf-file=/dev/null', '--port=0', '--bind-interfaces',
+        'dnsmasq', '--keep-in-foreground', '--conf-file=/dev/null', '--port=0', '--no-ping', '--bind-interfaces',
         f'--interface={AP_INTERFACE}', '--dhcp-range=192.168.43.10,192.168.43.50,255.255.255.0,5m',
         '--dhcp-option=3', '--dhcp-option=6', '--dhcp-authoritative',
         f'--dhcp-leasefile={ROOT / "leases"}', f'--pid-file={ROOT / "dnsmasq.pid"}',

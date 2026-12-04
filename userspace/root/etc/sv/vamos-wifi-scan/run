@@ -1,0 +1,4 @@
+#!/bin/sh
+# Find saved Wi-Fi networks within seconds while the station is disconnected.
+exec 2>&1
+exec /usr/bin/vamos-wifi-scan
