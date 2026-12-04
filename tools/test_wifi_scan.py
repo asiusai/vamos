@@ -1,5 +1,6 @@
 """Scan decisions of vamos-wifi-scan."""
 import importlib.machinery
+import json
 import importlib.util
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,34 +32,60 @@ class ProfileTest(unittest.TestCase):
 
 
 class StepTest(unittest.TestCase):
-  def supplicant(self, state, scanning=(False,)):
+  def scanner(self, state, scanning=(False,), known=None):
+    directory = TemporaryDirectory()
+    self.addCleanup(directory.cleanup)
+    path = Path(directory.name) / 'known.json'
+    if known is not None:
+      path.write_text(json.dumps(known))
     supplicant = Mock()
     states = iter(scanning)
-    supplicant.get.side_effect = lambda name: state if name == 'State' else next(states)
-    return supplicant
+    supplicant.get.side_effect = lambda name: {'State': state, 'CurrentBSS': '/bss/1'}.get(name) or next(states, False)
+    supplicant.frequency.return_value = 2437
+    return scan.Scanner(supplicant, path), supplicant, path
 
   def test_scans_back_to_back_while_disconnected(self):
     for state in ('disconnected', 'inactive'):
-      supplicant = self.supplicant(state, scanning=(True, False))
+      scanner, supplicant, _ = self.scanner(state, scanning=(True, False))
       with patch.object(scan.time, 'sleep'):
-        self.assertEqual(scan.step(supplicant, profile=True, hotspot=False), scan.SCAN_GAP)
-      supplicant.scan.assert_called_once()
+        self.assertEqual(scanner.step(profile=True, hotspot=False), scan.SCAN_GAP)
+      supplicant.scan.assert_called_once_with(scan.CHANNELS)
+
+  def test_known_channels_alternate_with_full_scans(self):
+    scanner, supplicant, _ = self.scanner('disconnected', known=[5745, 2437, 5260])  # radar channel dropped
+    with patch.object(scan.time, 'sleep'):
+      for _ in range(4):
+        scanner.step(profile=True, hotspot=False)
+    self.assertEqual([c.args[0] for c in supplicant.scan.call_args_list], [[5745, 2437], scan.CHANNELS, [5745, 2437], scan.CHANNELS])
+
+  def test_joined_channel_is_remembered_once(self):
+    scanner, supplicant, path = self.scanner('completed', known=[5180])
+    for _ in range(3):
+      self.assertEqual(scanner.step(profile=True, hotspot=False), scan.IDLE)
+    supplicant.frequency.assert_called_once_with('/bss/1')
+    self.assertEqual(json.loads(path.read_text()), [2437, 5180])
+    supplicant.scan.assert_not_called()
+
+  def test_waits_closely_for_the_interface_at_boot(self):
+    scanner, supplicant, _ = self.scanner('disconnected')
+    supplicant.get.side_effect = RuntimeError('wpa_supplicant knows nothing about this interface.')
+    self.assertEqual(scanner.step(profile=True, hotspot=False), scan.WAIT_INTERFACE)
 
   def test_leaves_connections_and_hotspots_alone(self):
-    for state in ('associating', '4way_handshake', 'completed', 'scanning', 'interface_disabled'):
-      supplicant = self.supplicant(state)
-      self.assertEqual(scan.step(supplicant, profile=True, hotspot=False), scan.IDLE)
+    for state in ('associating', '4way_handshake', 'scanning', 'interface_disabled'):
+      scanner, supplicant, _ = self.scanner(state)
+      self.assertEqual(scanner.step(profile=True, hotspot=False), scan.IDLE)
       supplicant.scan.assert_not_called()
     for profile, hotspot in ((False, False), (True, True)):
-      supplicant = self.supplicant('disconnected')
-      self.assertEqual(scan.step(supplicant, profile=profile, hotspot=hotspot), scan.IDLE)
+      scanner, supplicant, _ = self.scanner('disconnected')
+      self.assertEqual(scanner.step(profile=profile, hotspot=hotspot), scan.IDLE)
       supplicant.scan.assert_not_called()
 
-  def test_rejected_scan_waits_and_finds_the_interface_again(self):
-    supplicant = self.supplicant('disconnected')
+  def test_rejected_scan_retries_soon_and_finds_the_interface_again(self):
+    scanner, supplicant, _ = self.scanner('disconnected')
     supplicant.path = '/fi/w1/wpa_supplicant1/Interfaces/1'
     supplicant.scan.side_effect = RuntimeError('fi.w1.wpa_supplicant1.Interface.ScanError')
-    self.assertEqual(scan.step(supplicant, profile=True, hotspot=False), scan.IDLE)
+    self.assertEqual(scanner.step(profile=True, hotspot=False), scan.RETRY)
     self.assertIsNone(supplicant.path)
 
   def test_channels_exclude_radar_channels(self):

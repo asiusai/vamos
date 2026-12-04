@@ -208,6 +208,11 @@ re-enumerated as the Wi-Fi device 0.8 s after its firmware restart instead of 0.
 `wlan0` now appears at 5.2-5.5 s kernel time (was 5.8-6.1 s). The rest is the chip's RF
 calibration (1.3 s, `MM_SET_RF_CALIB`), which stays.
 
+`vamos-wifi-scan` remembers the channels of joined networks in `/data/vamos-wifi`. Its first scan after
+boot covers only those (0.06 s) and starts before NetworkManager's full 1.5 s scan, so the station
+joins a known network 0.7-1.7 s after `wlan0` appears (was 2.2 s). Driver abort of a running scan
+is not supported, so the first scan must win the start.
+
 Bluetooth uses the in-tree `btusb` driver. No prebuilt `.ko`, forced module load,
 or external `aic_btusb` module is required. Both the system image and kernel
 modules must be deployed together when changing the kernel version.

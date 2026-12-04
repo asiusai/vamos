@@ -4,7 +4,9 @@
 NetworkManager backs its own scans off to two minutes, so a phone hotspot that starts later can take that long to
 join. While wlan0 is disconnected and a Wi-Fi profile is saved, scan the channels a phone hotspot can use, back to
 back. wpa_supplicant orders these scans with its connection attempts. NetworkManager connects from the results.
+Every other scan covers only the channels of networks this device joined before: about 0.1 s instead of 1 s.
 """
+import json
 import os
 from pathlib import Path
 import time
@@ -17,8 +19,36 @@ CHANNELS = [2412 + 5 * i for i in range(13)] + [5180, 5200, 5220, 5240, 5745, 57
 SCAN_GAP = 0.5        # s between the end of one scan and the next
 SCAN_TIMEOUT = 5.0    # s; a scan of these channels takes about 1 s
 IDLE = 1.0            # s between checks while connected, connecting, or without profiles
+RETRY = 0.2           # s after a rejected scan: wpa_supplicant is busy
+WAIT_INTERFACE = 0.02  # s between checks until wpa_supplicant has wlan0. NetworkManager starts a full 1.5 s scan
+                       # right after it adds wlan0; the first scan here must come before it to cover the known channels.
 PROFILE_CHECK = 10.0  # s between reads of the saved profiles
 IDLE_STATES = ('disconnected', 'inactive')
+KNOWN = Path('/data/vamos-wifi/known-channels.json')
+KNOWN_MAX = 6  # most recent channels kept
+
+
+def load_known(path: Path = KNOWN) -> list[int]:
+  try:
+    channels = json.loads(path.read_text())
+    return [f for f in channels if f in CHANNELS][:KNOWN_MAX] if isinstance(channels, list) else []
+  except (OSError, ValueError):
+    return []
+
+
+def remember(known: list[int], frequency: int, path: Path = KNOWN) -> list[int]:
+  """Put the joined channel first. Writes only on a change."""
+  if frequency not in CHANNELS or known[:1] == [frequency]:
+    return known
+  known = ([frequency] + [f for f in known if f != frequency])[:KNOWN_MAX]
+  try:
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(known))
+    tmp.replace(path)
+  except OSError:
+    pass
+  return known
 
 
 def saved_wifi_profile(directory: Path = PROFILES) -> bool:
@@ -65,35 +95,57 @@ class Supplicant:
     from jeepney import Properties
     return self.call(Properties(self.address()).get(name))[0][1]
 
-  def scan(self):
+  def scan(self, channels):
     from jeepney import new_method_call
-    options = {'Type': ('s', 'active'), 'Channels': ('a(uu)', [(f, 20) for f in CHANNELS])}
+    options = {'Type': ('s', 'active'), 'Channels': ('a(uu)', [(f, 20) for f in channels])}
     self.call(new_method_call(self.address(), 'Scan', 'a{sv}', (options,)))
 
+  def frequency(self, bss) -> int:
+    from jeepney import DBusAddress, Properties
+    address = DBusAddress(bss, bus_name=self.root.bus_name, interface='fi.w1.wpa_supplicant1.BSS')
+    return self.call(Properties(address).get('Frequency'))[0][1]
 
-def step(supplicant, profile: bool, hotspot: bool) -> float:
-  """Scan once if needed. Returns the seconds to wait before the next step."""
-  try:
-    if not should_scan(supplicant.get('State') if profile and not hotspot else '', profile, hotspot):
-      return IDLE
-    supplicant.scan()
-    deadline = time.monotonic() + SCAN_TIMEOUT
-    while supplicant.get('Scanning') and time.monotonic() < deadline:
-      time.sleep(0.2)
-    return SCAN_GAP
-  except Exception:  # noqa: BLE001 - wpa_supplicant restarts, or rejects a scan while it connects
-    supplicant.path = None
-    return IDLE
+
+class Scanner:
+  def __init__(self, supplicant, known_path: Path = KNOWN):
+    self.supplicant = supplicant
+    self.known_path = known_path
+    self.known = load_known(known_path)
+    self.full_next = False
+    self.bss = None
+
+  def step(self, profile: bool, hotspot: bool) -> float:
+    """Scan once if needed. Returns the seconds to wait before the next step."""
+    supplicant = self.supplicant
+    try:
+      state = supplicant.get('State') if profile and not hotspot else ''
+      if state == 'completed':
+        bss = supplicant.get('CurrentBSS')
+        if bss != self.bss:
+          self.known, self.bss = remember(self.known, supplicant.frequency(bss), self.known_path), bss
+        self.full_next = False
+      if not should_scan(state, profile, hotspot):
+        return IDLE
+      channels = CHANNELS if self.full_next or not self.known else self.known
+      self.full_next = not self.full_next and bool(self.known)
+      supplicant.scan(channels)
+      deadline = time.monotonic() + SCAN_TIMEOUT
+      while supplicant.get('Scanning') and time.monotonic() < deadline:
+        time.sleep(0.05)
+      return SCAN_GAP
+    except Exception as error:  # noqa: BLE001 - wpa_supplicant restarts, or rejects a scan while it connects
+      supplicant.path = None
+      return WAIT_INTERFACE if 'knows nothing about this interface' in str(error) else RETRY
 
 
 def run():
-  supplicant = Supplicant()
+  scanner = Scanner(Supplicant())
   profile, checked = False, -PROFILE_CHECK
   while True:
     now = time.monotonic()
     if now - checked >= PROFILE_CHECK:
       profile, checked = saved_wifi_profile(), now
-    time.sleep(step(supplicant, profile, os.path.exists(f'/sys/class/net/{AP_INTERFACE}')))
+    time.sleep(scanner.step(profile, os.path.exists(f'/sys/class/net/{AP_INTERFACE}')))
 
 
 if __name__ == '__main__':
