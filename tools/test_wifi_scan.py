@@ -32,60 +32,95 @@ class ProfileTest(unittest.TestCase):
 
 
 class StepTest(unittest.TestCase):
-  def scanner(self, state, scanning=(False,), known=None):
+  def scanner(self, state='disconnected', known=None, phone=False):
     directory = TemporaryDirectory()
     self.addCleanup(directory.cleanup)
     path = Path(directory.name) / 'known.json'
     if known is not None:
       path.write_text(json.dumps(known))
     supplicant = Mock()
-    states = iter(scanning)
-    supplicant.get.side_effect = lambda name: {'State': state, 'CurrentBSS': '/bss/1'}.get(name) or next(states, False)
+    self.state = state
+    supplicant.get.side_effect = lambda name: {'State': self.state, 'CurrentBSS': '/bss/1', 'Scanning': False}[name]
     supplicant.frequency.return_value = 2437
-    return scan.Scanner(supplicant, path), supplicant, path
+    self.link = '1' if state == 'completed' else '0'
+    return scan.Scanner(supplicant, path, now=0.0, link=lambda: self.link, phone=lambda: int(phone)), supplicant, path
 
-  def test_scans_back_to_back_while_disconnected(self):
-    for state in ('disconnected', 'inactive'):
-      scanner, supplicant, _ = self.scanner(state, scanning=(True, False))
-      with patch.object(scan.time, 'sleep'):
-        self.assertEqual(scanner.step(profile=True, hotspot=False), scan.SCAN_GAP)
-      supplicant.scan.assert_called_once_with(scan.CHANNELS)
+  def scans(self, scanner, supplicant, times, profile=True, hotspot=False):
+    """Scans made at these times: 'known', 'full', or None."""
+    out = []
+    for now in times:
+      supplicant.scan.reset_mock()
+      scanner.step(profile, hotspot, now)
+      out.append(None if not supplicant.scan.called else 'full' if supplicant.scan.call_args.args[0] is scan.CHANNELS else 'known')
+    return out
 
-  def test_known_channels_alternate_with_full_scans(self):
-    scanner, supplicant, _ = self.scanner('disconnected', known=[5745, 2437, 5260])  # radar channel dropped
-    with patch.object(scan.time, 'sleep'):
-      for _ in range(4):
-        scanner.step(profile=True, hotspot=False)
-    self.assertEqual([c.args[0] for c in supplicant.scan.call_args_list], [[5745, 2437], scan.CHANNELS, [5745, 2437], scan.CHANNELS])
+  def test_boot_scans_known_channels_first_then_alternates(self):
+    scanner, supplicant, _ = self.scanner(known=[5745, 2437, 5260])  # radar channel dropped
+    # known channels every 2 s, everything every 8 s
+    self.assertEqual(self.scans(scanner, supplicant, [0, 0.5, 1, 2, 3, 4, 5, 6, 8.5, 9]),
+                     ['known', 'full', None, None, 'known', None, 'known', None, 'full', None])
+    self.assertEqual(scanner.known, [5745, 2437])
 
-  def test_joined_channel_is_remembered_once(self):
-    scanner, supplicant, path = self.scanner('completed', known=[5180])
-    for _ in range(3):
-      self.assertEqual(scanner.step(profile=True, hotspot=False), scan.IDLE)
+  def test_stale_networks_are_dropped_before_each_scan(self):
+    scanner, supplicant, _ = self.scanner(known=[2462])
+    self.scans(scanner, supplicant, [0, 0.5])
+    self.assertEqual([c.args for c in supplicant.flush.call_args_list], [(scan.STALE,), (scan.STALE,)])
+
+  def test_without_known_channels_fast_mode_scans_everything_every_8_s(self):
+    scanner, supplicant, _ = self.scanner()
+    self.assertEqual(self.scans(scanner, supplicant, [0, 4, 7.9, 8]), ['full', None, None, 'full'])
+
+  def test_after_two_minutes_only_known_channels_every_10_s(self):
+    scanner, supplicant, _ = self.scanner(known=[2462])
+    times = [scan.ATTENTION + t for t in (0, 1, 5, 9, 10, 15, 20)]
+    self.assertEqual(self.scans(scanner, supplicant, times), ['known', None, None, None, 'known', None, 'known'])
+    scanner, supplicant, _ = self.scanner()  # nothing known: NetworkManager's own scans only
+    self.assertEqual(self.scans(scanner, supplicant, [scan.ATTENTION + t for t in (0, 10, 30)]), [None, None, None])
+
+  def test_a_connected_phone_keeps_fast_mode(self):
+    scanner, supplicant, _ = self.scanner(known=[2462], phone=True)
+    times = [scan.ATTENTION + t for t in (0, 1, 3)]
+    self.assertEqual(self.scans(scanner, supplicant, times), ['known', 'full', 'known'])
+
+  def test_losing_the_network_restarts_fast_mode_and_remembers_its_channel(self):
+    scanner, supplicant, path = self.scanner(state='completed', known=[5180])
+    later = scan.ATTENTION + 100
+    for now in (later, later + 2, later + 4):
+      self.assertEqual(scanner.step(True, False, now), scan.CONNECTED_CHECK)
     supplicant.frequency.assert_called_once_with('/bss/1')
     self.assertEqual(json.loads(path.read_text()), [2437, 5180])
-    supplicant.scan.assert_not_called()
+    self.state, self.link = 'disconnected', '0'
+    self.assertEqual(self.scans(scanner, supplicant, [later + 6, later + 7]), ['known', 'full'])
 
-  def test_waits_closely_for_the_interface_at_boot(self):
-    scanner, supplicant, _ = self.scanner('disconnected')
-    supplicant.get.side_effect = RuntimeError('wpa_supplicant knows nothing about this interface.')
-    self.assertEqual(scanner.step(profile=True, hotspot=False), scan.WAIT_INTERFACE)
+  def test_no_dbus_while_connected_and_close_wait_only_at_boot(self):
+    scanner, supplicant, _ = self.scanner(state='completed')
+    scanner.step(True, False, 0)
+    calls = supplicant.get.call_count
+    for now in (2, 4, 6):
+      scanner.step(True, False, now)
+    self.assertEqual(supplicant.get.call_count, calls)
+    self.link = None
+    self.assertEqual(scanner.step(True, False, 1), scan.WAIT_INTERFACE)
+    self.assertEqual(scanner.step(True, False, scan.BOOT_WAIT + 1), scan.CHECK)
 
   def test_leaves_connections_and_hotspots_alone(self):
     for state in ('associating', '4way_handshake', 'scanning', 'interface_disabled'):
       scanner, supplicant, _ = self.scanner(state)
-      self.assertEqual(scanner.step(profile=True, hotspot=False), scan.IDLE)
-      supplicant.scan.assert_not_called()
+      self.link = '0'
+      self.assertEqual(self.scans(scanner, supplicant, [0, 5]), [None, None])
     for profile, hotspot in ((False, False), (True, True)):
-      scanner, supplicant, _ = self.scanner('disconnected')
-      self.assertEqual(scanner.step(profile=profile, hotspot=hotspot), scan.IDLE)
-      supplicant.scan.assert_not_called()
+      scanner, supplicant, _ = self.scanner()
+      self.assertEqual(self.scans(scanner, supplicant, [0, 5], profile, hotspot), [None, None])
 
-  def test_rejected_scan_retries_soon_and_finds_the_interface_again(self):
-    scanner, supplicant, _ = self.scanner('disconnected')
+  def test_errors_wait_closely_for_the_interface_and_retry_rejected_scans(self):
+    scanner, supplicant, _ = self.scanner()
+    supplicant.get.side_effect = RuntimeError('wpa_supplicant knows nothing about this interface.')
+    self.assertEqual(scanner.step(True, False, 0), scan.WAIT_INTERFACE)
+    self.assertEqual(scanner.step(True, False, scan.BOOT_WAIT + 1), scan.CHECK)  # never a busy loop
+    supplicant.get.side_effect = lambda name: {'State': 'disconnected', 'Scanning': False}[name]
     supplicant.path = '/fi/w1/wpa_supplicant1/Interfaces/1'
     supplicant.scan.side_effect = RuntimeError('fi.w1.wpa_supplicant1.Interface.ScanError')
-    self.assertEqual(scanner.step(profile=True, hotspot=False), scan.RETRY)
+    self.assertEqual(scanner.step(True, False, 0), scan.RETRY)
     self.assertIsNone(supplicant.path)
 
   def test_channels_exclude_radar_channels(self):

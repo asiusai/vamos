@@ -1,14 +1,26 @@
 #!/usr/local/venv/bin/python3
-"""Find saved Wi-Fi networks within seconds while the station is disconnected.
+"""Find saved Wi-Fi networks within seconds while the station is disconnected, at a low cost.
 
 NetworkManager backs its own scans off to two minutes, so a phone hotspot that starts later can take that long to
-join. While wlan0 is disconnected and a Wi-Fi profile is saved, scan the channels a phone hotspot can use, back to
-back. wpa_supplicant orders these scans with its connection attempts. NetworkManager connects from the results.
-Every other scan covers only the channels of networks this device joined before: about 0.1 s instead of 1 s.
+join. While wlan0 is disconnected and a Wi-Fi profile is saved, this service adds scans of the channels a phone
+hotspot can use. wpa_supplicant orders them with its connection attempts; NetworkManager connects from the results.
+
+A known-channel scan covers only the channels of networks this device joined before (about 0.06 s). A full scan
+covers all non-radar channels (about 1 s, and NetworkManager processes every network it finds).
+- Fast mode: known channels every 2 s, all channels every 8 s. For 2 minutes after boot and after the station
+  loses its network, and while a phone is connected over Bluetooth: then a phone hotspot can appear.
+- Otherwise: known channels every 10 s. NetworkManager's own scans cover the rest.
+Before each scan, entries not seen for 15 s leave wpa_supplicant's list. NetworkManager reconsiders autoconnect when a
+network is added, not when a cached one is seen again: without this, a hotspot that returns within wpa_supplicant's
+3-minute cache time waits for NetworkManager's own next scan. While connected it only reads the carrier flag from sysfs. Cost, one core, office with many networks: about 1 % in
+slow mode and 3.5 % in fast mode for this service, NetworkManager, wpa_supplicant, and D-Bus together.
 """
+import ctypes
+import fcntl
 import json
 import os
 from pathlib import Path
+import struct
 import time
 
 INTERFACE = 'wlan0'
@@ -16,12 +28,18 @@ AP_INTERFACE = 'asiusap0'
 PROFILES = Path('/etc/NetworkManager/system-connections')
 # Channels without radar detection: phones cannot run a hotspot on the others.
 CHANNELS = [2412 + 5 * i for i in range(13)] + [5180, 5200, 5220, 5240, 5745, 5765, 5785, 5805, 5825]
-SCAN_GAP = 0.5        # s between the end of one scan and the next
-SCAN_TIMEOUT = 5.0    # s; a scan of these channels takes about 1 s
-IDLE = 1.0            # s between checks while connected, connecting, or without profiles
+SCAN_TIMEOUT = 5.0    # s; a full scan takes about 1 s
+CHECK = 1.0           # s between checks while disconnected
+CONNECTED_CHECK = 2.0  # s between checks while connected or without a saved profile
 RETRY = 0.2           # s after a rejected scan: wpa_supplicant is busy
-WAIT_INTERFACE = 0.02  # s between checks until wpa_supplicant has wlan0. NetworkManager starts a full 1.5 s scan
-                       # right after it adds wlan0; the first scan here must come before it to cover the known channels.
+WAIT_INTERFACE = 0.02  # s between checks for wlan0 at boot, in sysfs and then in wpa_supplicant. NetworkManager starts
+                       # a full 1.5 s scan right after it adds wlan0; the first scan here must start before it.
+FAST_KNOWN, FAST_FULL = 2.0, 8.0   # s between scans in fast mode
+SLOW_KNOWN = 10.0                  # s between known-channel scans otherwise
+ATTENTION = 120.0                  # s of fast mode after boot and after the station loses its network
+PHONE_CHECK = 2.0                  # s between Bluetooth connection checks
+STALE = 15                         # s after which an unseen network leaves wpa_supplicant's list
+BOOT_WAIT = 30.0      # s after start in which wlan0 is awaited closely
 PROFILE_CHECK = 10.0  # s between reads of the saved profiles
 IDLE_STATES = ('disconnected', 'inactive')
 KNOWN = Path('/data/vamos-wifi/known-channels.json')
@@ -63,6 +81,31 @@ def saved_wifi_profile(directory: Path = PROFILES) -> bool:
   return False
 
 
+def carrier(interface: str = INTERFACE) -> str | None:
+  """'1' while associated, '0' while not, None without the interface. A sysfs read: no D-Bus traffic."""
+  try:
+    return Path(f'/sys/class/net/{interface}/carrier').read_text().strip()
+  except FileNotFoundError:
+    return None
+  except OSError:
+    return '0'  # the interface is down
+
+
+def bluetooth_connections() -> int:
+  """Open Bluetooth links, from the kernel (HCIGETCONNLIST). The Asius app is the device's only Bluetooth client."""
+  fd = ctypes.CDLL(None, use_errno=True).socket(31, 3, 1)  # AF_BLUETOOTH, SOCK_RAW, BTPROTO_HCI
+  if fd < 0:
+    return 0
+  try:
+    request = bytearray(struct.pack('<HH', 0, 8) + bytes(16 * 8))  # hci0, room for 8 links
+    fcntl.ioctl(fd, 0x800448d4, request)
+    return struct.unpack_from('<HH', request)[1]
+  except OSError:
+    return 0
+  finally:
+    os.close(fd)
+
+
 def should_scan(state: str, profile: bool, hotspot: bool) -> bool:
   # A local hotspot shares the radio: scans would take it off the hotspot channel.
   return profile and not hotspot and state in IDLE_STATES
@@ -100,6 +143,10 @@ class Supplicant:
     options = {'Type': ('s', 'active'), 'Channels': ('a(uu)', [(f, 20) for f in channels])}
     self.call(new_method_call(self.address(), 'Scan', 'a{sv}', (options,)))
 
+  def flush(self, age: int):
+    from jeepney import new_method_call
+    self.call(new_method_call(self.address(), 'FlushBSS', 'u', (age,)))
+
   def frequency(self, bss) -> int:
     from jeepney import DBusAddress, Properties
     address = DBusAddress(bss, bus_name=self.root.bus_name, interface='fi.w1.wpa_supplicant1.BSS')
@@ -107,45 +154,76 @@ class Supplicant:
 
 
 class Scanner:
-  def __init__(self, supplicant, known_path: Path = KNOWN):
+  def __init__(self, supplicant, known_path: Path = KNOWN, now: float = 0.0, link=carrier, phone=bluetooth_connections):
     self.supplicant = supplicant
+    self.link, self.phone_links = link, phone
+    self.started = now
     self.known_path = known_path
     self.known = load_known(known_path)
-    self.full_next = False
     self.bss = None
+    self.attention_until = now + ATTENTION
+    self.last_known = self.last_full = -1e9
+    self.phone, self.phone_checked = False, -1e9
 
-  def step(self, profile: bool, hotspot: bool) -> float:
+  def fast(self, now: float) -> bool:
+    if now - self.phone_checked >= PHONE_CHECK:
+      self.phone, self.phone_checked = self.phone_links() > 0, now
+    return now < self.attention_until or self.phone
+
+  def channels(self, now: float):
+    """The channels to scan now, or None. The known channels go first, also at boot."""
+    if not self.fast(now):
+      return self.known if self.known and now - self.last_known >= SLOW_KNOWN else None
+    known_due = bool(self.known) and now - self.last_known >= FAST_KNOWN
+    full_due = now - self.last_full >= FAST_FULL
+    if known_due and (not full_due or self.last_known <= self.last_full):
+      return self.known
+    return CHANNELS if full_due else None
+
+  def step(self, profile: bool, hotspot: bool, now: float) -> float:
     """Scan once if needed. Returns the seconds to wait before the next step."""
     supplicant = self.supplicant
+    link = self.link()
+    if link is None:
+      return WAIT_INTERFACE if now < self.started + BOOT_WAIT else CHECK  # wlan0 appears about 5 s after boot
     try:
+      if link == '1':
+        if self.bss is None and supplicant.get('State') == 'completed':  # once per connection
+          self.bss = supplicant.get('CurrentBSS')
+          self.known = remember(self.known, supplicant.frequency(self.bss), self.known_path)
+        return CONNECTED_CHECK
+      if self.bss is not None:
+        self.bss, self.attention_until = None, now + ATTENTION  # the station lost its network
       state = supplicant.get('State') if profile and not hotspot else ''
-      if state == 'completed':
-        bss = supplicant.get('CurrentBSS')
-        if bss != self.bss:
-          self.known, self.bss = remember(self.known, supplicant.frequency(bss), self.known_path), bss
-        self.full_next = False
       if not should_scan(state, profile, hotspot):
-        return IDLE
-      channels = CHANNELS if self.full_next or not self.known else self.known
-      self.full_next = not self.full_next and bool(self.known)
+        return CHECK if state in IDLE_STATES or hotspot else CONNECTED_CHECK
+      channels = self.channels(now)
+      if channels is None:
+        return CHECK
+      supplicant.flush(STALE)
       supplicant.scan(channels)
+      if channels is CHANNELS:
+        self.last_full = now
+      self.last_known = now  # a full scan covers the known channels too
       deadline = time.monotonic() + SCAN_TIMEOUT
       while supplicant.get('Scanning') and time.monotonic() < deadline:
-        time.sleep(0.05)
-      return SCAN_GAP
+        time.sleep(0.1)
+      return 0.0
     except Exception as error:  # noqa: BLE001 - wpa_supplicant restarts, or rejects a scan while it connects
       supplicant.path = None
-      return WAIT_INTERFACE if 'knows nothing about this interface' in str(error) else RETRY
+      if 'knows nothing about this interface' in str(error):
+        return WAIT_INTERFACE if now < self.started + BOOT_WAIT else CHECK
+      return RETRY
 
 
 def run():
-  scanner = Scanner(Supplicant())
+  scanner = Scanner(Supplicant(), now=time.monotonic())
   profile, checked = False, -PROFILE_CHECK
   while True:
     now = time.monotonic()
     if now - checked >= PROFILE_CHECK:
       profile, checked = saved_wifi_profile(), now
-    time.sleep(scanner.step(profile, os.path.exists(f'/sys/class/net/{AP_INTERFACE}')))
+    time.sleep(scanner.step(profile, os.path.exists(f'/sys/class/net/{AP_INTERFACE}'), now))
 
 
 if __name__ == '__main__':

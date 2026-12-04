@@ -211,7 +211,10 @@ calibration (1.3 s, `MM_SET_RF_CALIB`), which stays.
 `vamos-wifi-scan` remembers the channels of joined networks in `/data/vamos-wifi`. Its first scan after
 boot covers only those (0.06 s) and starts before NetworkManager's full 1.5 s scan, so the station
 joins a known network 0.7-1.7 s after `wlan0` appears (was 2.2 s). Driver abort of a running scan
-is not supported, so the first scan must win the start.
+is not supported, so the first scan must win the start. Later it scans fast only for 2 min after boot or
+a lost network and while a phone is linked over Bluetooth (kernel HCI connection list); otherwise the
+known channels every 10 s. Measured CPU, Wi-Fi stack, one core: 0.3 % NetworkManager alone, 1.1 % slow,
+3.4 % fast in the office (many networks); back-to-back scans had cost 7.8 %.
 
 Bluetooth uses the in-tree `btusb` driver. No prebuilt `.ko`, forced module load,
 or external `aic_btusb` module is required. Both the system image and kernel
