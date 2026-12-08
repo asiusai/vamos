@@ -19,8 +19,8 @@ ARG USERNAME=comma
 COPY ./userspace/base_setup.sh ./userspace/uv/.python-version /tmp/vamos/
 RUN /tmp/vamos/base_setup.sh
 
-# Qualcomm DSP firmware remains necessary for audio and board initialization.
-# Model inference uses the GPU; no QNN or FastRPC userspace runtime is installed.
+# Qualcomm DSP firmware is necessary for audio, board initialization and the models.
+# openpilot has its own DSP program; no QNN or FastRPC userspace runtime is installed.
 COPY ./userspace/audio/QCS6490-Asius-Panda-tplg.bin /tmp/vamos/audio/
 COPY ./userspace/install_dsp_firmware.sh ./userspace/dsp_firmware.sh /tmp/vamos/
 RUN /tmp/vamos/install_dsp_firmware.sh && rm -rf /tmp/vamos/install_dsp_firmware.sh /tmp/vamos/audio
