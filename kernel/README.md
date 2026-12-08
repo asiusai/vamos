@@ -12,6 +12,7 @@ Dragon port. The shared SoC defaults and internal USB controller are unchanged.
 
 The AW21024 camera LED driver exposes twelve RGB sinks per board at I2C address 0x30.
 It initializes all 24 brightness registers to zero before enabling outputs.
+Auto power-save is on: the chips sleep while all sinks are off. Awake, the three chips take 0.1 W without light.
 Each board also exposes one IR output, from 0 to 100 percent. All three boards use the same controls.
 Ten joined sinks reach BR 255 at 100 percent, giving 184.5 mA nominal total with RSET 4.32 kohm.
 This is the controller limit. The XYC-IRC18C-24 emitter allows 500 mA continuous.
