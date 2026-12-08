@@ -12,7 +12,7 @@ class CameraLedRecoveryTest(unittest.TestCase):
     patch = (ROOT / 'kernel/patches/0102-leds-aw21024-camera.patch').read_text()
     section = patch.split('@@ -0,0 ', 1)[1].split('diff --git', 1)[0]
     source = '\n'.join(line[1:] for line in section.splitlines() if line.startswith('+'))
-    callbacks = source[source.index('#define AW21024_BR_BASE'):source.index('static void aw21024_off')]
+    callbacks = source[source.index('#define AW21024_CONTROL'):source.index('static void aw21024_off')]
     with tempfile.TemporaryDirectory() as directory:
       root = pathlib.Path(directory)
       (root / 'check.c').write_text(PREAMBLE + callbacks + CASES)
@@ -54,7 +54,7 @@ static int i2c_smbus_write_byte_data(struct i2c_client *bus, u8 reg, u8 value) {
   if (reg == 0x49) bus->updates++;
   if (reg == 0x7f) memset(bus->regs, 0, sizeof(bus->regs));
   else {
-    if (reg == 0 && value == 1) {
+    if (reg == 0 && (value & 1)) {
       for (int i = 1; i <= 24; i++) assert(bus->regs[i] == 0);
     }
     bus->regs[reg] = value;
@@ -92,7 +92,7 @@ static void setup(struct aw21024 *chip, struct i2c_client *bus) {
 static void recovered_rgb(struct aw21024 *chip, struct i2c_client *bus) {
   bus->fail_at = 0;
   set_and_run(chip, 2, 1285);
-  assert(!chip->needs_init && bus->regs[0] == 1);
+  assert(!chip->needs_init && bus->regs[0] == 0x81);  /* enabled, auto power-save */
   assert(bus->regs[15] == 213 && bus->regs[0x58] == 6);
   /* The IR group stays off: a failure forgets every pending request. */
   for (int i = 1; i <= 12; i++) assert(bus->regs[i] == 0);
