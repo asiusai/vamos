@@ -173,6 +173,9 @@ Run `python3 -m unittest tools.test_service_finish` with runit installed to test
 
 Asius v0 boots from UFS only. The kernel has no NVMe driver, and the device tree disables PCIe1, the M.2 slot.
 The wait for the absent PCIe1 link delayed the root filesystem by 0.3 to 0.7 s.
+
+`vamos-ethernet` turns Ethernet off when no cable is connected 30 s after the start. This saves about 0.1 W.
+Connect the cable before the start.
 The three OS04C10 sensors probe asynchronously, so the UFS host does not wait for them.
 
 The four small cores run boot work about three times slower than the four big cores.

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Ethernet takes about 0.1 W, and only bench devices use it. Turn it off when no
+# cable is connected 30 s after the start. It returns at the next start.
+# Remove the device: PCI runtime suspend (power/control auto) freezes the Dragon.
+exec 2>&1
+
+service_dir="$(dirname "$0")"
+
+sleep 30
+for net in /sys/class/net/*; do
+  [ "$(basename "$(readlink "$net/device/driver")")" = r8169 ] || continue
+  if [ "$(cat "$net/carrier" 2>/dev/null)" = 1 ]; then
+    echo "vamos-ethernet: cable connected on ${net##*/}"
+  else
+    echo "vamos-ethernet: no cable on ${net##*/}, turning it off"
+    echo 1 > "$net/device/remove"
+  fi
+done
+
+# One-shot service: see vamos-boot-commit.
+touch "$service_dir/down"
+sv down "$service_dir"
