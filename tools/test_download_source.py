@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import os
 import subprocess
@@ -24,10 +25,23 @@ class DownloadSourceTests(unittest.TestCase):
     self.git("lfs", "install", "--local")
     self.git("lfs", "track", "*.bin")
     (self.source / "model.bin").write_bytes(bytes(range(256)) * 8)
+    (self.source / "skipped.bin").write_bytes(b"a model that a Dragon does not use" * 64)
     (self.source / "SConstruct").write_text("# source build\n")
     (self.source / "launch_openpilot.sh").write_text("#!/bin/sh\n")
-    (self.source / "lfs.py").write_text('import subprocess, sys\nsubprocess.run(["git", "lfs", "install", "--local"], check=True)\n'
-                                      'if sys.argv[1:] == ["pull"]: subprocess.run(["git", "lfs", "pull"], check=True)\n')
+    # openpilot's LFS client and its device selection, with stock Git LFS underneath
+    (self.source / "lfs.py").write_text(
+      'import subprocess, sys\n'
+      'if sys.argv[1:] == ["ls-files"]:\n'
+      '  for line in subprocess.check_output(["git", "lfs", "ls-files", "--long"], text=True).splitlines():\n'
+      '    oid, _, name = line.split(" ", 2)\n'
+      '    print(oid, name)\n'
+      '  sys.exit()\n'
+      'subprocess.run(["git", "lfs", "install", "--local"], check=True)\n'
+      'if sys.argv[1:] == ["pull"]: subprocess.run(["git", "lfs", "pull"], check=True)\n')
+    (self.source / "tools").mkdir()
+    (self.source / "tools/lfs.sh").write_text('#!/bin/sh\ncd "$(dirname "$0")/.."\n'
+                                            '[ "$LFS_DEVICE" = asius ] && git config --local lfs.fetchexclude skipped.bin\nexec python3 lfs.py "$@"\n')
+    (self.source / "tools/lfs.sh").chmod(0o755)
     self.git("add", ".")
     self.git("commit", "-qm", "Source")
     dependency = self.root / "dependency"
@@ -60,6 +74,10 @@ class DownloadSourceTests(unittest.TestCase):
                                            "--git-path", "lfs/objects"], text=True).strip())
       cached = store / oid[:2] / oid[2:4] / oid
       self.assertTrue((path / "model.bin").samefile(cached))
+    # A Dragon skips this file: it stays a pointer, without an object in the payload
+    self.assertTrue((restored / "skipped.bin").read_bytes().startswith(source.POINTER))
+    oid = hashlib.sha256((self.source / "skipped.bin").read_bytes()).hexdigest()
+    self.assertFalse(list(restored.glob(f".git/lfs/objects/*/*/{oid}")))
 
   def test_factory_reset_preserves_current_commit_and_branch(self):
     self.git("update-ref", "refs/remotes/origin/master", self.commit)
