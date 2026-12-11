@@ -1,8 +1,10 @@
 #!/bin/sh
-# Complete a one-shot EL2 recovery without interfering with an A/B trial boot.
+# Complete a one-shot EL2 recovery without interfering with an A/B trial boot
+# or an active SPI NOR boot-firmware write.
 exec 2>&1
 
 reboot_marker=/run/vamos-hypervisor-reboot-required
+firmware_lock=/run/lock/vamos-boot-firmware.lock
 
 while [ ! -e "$reboot_marker" ]; do
   sleep 60
@@ -11,6 +13,10 @@ done
 while [ -e /run/vamos-trial-boot ] || [ ! -e /run/vamos-stage1-ready ]; do
   sleep 1
 done
+
+mkdir -p "$(dirname "$firmware_lock")"
+exec 9>>"$firmware_lock"
+flock 9
 
 echo "vamos-hypervisor-reboot: rebooting to apply the EL2 override"
 sync

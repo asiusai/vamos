@@ -1,8 +1,11 @@
+import fcntl
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -37,6 +40,12 @@ class BootFirmwareTests(unittest.TestCase):
     (self.recipe / "uboot.bin").write_bytes(template)
     self.state = root / "state"
     self.offroad = root / "IsOffroad"
+    self.lock = root / "lock/vamos-boot-firmware.lock"
+    self.reboot = root / "vamos-hypervisor-reboot-required"
+    for name, value in (("LOCK_FILE", self.lock), ("HYPERVISOR_REBOOT_MARKER", self.reboot)):
+      patcher = mock.patch.object(firmware, name, value)
+      patcher.start()
+      self.addCleanup(patcher.stop)
     # A file has no erase request. A write replaces the sector.
     patcher = mock.patch.object(firmware.fcntl, "ioctl")
     self.erase = patcher.start()
@@ -138,6 +147,218 @@ class BootFirmwareTests(unittest.TestCase):
       os.utime(path, (1000 + index, 1000 + index))
     result = self.install()
     self.assertEqual(sorted(path.name for path in self.state.glob("nor-*.bin")), sorted(["nor-first.bin", result["backup"]]))
+
+  def test_hypervisor_reboot_marker_defers_without_probing_or_writing(self):
+    self.reboot.touch()
+    with mock.patch.object(firmware, "find_mtd", side_effect=AssertionError("unexpected MTD probe")):
+      result = firmware.install(None, self.recipe, self.state, offroad=self.offroad)
+    self.assertEqual(result, {"state": "deferred", "reason": "hypervisor reboot pending"})
+    self.assertEqual(self.device.read_bytes(), self.before)
+    self.assertFalse(self.state.exists())
+    self.reboot.unlink()
+    self.assertEqual(self.install()["state"], "installed")
+
+  def test_busy_lock_defers_without_probing_or_writing(self):
+    self.lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(self.lock, os.O_CREAT | os.O_RDWR, 0o600)
+    self.addCleanup(os.close, fd)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+      with mock.patch.object(firmware, "find_mtd", side_effect=AssertionError("unexpected MTD probe")):
+        result = firmware.install(None, self.recipe, self.state, offroad=self.offroad)
+      self.assertEqual(result, {"state": "deferred", "reason": "busy"})
+      self.assertEqual(self.device.read_bytes(), self.before)
+    finally:
+      fcntl.flock(fd, fcntl.LOCK_UN)
+    self.assertEqual(self.install()["state"], "installed")
+
+  def test_install_holds_exclusive_lock_during_writes_and_releases_it(self):
+    checked = 0
+    write = os.pwrite
+
+    def pwrite_while_locked(fd, data, offset):
+      nonlocal checked
+      probe = os.open(self.lock, os.O_RDWR)
+      try:
+        with self.assertRaises(BlockingIOError):
+          fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        checked += 1
+      finally:
+        os.close(probe)
+      return write(fd, data, offset)
+
+    with mock.patch.object(firmware.os, "pwrite", side_effect=pwrite_while_locked):
+      result = self.install()
+    self.assertEqual(result["state"], "installed")
+    self.assertEqual(checked, result["sectors"])
+    probe = os.open(self.lock, os.O_RDWR)
+    try:
+      fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+      fcntl.flock(probe, fcntl.LOCK_UN)
+    finally:
+      os.close(probe)
+
+  def test_find_mtd_modprobes_when_other_mtd_exists(self):
+    mtd_root = Path(self.temporary.name) / "mtd"
+    (mtd_root / "mtd0").mkdir(parents=True)
+    (mtd_root / "mtd0/name").write_text("other\n")
+
+    def fake_modprobe(command, check=False):
+      self.assertEqual(command, ["modprobe", firmware.MTD_NAME])
+      (mtd_root / "mtd1").mkdir(parents=True)
+      (mtd_root / "mtd1/name").write_text(f"{firmware.MTD_NAME}\n")
+      (mtd_root / "mtd1/size").write_text(f"{firmware.NOR_SIZE}\n")
+      (mtd_root / "mtd1/erasesize").write_text(f"{firmware.SECTOR}\n")
+
+    with mock.patch.object(firmware, "MTD_ROOT", mtd_root), mock.patch.object(firmware.subprocess, "run", side_effect=fake_modprobe) as run:
+      self.assertEqual(firmware.find_mtd(), Path("/dev/mtd1"))
+    run.assert_called_once()
+
+  def _prepare_service(self, relative_path: str, replacements: dict[str, str]) -> Path:
+    service_dir = Path(self.temporary.name) / "sv" / Path(relative_path).parent.name
+    service_dir.mkdir(parents=True, exist_ok=True)
+    script = service_dir / "run"
+    text = (ROOT / relative_path).read_text()
+    for old, new in replacements.items():
+      text = text.replace(old, new)
+    script.write_text(text)
+    script.chmod(0o755)
+    return script
+
+  def test_boot_firmware_service_skips_when_hypervisor_reboot_pending(self):
+    root = Path(self.temporary.name)
+    bin_dir = root / "bin"
+    run_dir = root / "run"
+    recipe_dir = root / "share"
+    for directory in (bin_dir, run_dir, recipe_dir):
+      directory.mkdir(parents=True)
+    (recipe_dir / "uboot.json").write_text("{}\n")
+    (run_dir / "vamos-hypervisor-reboot-required").touch()
+    (run_dir / "vamos-boot-healthy").touch()
+    calls = root / "install.calls"
+    installer = bin_dir / "vamos-boot-firmware"
+    installer.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n')
+    sv_bin = bin_dir / "sv"
+    sv_bin.write_text('#!/bin/sh\nexit 0\n')
+    for tool in (installer, sv_bin):
+      tool.chmod(0o755)
+    script = self._prepare_service("userspace/root/etc/sv/vamos-boot-firmware/run", {
+      "/usr/share/vamos/boot-firmware/": f"{recipe_dir}/",
+      "/run/": f"{run_dir}/",
+      "/usr/bin/vamos-boot-firmware": str(installer),
+    })
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}")
+    completed = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True, timeout=10)
+    self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+    self.assertFalse(calls.exists())
+    self.assertTrue((script.parent / "down").exists())
+
+  def test_boot_firmware_service_uses_current_output_not_stale_state_json(self):
+    root = Path(self.temporary.name)
+    bin_dir = root / "bin2"
+    run_dir = root / "run2"
+    recipe_dir = root / "share2"
+    data_dir = root / "data2"
+    for directory in (bin_dir, run_dir, recipe_dir, data_dir / "vamos-boot-firmware"):
+      directory.mkdir(parents=True)
+    (recipe_dir / "uboot.json").write_text("{}\n")
+    (run_dir / "vamos-boot-healthy").touch()
+    # Stale state.json from an older OS must not stop retries when current run returns deferred.
+    (data_dir / "vamos-boot-firmware/state.json").write_text('{"state": "unsupported"}\n')
+    counter = root / "counter"
+    installer = bin_dir / "vamos-boot-firmware"
+    installer.write_text(
+      "#!/bin/sh\n"
+      f'n="$(cat "{counter}" 2>/dev/null || echo 0)"\n'
+      'n=$((n + 1))\n'
+      f'echo "$n" > "{counter}"\n'
+      'if [ "$n" -eq 1 ]; then\n'
+      '  echo \'{"reason": "onroad", "state": "deferred"}\'\n'
+      '  exit 3\n'
+      'fi\n'
+      'echo \'{"state": "installed"}\'\n'
+      'exit 0\n'
+    )
+    sv_bin = bin_dir / "sv"
+    sv_bin.write_text('#!/bin/sh\nexit 0\n')
+    sleep_bin = bin_dir / "sleep"
+    sleep_bin.write_text('#!/bin/sh\nexit 0\n')
+    for tool in (installer, sv_bin, sleep_bin):
+      tool.chmod(0o755)
+    script = self._prepare_service("userspace/root/etc/sv/vamos-boot-firmware/run", {
+      "/usr/share/vamos/boot-firmware/": f"{recipe_dir}/",
+      "/run/": f"{run_dir}/",
+      "/data/": f"{data_dir}/",
+      "/usr/bin/vamos-boot-firmware": str(installer),
+    })
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}")
+    completed = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True, timeout=10)
+    self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+    self.assertEqual(counter.read_text().strip(), "2")
+
+    # Current run reporting unsupported still stops immediately after one call.
+    (script.parent / "down").unlink()
+    counter.write_text("0\n")
+    installer.write_text(
+      "#!/bin/sh\n"
+      f'n="$(cat "{counter}" 2>/dev/null || echo 0)"\n'
+      f'echo $((n + 1)) > "{counter}"\n'
+      'echo \'{"reason": "unknown", "state": "unsupported"}\'\n'
+      'exit 3\n'
+    )
+    completed = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True, timeout=10)
+    self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+    self.assertEqual(counter.read_text().strip(), "1")
+    self.assertTrue((script.parent / "down").exists())
+
+  def test_hypervisor_reboot_waits_for_firmware_lock_and_blocks_new_writes(self):
+    root = Path(self.temporary.name)
+    bin_dir = root / "bin3"
+    run_dir = root / "run3"
+    for directory in (bin_dir, run_dir / "lock"):
+      directory.mkdir(parents=True)
+    (run_dir / "vamos-hypervisor-reboot-required").touch()
+    (run_dir / "vamos-stage1-ready").touch()
+    reboot_called = root / "reboot.called"
+    reboot_bin = bin_dir / "reboot"
+    reboot_bin.write_text(f'#!/bin/sh\ntouch "{reboot_called}"\n')
+    sync_bin = bin_dir / "sync"
+    sync_bin.write_text('#!/bin/sh\nexit 0\n')
+    for tool in (reboot_bin, sync_bin):
+      tool.chmod(0o755)
+    lock_path = run_dir / "lock/vamos-boot-firmware.lock"
+    script = self._prepare_service("userspace/root/etc/sv/vamos-hypervisor-reboot/run", {
+      "/run/": f"{run_dir}/",
+    })
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}")
+
+    # Hold the firmware lock as boot_firmware.py does during an SPI NOR write.
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    process = subprocess.Popen(["sh", str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+      time.sleep(0.3)
+      self.assertFalse(reboot_called.exists(), "reboot ran while SPI NOR firmware lock was held")
+      fcntl.flock(lock_fd, fcntl.LOCK_UN)
+      os.close(lock_fd)
+      lock_fd = -1
+      deadline = time.monotonic() + 5
+      while not reboot_called.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+      self.assertTrue(reboot_called.exists(), "reboot did not run after firmware lock was released")
+      # While vamos-hypervisor-reboot holds fd 9 through shutdown, new installs must defer as busy.
+      result = firmware.install(
+        self.device, self.recipe, self.state, offroad=self.offroad, force=True,
+        lock_file=lock_path, hypervisor_reboot=root / "absent",
+      )
+      self.assertEqual(result, {"state": "deferred", "reason": "busy"})
+      self.assertEqual(self.device.read_bytes(), self.before)
+    finally:
+      if lock_fd >= 0:
+        os.close(lock_fd)
+      process.terminate()
+      process.wait(timeout=5)
+      process.stdout.close()
 
 
 if __name__ == "__main__":

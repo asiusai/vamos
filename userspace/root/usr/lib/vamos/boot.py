@@ -187,10 +187,9 @@ def reconcile() -> None:
 
 
 def commit() -> None:
-  trial = TRIAL_MARKER.exists()
-  if not trial and "vamos.watchdog=1" not in cmdline().split():
-    return
-  if not WATCHDOG_READY_MARKER.exists():
+  trial = TRIAL_MARKER.exists() or is_trial_boot()
+  watchdog_required = trial or "vamos.watchdog=1" in cmdline().split()
+  if watchdog_required and not WATCHDOG_READY_MARKER.exists():
     raise UpdateError("boot watchdog is not ready")
   if not STAGE1_MARKER.exists():
     raise UpdateError("runit stage 1 did not complete")
@@ -214,16 +213,20 @@ def commit() -> None:
     if version not in ("", "unspecified") and version != actual_version:
       raise UpdateError(f"running OS version {actual_version!r} does not match update {version!r}")
 
-  try:
-    watchdog_pid = int(WATCHDOG_PID_FILE.read_text())
-    os.kill(watchdog_pid, 0)
-  except (FileNotFoundError, ValueError, ProcessLookupError) as exc:
-    raise UpdateError("boot watchdog process is not running") from exc
+  if watchdog_required:
+    try:
+      watchdog_pid = int(WATCHDOG_PID_FILE.read_text())
+      os.kill(watchdog_pid, 0)
+    except (FileNotFoundError, ValueError, ProcessLookupError) as exc:
+      raise UpdateError("boot watchdog process is not running") from exc
 
   # Keep the timer armed while persisting health. An I/O failure here must
   # still reset an uncommitted trial instead of leaving it stuck indefinitely.
   bootdiag.diagnose("healthy")
   HEALTHY_MARKER.touch()
+  if not watchdog_required:
+    return
+
   deadline = time.monotonic() + WATCHDOG_STOP_DEADLINE
   while time.monotonic() < deadline and not WATCHDOG_DISARMED_MARKER.exists():
     time.sleep(0.05)

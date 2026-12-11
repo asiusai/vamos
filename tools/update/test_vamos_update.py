@@ -1022,6 +1022,120 @@ class BootSafetyTest(unittest.TestCase):
     self.assertFalse(self.paths["HEALTHY_MARKER"].exists())
     self.assertFalse(self.paths["WATCHDOG_DISARMED_MARKER"].exists())
 
+  def test_non_watchdog_stock_uefi_boot_marks_healthy_after_checks(self) -> None:
+    self.paths["TRIAL_MARKER"].unlink()
+    stock_cmdline = (
+      "console=ttyMSM0,115200n8 earlycon root=PARTUUID=1111 rootwait rw "
+      "fw_devlink=permissive quiet loglevel=3 msm.separate_gpu_kms=1 vamos.slot=a vamos.usb_mode=ncm"
+    )
+    with (
+      mock.patch.object(boot, "cmdline", return_value=stock_cmdline),
+      mock.patch.object(boot.os.path, "ismount", return_value=True),
+      mock.patch.object(boot, "commit_boot") as commit_boot,
+    ):
+      boot.commit()
+    commit_boot.assert_not_called()
+    boot.resources.healthy.assert_called_once_with()
+    bootdiag.diagnose.assert_called_once_with("healthy")
+    self.assertTrue(self.paths["HEALTHY_MARKER"].exists())
+    self.assertFalse(self.paths["WATCHDOG_DISARMED_MARKER"].exists())
+
+  def test_non_watchdog_stock_uefi_boot_rejects_unhealthy_state(self) -> None:
+    self.paths["TRIAL_MARKER"].unlink()
+    stock_cmdline = "root=PARTUUID=1111 vamos.slot=a vamos.usb_mode=ncm"
+    for failure in ("stage1", "data", "resources"):
+      with self.subTest(failure=failure):
+        bootdiag.diagnose.reset_mock()
+        self.paths["HEALTHY_MARKER"].unlink(missing_ok=True)
+        if failure == "stage1":
+          self.paths["STAGE1_MARKER"].unlink(missing_ok=True)
+        else:
+          self.paths["STAGE1_MARKER"].touch()
+        ismount = failure != "data"
+        res_side_effect = RuntimeError("cgroup broken") if failure == "resources" else None
+        with (
+          mock.patch.object(boot, "cmdline", return_value=stock_cmdline),
+          mock.patch.object(boot.os.path, "ismount", return_value=ismount),
+          mock.patch.object(boot.resources, "healthy", side_effect=res_side_effect),
+        ):
+          with self.assertRaises(update.UpdateError):
+            boot.commit()
+        bootdiag.diagnose.assert_not_called()
+        self.assertFalse(self.paths["HEALTHY_MARKER"].exists())
+
+  def test_trial_or_watchdog_cmdline_without_markers_still_requires_watchdog(self) -> None:
+    self.paths["TRIAL_MARKER"].unlink()
+    for cmdline in ("vamos.slot=b vamos.trial=1", "vamos.slot=a vamos.watchdog=1"):
+      with self.subTest(cmdline=cmdline):
+        with (
+          mock.patch.object(boot, "cmdline", return_value=cmdline),
+          mock.patch.object(boot.os.path, "ismount", return_value=True),
+          mock.patch.object(boot, "commit_boot") as commit_boot,
+        ):
+          with self.assertRaisesRegex(update.UpdateError, "watchdog is not ready"):
+            boot.commit()
+        commit_boot.assert_not_called()
+        self.assertFalse(self.paths["HEALTHY_MARKER"].exists())
+
+  def test_boot_commit_service_runs_on_non_watchdog_stock_uefi_boot(self) -> None:
+    source = (ROOT / "userspace/root/etc/sv/vamos-boot-commit/run").read_text()
+    service_dir = self.directory / "sv/vamos-boot-commit"
+    bin_dir = self.directory / "bin"
+    run_dir = self.directory / "run"
+    data_dir = self.directory / "data"
+    for directory in (service_dir, bin_dir, run_dir, data_dir):
+      directory.mkdir(parents=True)
+
+    commits = self.directory / "commits.log"
+    sv_log = self.directory / "sv.log"
+    vamos_boot = bin_dir / "vamos-boot"
+    vamos_boot.write_text(f'#!/bin/sh\necho "$@" >> "{commits}"\n')
+    sv_bin = bin_dir / "sv"
+    sv_bin.write_text(f'#!/bin/sh\necho "$@" >> "{sv_log}"\n')
+    runuser_bin = bin_dir / "runuser"
+    runuser_bin.write_text('#!/bin/sh\nexit 0\n')
+    for tool in (vamos_boot, sv_bin, runuser_bin):
+      tool.chmod(0o755)
+
+    script = service_dir / "run"
+    rewritten = (
+      source
+      .replace("/run/", f"{run_dir}/")
+      .replace("/data/", f"{data_dir}/")
+      .replace("/usr/bin/vamos-boot", str(vamos_boot))
+    )
+    script.write_text(rewritten)
+    script.chmod(0o755)
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}")
+
+    # Bare VamOS (no /data/continue.sh, no /run/vamos-watchdog-ready).
+    completed = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True, timeout=10)
+    self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+    self.assertEqual(commits.read_text().splitlines(), ["commit"])
+    self.assertTrue((service_dir / "down").exists())
+    self.assertIn(f"down {service_dir}", sv_log.read_text())
+
+    # Valid /data/continue.sh + git checkout.
+    (service_dir / "down").unlink()
+    continue_sh = data_dir / "continue.sh"
+    continue_sh.write_text("#!/bin/sh\n")
+    continue_sh.chmod(0o755)
+    completed = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True, timeout=10)
+    self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+    self.assertEqual(commits.read_text().splitlines(), ["commit", "commit"])
+
+    # Incomplete /data/continue.sh (non-executable) must block commit.
+    continue_sh.chmod(0o644)
+    process = subprocess.Popen(["sh", str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+      line = process.stdout.readline()
+      self.assertIn("configured openpilot workload is incomplete", line)
+      self.assertEqual(commits.read_text().splitlines(), ["commit", "commit"])
+    finally:
+      process.terminate()
+      process.wait(timeout=5)
+      process.stdout.close()
+
 
 class BootDiagnosticsTest(unittest.TestCase):
   def control(self):
@@ -1105,6 +1219,27 @@ class BootDiagnosticsTest(unittest.TestCase):
       self.assertEqual(result["previous"]["stage"], "kernel")
       self.assertIsNone(result["reset"]["watchdog_cardreset"])
       self.assertTrue((bootdiag.HISTORY_DIR / "last-incomplete.json").exists())
+
+  def test_stock_uefi_diagnose_healthy_without_pon_or_boot_count(self) -> None:
+    with (
+      tempfile.TemporaryDirectory() as tmp,
+      mock.patch.object(bootdiag, "REPORT", Path(tmp) / "run.json"),
+      mock.patch.object(bootdiag, "HISTORY_DIR", Path(tmp) / "history"),
+      mock.patch.object(bootdiag, "BOOTSTATUS", Path(tmp) / "absent"),
+      mock.patch.object(update, "cmdline", return_value="root=PARTUUID=1111 vamos.slot=a vamos.usb_mode=ncm"),
+      mock.patch.object(update.os.path, "ismount", return_value=True),
+      mock.patch.object(update, "_write_control_to_slot") as write_esp,
+    ):
+      bootdiag.diagnose("healthy")
+      write_esp.assert_not_called()
+      saved = json.loads((bootdiag.HISTORY_DIR / "latest.json").read_text())
+      self.assertEqual(saved["stage"], "healthy")
+      self.assertEqual(saved["slot"], "a")
+      self.assertEqual(saved["boot_count"], 0)
+      self.assertFalse(saved["trial"])
+      self.assertIsNone(saved["reset"]["xbl_pon_status_hex"])
+      self.assertIsNone(saved["reset"]["watchdog_bootstatus"])
+      self.assertFalse((bootdiag.HISTORY_DIR / "last-incomplete.json").exists())
 
 
 class BootCommandTest(unittest.TestCase):

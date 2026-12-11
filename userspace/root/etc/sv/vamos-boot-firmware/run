@@ -4,6 +4,7 @@
 exec 2>&1
 
 service_dir="$(dirname "$0")"
+reboot_marker=/run/vamos-hypervisor-reboot-required
 
 # One-shot service: see vamos-boot-commit.
 finished() {
@@ -13,24 +14,31 @@ finished() {
 }
 
 [ -f /usr/share/vamos/boot-firmware/uboot.json ] || finished
+[ ! -e "$reboot_marker" ] || finished
 
 # A trial boot commits first. The firmware serves both OS slots.
 while [ ! -e /run/vamos-boot-healthy ]; do
+  [ ! -e "$reboot_marker" ] || finished
   sleep 5
 done
 
 attempt=0
 while true; do
+  [ ! -e "$reboot_marker" ] || finished
   status=0
-  /usr/bin/vamos-boot-firmware install || status=$?
+  output="$(/usr/bin/vamos-boot-firmware install)" || status=$?
+  [ -z "$output" ] || printf '%s\n' "$output"
   case "$status" in
     0) finished ;;
     3)
-      # Deferred while onroad, or a firmware revision that the recipe does not know.
-      if [ "$(cat /data/vamos-boot-firmware/state.json 2>/dev/null | grep -c '"unsupported"')" != 0 ]; then
-        echo "vamos-boot-firmware: this firmware revision is not supported; nothing was written"
-        finished
-      fi
+      # Deferred while onroad, busy, waiting for EL2 reboot, or an unknown firmware revision.
+      case "$output" in
+        *'"state": "unsupported"'*)
+          echo "vamos-boot-firmware: this firmware revision is not supported; nothing was written"
+          finished
+          ;;
+      esac
+      [ ! -e "$reboot_marker" ] || finished
       sleep 60
       ;;
     *)

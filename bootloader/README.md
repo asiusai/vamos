@@ -223,8 +223,8 @@ The device and the flash tool run the same recipe code, `tools/flash/uboot_recip
 
 `vamos-boot-firmware` installs the recipe on the device through the `qcom_scm_storage` MTD device:
 
-1. The `vamos-boot-firmware` service waits for a healthy boot. A trial slot commits first.
-2. It does nothing while openpilot is onroad (`IsOffroad` is `0`).
+1. The `vamos-boot-firmware` service waits for a healthy boot. A trial slot commits first, and a pending stock-UEFI EL2 hypervisor reboot runs before any SPI NOR write.
+2. It does nothing while openpilot is onroad (`IsOffroad` is `0`), and holds `/run/lock/vamos-boot-firmware.lock` across the install so `vamos-hypervisor-reboot` cannot interrupt a write.
 3. It reads the complete flash twice and selects the recipe variant. An unknown firmware revision gets no write.
 4. It saves the flash as `/data/vamos-boot-firmware/nor-<sha256>.bin` and reads the file back. It keeps the first and the latest backup.
 5. It writes only the sectors that differ, XBL first, then DEVCFG. Each sector is erased, written, and read back.

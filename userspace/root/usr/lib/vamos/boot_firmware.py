@@ -10,6 +10,7 @@ A power cut during the write leaves a device that starts in EDL. The device
 firmware ranges are never rewritten, so `vamos uboot` can complete that state.
 """
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -19,6 +20,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Iterator
 
 sys.path.insert(0, "/usr/lib")
 from vamos.uboot_recipe import NOR_SIZE, SECTOR, prepare  # noqa: E402
@@ -29,6 +31,8 @@ MTD_ROOT = Path("/sys/class/mtd")
 MTD_NAME = "qcom_scm_storage"
 # openpilot writes 1 while offroad and 0 while onroad. Without openpilot the file is absent.
 OFFROAD = Path("/data/params/d/IsOffroad")
+LOCK_FILE = Path("/run/lock/vamos-boot-firmware.lock")
+HYPERVISOR_REBOOT_MARKER = Path("/run/vamos-hypervisor-reboot-required")
 MEMERASE = 0x40084D02
 ATTEMPTS = 4
 # The first backup holds the firmware from before any installation by VamOS.
@@ -43,9 +47,7 @@ def sha(data: bytes) -> str:
   return hashlib.sha256(data).hexdigest()
 
 
-def find_mtd() -> Path:
-  if not any(MTD_ROOT.glob("mtd*/name")):
-    subprocess.run(["modprobe", MTD_NAME], check=False)
+def _matching_mtd() -> Path | None:
   for name in sorted(MTD_ROOT.glob("mtd*/name")):
     device = name.parent
     if device.name.endswith("ro") or name.read_text().strip() != MTD_NAME:
@@ -53,7 +55,36 @@ def find_mtd() -> Path:
     if int((device / "size").read_text()) != NOR_SIZE or int((device / "erasesize").read_text()) != SECTOR:
       raise FirmwareError("unexpected SPI flash geometry")
     return Path("/dev") / device.name
+  return None
+
+
+def find_mtd() -> Path:
+  device = _matching_mtd()
+  if device is None:
+    subprocess.run(["modprobe", MTD_NAME], check=False)
+    device = _matching_mtd()
+  if device is not None:
+    return device
   raise FirmwareError("SPI flash device is not available")
+
+
+@contextlib.contextmanager
+def firmware_lock(lock_file: Path | None = None) -> Iterator[bool]:
+  path = LOCK_FILE if lock_file is None else lock_file
+  path.parent.mkdir(parents=True, exist_ok=True)
+  fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+  try:
+    try:
+      fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+      yield False
+      return
+    try:
+      yield True
+    finally:
+      fcntl.flock(fd, fcntl.LOCK_UN)
+  finally:
+    os.close(fd)
 
 
 CHUNK = 1 << 20
@@ -172,51 +203,71 @@ def status(device: Path, recipe_dir: Path) -> dict:
           "result_sha256": expected, "core_sha256": manifest["core_sha256"]}
 
 
-def install(device: Path, recipe_dir: Path, state_dir: Path, offroad: Path = OFFROAD, force: bool = False) -> dict:
-  if not force and offroad.is_file() and offroad.read_bytes().strip() == b"0":
-    return {"state": "deferred", "reason": "onroad"}
-  fd = os.open(device, os.O_RDWR | os.O_SYNC)
-  try:
-    nor = read_all(fd)
+def _defer_reason(offroad: Path, hypervisor_reboot: Path, force: bool) -> str | None:
+  if force:
+    return None
+  if hypervisor_reboot.exists():
+    return "hypervisor reboot pending"
+  if offroad.is_file() and offroad.read_bytes().strip() == b"0":
+    return "onroad"
+  return None
+
+
+def install(device: Path | None, recipe_dir: Path, state_dir: Path, offroad: Path = OFFROAD, force: bool = False,
+            lock_file: Path | None = None, hypervisor_reboot: Path | None = None) -> dict:
+  reboot_marker = HYPERVISOR_REBOOT_MARKER if hypervisor_reboot is None else hypervisor_reboot
+  reason = _defer_reason(offroad, reboot_marker, force)
+  if reason is not None:
+    return {"state": "deferred", "reason": reason}
+  with firmware_lock(lock_file) as acquired:
+    if not acquired:
+      return {"state": "deferred", "reason": "busy"}
+    reason = _defer_reason(offroad, reboot_marker, force)
+    if reason is not None:
+      return {"state": "deferred", "reason": reason}
+    target = device or find_mtd()
+    fd = os.open(target, os.O_RDWR | os.O_SYNC)
     try:
-      sectors, expected, manifest = plan(nor, recipe_dir)
-    except ValueError as error:
-      result = {"state": "unsupported", "flash_sha256": sha(nor), "reason": str(error)}
+      nor = read_all(fd)
+      try:
+        sectors, expected, manifest = plan(nor, recipe_dir)
+      except ValueError as error:
+        result = {"state": "unsupported", "flash_sha256": sha(nor), "reason": str(error)}
+        save_state(state_dir, **result)
+        return result
+      result = {"flash_sha256": sha(nor), "result_sha256": expected, "core_sha256": manifest["core_sha256"],
+                "sectors": len(sectors)}
+      if not sectors:
+        result["state"] = "current"
+        save_state(state_dir, **result)
+        return result
+      backup = save_backup(state_dir, nor)
+      save_state(state_dir, state="writing", backup=backup.name, **result)
+      # The write needs only its sectors. Release the image before the first write:
+      # nothing in the write may wait for memory.
+      del nor
+      started = time.monotonic()
+      # The plan lists XBL first. DEVCFG follows: a device with only one of them still starts.
+      for offset, data in sectors:
+        write_sector(fd, offset, data)
+      result["write_seconds"] = round(time.monotonic() - started, 2)
+      after = flash_sha(fd)
+      if after != expected:
+        result.update(state="failed", after_sha256=after, backup=backup.name,
+                      reason="complete SPI flash check failed after the write")
+        save_state(state_dir, **result)
+        raise FirmwareError(result["reason"])
+      result.update(state="installed", backup=backup.name)
       save_state(state_dir, **result)
       return result
-    result = {"flash_sha256": sha(nor), "result_sha256": expected, "core_sha256": manifest["core_sha256"],
-              "sectors": len(sectors)}
-    if not sectors:
-      result["state"] = "current"
-      save_state(state_dir, **result)
-      return result
-    backup = save_backup(state_dir, nor)
-    save_state(state_dir, state="writing", backup=backup.name, **result)
-    # The write needs only its sectors. Release the image before the first write:
-    # nothing in the write may wait for memory.
-    del nor
-    started = time.monotonic()
-    # The plan lists XBL first. DEVCFG follows: a device with only one of them still starts.
-    for offset, data in sectors:
-      write_sector(fd, offset, data)
-    result["write_seconds"] = round(time.monotonic() - started, 2)
-    after = flash_sha(fd)
-    if after != expected:
-      result.update(state="failed", after_sha256=after, backup=backup.name,
-                    reason="complete SPI flash check failed after the write")
-      save_state(state_dir, **result)
-      raise FirmwareError(result["reason"])
-    result.update(state="installed", backup=backup.name)
-    save_state(state_dir, **result)
-    return result
-  finally:
-    os.close(fd)
+    finally:
+      os.close(fd)
 
 
 def main(argv=None) -> int:
   parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   parser.add_argument("command", choices=("status", "install"))
-  parser.add_argument("--force", action="store_true", help="install also while onroad")
+  parser.add_argument("--force", action="store_true", help="install also while onroad or before an EL2 reboot")
   parser.add_argument("--recipe", type=Path, default=RECIPE_DIR)
   parser.add_argument("--state", type=Path, default=STATE_DIR)
   parser.add_argument("--device", type=Path, help="SPI flash device or image file (tests)")
@@ -225,11 +276,10 @@ def main(argv=None) -> int:
     if not (args.recipe / "uboot.json").is_file():
       print(json.dumps({"state": "none", "reason": "this image carries no boot firmware"}))
       return 0
-    device = args.device or find_mtd()
     if args.command == "status":
-      result = status(device, args.recipe)
+      result = status(args.device or find_mtd(), args.recipe)
     else:
-      result = install(device, args.recipe, args.state, force=args.force)
+      result = install(args.device, args.recipe, args.state, force=args.force)
     print(json.dumps(result, sort_keys=True))
     return 0 if result["state"] in ("current", "installed", "update") else 3
   except (FirmwareError, OSError, KeyError, json.JSONDecodeError) as error:
