@@ -323,6 +323,10 @@ fi
 echo "=> Setting hostname..."
 /usr/comma/set-hostname.sh
 
+# Void's 05-misc.sh brings up loopback, but this stage skips it. Without it, services that
+# start before NetworkManager (openpilot webrtcd) cannot bind 127.0.0.1.
+ip link set dev lo up || echo "WARN: loopback up failed"
+
 echo "=> Running core services..."
 for f in /etc/runit/core-services/*.sh; do
     [ -x "$f" ] || continue
