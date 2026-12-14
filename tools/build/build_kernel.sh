@@ -180,7 +180,7 @@ build_kernel() {
 
   local jobs="${BUILD_JOBS:-$(nproc)}"
   echo "-- Building kernel with $jobs jobs --"
-  make -j"$jobs" "${make_args[@]}" Image Image.gz vmlinuz.efi "$DTB_TARGET"
+  make -j"$jobs" "${make_args[@]}" Image Image.gz "$DTB_TARGET"
   python3 "$DIR/tools/build/check_kernel_dtb.py" "$KBUILD_OUT/arch/arm64/boot/dts/$DTB_TARGET"
 
   echo "-- Building and installing kernel modules --"
@@ -194,11 +194,10 @@ build_kernel() {
   mkdir -p "$OUT_DIR"
   cp "$KBUILD_OUT/arch/arm64/boot/Image" "$OUT_DIR/Image"
   cp "$KBUILD_OUT/arch/arm64/boot/Image.gz" "$OUT_DIR/Image.gz"
-  cp "$KBUILD_OUT/arch/arm64/boot/vmlinuz.efi" "$OUT_DIR/vmlinuz.efi"
   cp "$KBUILD_OUT/arch/arm64/boot/dts/$DTB_TARGET" "$OUT_DIR/$(basename "$DTB_TARGET")"
 
   echo "-- Done --"
-  ls -lh "$OUT_DIR/Image" "$OUT_DIR/Image.gz" "$OUT_DIR/vmlinuz.efi" \
+  ls -lh "$OUT_DIR/Image" "$OUT_DIR/Image.gz" \
     "$OUT_DIR/$(basename "$DTB_TARGET")"
 }
 
