@@ -98,13 +98,14 @@ its current commit, and state outside that checkout is erased.
 The final image excludes services, firmware, and libraries that only support
 comma's SDM845 display, modem, audio, Android compatibility layer, or remote
 processor layout. In particular, it does not ship the ADB or OpenCL runtime.
-The Dragon retains DSP firmware for board initialization, audio and the models, and `libtinymesa.so` for GPU inference.
-The unused QNN/QAIRT and FastRPC userspace libraries are removed.
+The Dragon retains DSP firmware for board initialization, audio and the models.
+The unused QNN/QAIRT, Mesa DRI, and FastRPC userspace libraries are removed.
 
-The image also omits inactive compiler payloads that are not used by openpilot's
-on-device build (`gnat1`, `c-index-test`, GDB's generic ARM simulator, and
-`lto-dump`). C/C++, Clang, SCons, CMake, GDB, Git, Git LFS, and the Python build
-environment remain available for normal development.
+The image also omits host GCC, CMake, `git-lfs`, and inactive compiler payloads
+that openpilot's on-device build does not use (`libclang.so`, sanitizer
+archives, `c-index-test`, and GDB's generic ARM simulator). Clang (`cc`/`c++`),
+SCons, `arm-none-eabi-gcc`, GDB, Git, and the Python build environment remain
+available for normal development.
 
 ## Release validation
 

@@ -312,8 +312,8 @@ Chestnut uses `USB+AMD:LLVM`. The image does not include QNN, QAIRT,
 ONNX Runtime, or the unused FastRPC userspace libraries.
 The pinned ADSP and CDSP firmware is necessary for board initialization, audio and the models.
 
-Clang builds openpilot on the device. LLVM compiles GPU and CPU kernels.
-GCC, development headers, and the separate Panda ARM cross-compiler remain available.
+Clang (`cc`/`c++`) builds openpilot on the device, and LLVM compiles GPU and CPU kernels.
+Development headers, GDB, and the separate Panda ARM cross-compiler remain available; host GCC, CMake, and `git-lfs` are omitted.
 
 VamOS pins its Python interpreter, packages, and firmware in this repository.
 System builds do not check out openpilot.
@@ -365,10 +365,7 @@ VamOS locks only its additional Python runtime dependencies. The managed
 openpilot checkout supplies its own dependencies and lock file during image
 assembly. Do not keep a second openpilot dependency snapshot in VamOS.
 
-Clang and Mesa use the same LLVM 22 runtime. The current raylib package contains
-static archives without bundled EGL, GLES or DRM libraries. System graphics
-libraries remain available for Dragon rendering. `userspace/trim.py` checks these
-libraries, removes unrelated Vulkan drivers, and uses LLVM strip for debug sections.
+Screenless VamOS omits Mesa DRI and `comma-deps-raylib`. `userspace/trim.py` strips debug sections from shared libraries and removes unused compiler, locale, and runtime payloads.
 
 The onboard hub driver loads before AIC8800 firmware. This prevents a late hub
 reset from restarting the radio firmware download.
@@ -376,7 +373,7 @@ reset from restarting the radio firmware download.
 ## Dragon Hardware Video Encoding
 
 Dragon Q6A uses the mainline Qualcomm Venus V4L2 memory-to-memory driver. The
-root filesystem includes `qcom/vpu-2.0/venus.mbn`; openpilot can pass the VFE's
+kernel embeds `qcom/vpu-2.0/venus.mbn`; openpilot can pass the VFE's
 NV12 DMA buffers directly to Venus without a CPU copy.
 
 Venus also requires Linux to boot at EL2. vamOS checks for `/dev/kvm` during
@@ -442,10 +439,9 @@ sudo vamos-update verify
 sudo vamos-update activate --reboot
 ```
 
-Remote manifests require an adjacent 3309-byte ML-DSA-65 signature at
-`<manifest>.sig`. A local manifest is also verified when an adjacent signature
-exists; unsigned manifests are accepted only from local storage for physical
-recovery.
+All manifests require an adjacent 3309-byte ML-DSA-65 signature at
+`<manifest>.sig` by default, and remote URLs must use HTTPS. Unsigned local
+manifests require `--allow-unsigned` for physical recovery.
 
 New factory flashes already contain this final five-partition layout. Existing
 compact or legacy two-partition Dragon installations still migrate it
