@@ -18,6 +18,16 @@ SYNCED = Path('/run/vamos-time-synced')
 BUILD = Path('/etc/vamos-build-time')
 BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
 TEN_YEARS = 315576000
+MAX_APP_CHECKPOINT_JUMP = 86400
+NTS_RETRY_BACKOFF = (2, 5, 15, 30)
+_LIBC = None
+
+
+def _libc():
+  global _LIBC
+  if _LIBC is None:
+    _LIBC = ctypes.CDLL(None, use_errno=True)
+  return _LIBC
 
 
 def read_json(path):
@@ -67,20 +77,30 @@ def slew(seconds):
   delta = max(-2000.0, min(2000.0, seconds))
   whole = math.trunc(delta)
   value = Timeval(whole, math.trunc((delta - whole) * 1_000_000))
-  libc = ctypes.CDLL(None, use_errno=True)
-  if libc.adjtime(ctypes.byref(value), None) != 0:
+  if _libc().adjtime(ctypes.byref(value), None) != 0:
     error = ctypes.get_errno()
     raise OSError(error, os.strerror(error))
 
 
-def checkpoint():
+def checkpoint(source=None, authenticated_target=None):
   build = int(BUILD.read_text())
+  if source == 'nts' and authenticated_target is not None:
+    if not valid_epoch(authenticated_target, build):
+      raise ValueError('Refusing to checkpoint an implausible clock')
+    # Authenticated NTS can repair a boot floor poisoned by an unverified future jump.
+    atomic_json(STATE, {'unixTime': authenticated_target})
+    return
   now = time.time()
   state = read_json(STATE)
   saved = state.get('unixTime', build)
   if not valid_epoch(now, build):
     raise ValueError('Refusing to checkpoint an implausible clock')
-  atomic_json(STATE, {'unixTime': max(now, saved) if valid_epoch(saved, build) else now})
+  base = saved if valid_epoch(saved, build) else build
+  effective_source = source or read_json(RUNTIME).get('source')
+  if effective_source == 'app' and now > base + MAX_APP_CHECKPOINT_JUMP:
+    # Do not let an unverified app clock leap permanently advance the boot floor years ahead.
+    return
+  atomic_json(STATE, {'unixTime': max(now, base)})
 
 
 def restore():
@@ -126,7 +146,7 @@ def synchronize(target, source, sample_mono=None):
     correction = 'slew'
   runtime.update(source=source, monotonic=mono, offset=offset, correction=correction)
   atomic_json(RUNTIME, runtime)
-  checkpoint()
+  checkpoint(source=source, authenticated_target=target if source == 'nts' else None)
   # Tailscale may now attempt TLS even when a small negative correction is pending.
   SYNCED.touch()
   print(f'clock: {source} {correction} {offset:+.3f}s', file=sys.stderr, flush=True)
@@ -167,6 +187,8 @@ def serve():
   signal.signal(signal.SIGTERM, stop)
   signal.signal(signal.SIGINT, stop)
   next_poll = next_save = 0.0
+  failures = 0
+  last_error = None
   while not stopping:
     now = time.monotonic()
     if now >= next_poll:
@@ -176,9 +198,16 @@ def serve():
         with locked():
           synchronize(target, 'nts')
         success = True
+        failures = 0
+        last_error = None
       except (OSError, ValueError, subprocess.SubprocessError) as error:
-        print(f'clock: NTS not ready: {type(error).__name__}', flush=True)
-      next_poll = time.monotonic() + (15 if success else 2)
+        error_name = type(error).__name__
+        if error_name != last_error:
+          print(f'clock: NTS not ready: {error_name}', flush=True)
+          last_error = error_name
+        failures += 1
+      delay = 15 if success else NTS_RETRY_BACKOFF[min(failures - 1, len(NTS_RETRY_BACKOFF) - 1)]
+      next_poll = time.monotonic() + delay
     if now >= next_save:
       try:
         with locked():
@@ -186,7 +215,9 @@ def serve():
       except (OSError, ValueError) as error:
         print(f'clock: checkpoint: {error}', flush=True)
       next_save = time.monotonic() + 30
-    time.sleep(1)
+    wait = min(next_poll, next_save) - time.monotonic()
+    if wait > 0:
+      time.sleep(min(5.0, wait))
   with locked():
     checkpoint()
 

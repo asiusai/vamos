@@ -146,9 +146,14 @@ def main() -> int:
     if irq is None:
       continue
     is_active = controller in active_controllers
-    affinity = str(cpu) if is_active else online
-    if write(PROC / f"irq/{irq}/smp_affinity_list", affinity) and is_active:
-      tuned_irqs.append(irq)
+    irq_path = PROC / f"irq/{irq}/smp_affinity_list"
+    if is_active:
+      if write(irq_path, str(cpu)):
+        tuned_irqs.append(irq)
+    else:
+      # Restore background IRQ affinity (CPUs 0-1) matching vamos-resources policy.
+      if not write(irq_path, "0-1"):
+        write(irq_path, online)
 
   active = bool(tuned_irqs)
   if previous_cpu is not None and (not active or previous_cpu != cpu):

@@ -188,7 +188,7 @@ jobs:
             --version "$VAMOS_VERSION" \
             --base-url "${VAMOS_PUBLIC_URL%/}/vamos/objects"
           PYTHONPATH=userspace/root/usr/lib python3 -c \
-            'from vamos.update import load_manifest; load_manifest("build/ota/vamos.json")'
+            'from vamos.update import load_manifest; load_manifest("build/ota/vamos.json", allow_unsigned=True)'
 
       - name: package content-addressed browser flash image
         if: ${{ !inputs.ota_only }}

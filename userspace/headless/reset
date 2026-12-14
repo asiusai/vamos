@@ -27,8 +27,12 @@ if [[ ! -e "$RESET_MARKER" ]] || ! mountpoint -q /data; then
 fi
 
 data_source=$(readlink -f "$(findmnt -n -o SOURCE /data)")
-if [[ "$data_source" != /dev/sda5 ]]; then
-  echo "reset: refusing unexpected userdata source: $data_source" >&2
+root_source=$(findmnt -n -o SOURCE / 2>/dev/null || true)
+[ ! -f /run/vamos-root-device ] || root_source=$(cat /run/vamos-root-device)
+root_disk=$(lsblk -n -o PKNAME "$root_source" 2>/dev/null | head -n 1)
+expected_data="/dev/${root_disk:-sda}5"
+if [[ ! "$data_source" =~ ^/dev/sd[a-z]+5$ ]] || [[ "$data_source" != "$expected_data" ]]; then
+  echo "reset: refusing unexpected userdata source: $data_source (expected $expected_data)" >&2
   exit 1
 fi
 

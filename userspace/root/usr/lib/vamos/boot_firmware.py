@@ -27,6 +27,9 @@ from vamos.uboot_recipe import NOR_SIZE, SECTOR, prepare  # noqa: E402
 
 RECIPE_DIR = Path("/usr/share/vamos/boot-firmware")
 STATE_DIR = Path("/data/vamos-boot-firmware")
+UPDATE_PUBLIC_KEY = Path("/usr/share/vamos/update-public.pem")
+CONTINUE_SCRIPT = Path("/data/continue.sh")
+SOC_SERIAL = Path("/sys/devices/soc0/serial_number")
 MTD_ROOT = Path("/sys/class/mtd")
 MTD_NAME = "qcom_scm_storage"
 # openpilot writes 1 while offroad and 0 while onroad. Without openpilot the file is absent.
@@ -122,13 +125,30 @@ def file_sha(path: Path) -> str:
   return digest.hexdigest()
 
 
-def load_manifest(recipe_dir: Path) -> dict:
-  return json.loads((recipe_dir / "uboot.json").read_text())
+def _soc_serial() -> str:
+  try:
+    return SOC_SERIAL.read_text().strip()
+  except OSError:
+    return ""
 
 
-def plan(nor: bytes, recipe_dir: Path) -> tuple[list[tuple[int, bytes]], str, dict]:
-  """Return the sectors to write, the SHA-256 of the complete flash after them, and the manifest."""
-  manifest = load_manifest(recipe_dir)
+def load_manifest(recipe_dir: Path) -> tuple[dict, str]:
+  manifest_path = recipe_dir / "uboot.json"
+  sig_path = recipe_dir / "uboot.json.sig"
+  payload = manifest_path.read_bytes()
+  if not sig_path.is_file():
+    raise FirmwareError("boot firmware manifest signature is missing")
+  from vamos.signatures import verify
+  try:
+    verify(payload, sig_path.read_bytes(), UPDATE_PUBLIC_KEY.read_bytes())
+  except Exception as error:
+    raise FirmwareError("boot firmware manifest ML-DSA-65 signature verification failed") from error
+  return json.loads(payload), sha(payload)
+
+
+def plan(nor: bytes, recipe_dir: Path) -> tuple[list[tuple[int, bytes]], str, dict, str]:
+  """Return the sectors to write, the SHA-256 of the complete flash after them, the manifest, and its SHA-256."""
+  manifest, recipe_sha = load_manifest(recipe_dir)
 
   def template(spec: dict) -> bytes:
     return (recipe_dir / Path(spec["url"]).name).read_bytes()
@@ -140,7 +160,7 @@ def plan(nor: bytes, recipe_dir: Path) -> tuple[list[tuple[int, bytes]], str, di
       sector = data[position:position + SECTOR]
       if nor[offset + position:offset + position + SECTOR] != sector:
         sectors.append((offset + position, sector))
-  return sectors, expected, manifest
+  return sectors, expected, manifest, recipe_sha
 
 
 def save_state(state_dir: Path, **state) -> None:
@@ -196,20 +216,47 @@ def status(device: Path, recipe_dir: Path) -> dict:
   finally:
     os.close(fd)
   try:
-    sectors, expected, manifest = plan(nor, recipe_dir)
+    sectors, expected, manifest, _ = plan(nor, recipe_dir)
   except ValueError as error:
     return {"state": "unsupported", "flash_sha256": sha(nor), "reason": str(error)}
   return {"state": "update" if sectors else "current", "sectors": len(sectors), "flash_sha256": sha(nor),
           "result_sha256": expected, "core_sha256": manifest["core_sha256"]}
 
 
-def _defer_reason(offroad: Path, hypervisor_reboot: Path, force: bool) -> str | None:
+def _defer_reason(offroad: Path, hypervisor_reboot: Path, force: bool,
+                  continue_script: Path | None = None) -> str | None:
   if force:
     return None
   if hypervisor_reboot.exists():
     return "hypervisor reboot pending"
-  if offroad.is_file() and offroad.read_bytes().strip() == b"0":
-    return "onroad"
+  if offroad.is_file():
+    if offroad.read_bytes().strip() != b"1":
+      return "onroad"
+  elif (CONTINUE_SCRIPT if continue_script is None else continue_script).exists():
+    return "offroad state unknown"
+  return None
+
+
+def _cached_current(state_dir: Path, recipe_sha: str, serial: str, manifest: dict) -> dict | None:
+  if not serial:
+    return None
+  state_file = state_dir / "state.json"
+  try:
+    saved = json.loads(state_file.read_text())
+  except (OSError, ValueError):
+    return None
+  if (isinstance(saved, dict) and saved.get("state") in ("current", "installed") and
+      saved.get("recipe_sha256") == recipe_sha and saved.get("soc_serial") == serial and
+      saved.get("core_sha256") == manifest.get("core_sha256")):
+    return {
+      "state": "current",
+      "cached": True,
+      "sectors": 0,
+      "core_sha256": manifest["core_sha256"],
+      "result_sha256": saved.get("result_sha256", ""),
+      "recipe_sha256": recipe_sha,
+      "soc_serial": serial,
+    }
   return None
 
 
@@ -225,23 +272,34 @@ def install(device: Path | None, recipe_dir: Path, state_dir: Path, offroad: Pat
     reason = _defer_reason(offroad, reboot_marker, force)
     if reason is not None:
       return {"state": "deferred", "reason": reason}
+    manifest, recipe_sha = load_manifest(recipe_dir)
+    serial = _soc_serial()
+    if not force:
+      cached = _cached_current(state_dir, recipe_sha, serial, manifest)
+      if cached is not None:
+        return cached
     target = device or find_mtd()
     fd = os.open(target, os.O_RDWR | os.O_SYNC)
     try:
       nor = read_all(fd)
       try:
-        sectors, expected, manifest = plan(nor, recipe_dir)
+        sectors, expected, manifest, recipe_sha = plan(nor, recipe_dir)
       except ValueError as error:
         result = {"state": "unsupported", "flash_sha256": sha(nor), "reason": str(error)}
         save_state(state_dir, **result)
         return result
       result = {"flash_sha256": sha(nor), "result_sha256": expected, "core_sha256": manifest["core_sha256"],
-                "sectors": len(sectors)}
+                "recipe_sha256": recipe_sha, "sectors": len(sectors)}
+      if serial:
+        result["soc_serial"] = serial
       if not sectors:
         result["state"] = "current"
         save_state(state_dir, **result)
         return result
       backup = save_backup(state_dir, nor)
+      reason = _defer_reason(offroad, reboot_marker, force)
+      if reason is not None:
+        return {"state": "deferred", "reason": reason}
       save_state(state_dir, state="writing", backup=backup.name, **result)
       # The write needs only its sectors. Release the image before the first write:
       # nothing in the write may wait for memory.

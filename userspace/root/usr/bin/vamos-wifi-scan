@@ -44,6 +44,14 @@ PROFILE_CHECK = 10.0  # s between reads of the saved profiles
 IDLE_STATES = ('disconnected', 'inactive')
 KNOWN = Path('/data/vamos-wifi/known-channels.json')
 KNOWN_MAX = 6  # most recent channels kept
+_LIBC = None
+
+
+def _libc():
+  global _LIBC
+  if _LIBC is None:
+    _LIBC = ctypes.CDLL(None, use_errno=True)
+  return _LIBC
 
 
 def load_known(path: Path = KNOWN) -> list[int]:
@@ -93,7 +101,7 @@ def carrier(interface: str = INTERFACE) -> str | None:
 
 def bluetooth_connections() -> int:
   """Open Bluetooth links, from the kernel (HCIGETCONNLIST). The Asius app is the device's only Bluetooth client."""
-  fd = ctypes.CDLL(None, use_errno=True).socket(31, 3, 1)  # AF_BLUETOOTH, SOCK_RAW, BTPROTO_HCI
+  fd = _libc().socket(31, 3, 1)  # AF_BLUETOOTH, SOCK_RAW, BTPROTO_HCI
   if fd < 0:
     return 0
   try:
@@ -221,7 +229,7 @@ def run():
   profile, checked = False, -PROFILE_CHECK
   while True:
     now = time.monotonic()
-    if now - checked >= PROFILE_CHECK:
+    if carrier() != '1' and now - checked >= PROFILE_CHECK:
       profile, checked = saved_wifi_profile(), now
     time.sleep(scanner.step(profile, os.path.exists(f'/sys/class/net/{AP_INTERFACE}'), now))
 

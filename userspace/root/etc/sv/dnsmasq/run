@@ -1,7 +1,7 @@
 #!/bin/sh
 exec 2>&1
 
-while ! ip link show usb0 >/dev/null 2>&1; do
+while [ ! -d /sys/class/net/usb0 ]; do
   sleep 0.1
 done
 mkdir -p /var/lib/misc

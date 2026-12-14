@@ -125,6 +125,11 @@ if [ -x /usr/bin/udevd ]; then
     # Class/bus events still apply all device permissions and symlinks.
     udevadm trigger --action=add --type=devices --subsystem-nomatch=platform
     echo "=> Continuing while Dragon udev probes finish asynchronously"
+    # Batch LED permissions once instead of forking sh+chgrp+chmod per LED in udev.
+    if [ -e /sys/class/leds/asius:cam1:red:0/brightness ] || ls /sys/class/leds/asius:*/brightness >/dev/null 2>&1; then
+        chgrp gpio /sys/class/leds/asius:*/brightness /sys/class/leds/asius:*/trigger 2>/dev/null || true
+        chmod g+w /sys/class/leds/asius:*/brightness /sys/class/leds/asius:*/trigger 2>/dev/null || true
+    fi
 else
     echo "WARN: udevd not found at /usr/bin/udevd"
     ls -la /usr/bin/udev* 2>/dev/null || true

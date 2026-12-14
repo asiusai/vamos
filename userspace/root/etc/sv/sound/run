@@ -1,4 +1,5 @@
 #!/bin/sh
-# One-shot service - run once then sleep forever
+# One-shot service - run once then mark down so no permanent sleep process stays resident.
 /usr/comma/sound/sound_init.sh
-exec sleep infinity
+touch /run/runit/service/sound/down
+sv down .

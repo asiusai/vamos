@@ -3,8 +3,17 @@
 # or an active SPI NOR boot-firmware write.
 exec 2>&1
 
+service_dir="$(dirname "$0")"
 reboot_marker=/run/vamos-hypervisor-reboot-required
 firmware_lock=/run/lock/vamos-boot-firmware.lock
+
+# When EL2 is already active and no reboot was requested, finish as a one-shot
+# instead of keeping a permanent sleep loop running.
+if [ ! -e "$reboot_marker" ] && [ -e /dev/kvm ]; then
+  touch "$service_dir/down"
+  sv down "$service_dir"
+  exit 0
+fi
 
 while [ ! -e "$reboot_marker" ]; do
   sleep 60

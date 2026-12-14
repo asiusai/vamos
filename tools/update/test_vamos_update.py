@@ -42,7 +42,9 @@ class ManifestTest(unittest.TestCase):
         ],
       }))
       with mock.patch.object(update, "ESP_SIZE", 32), mock.patch.object(update, "SYSTEM_SIZE", 64):
-        manifest = update.load_manifest(str(manifest_path))
+        with self.assertRaises(update.UpdateError):
+          update.load_manifest(str(manifest_path))
+        manifest = update.load_manifest(str(manifest_path), allow_unsigned=True)
 
       self.assertEqual(manifest.version, "test-1")
       self.assertEqual(manifest.images[0].source, (directory / "esp.img.xz").as_uri())
@@ -57,7 +59,7 @@ class ManifestTest(unittest.TestCase):
         "partitions": [],
       }))
       with self.assertRaises(update.UpdateError):
-        update.load_manifest(str(path))
+        update.load_manifest(str(path), allow_unsigned=True)
 
   def test_accepts_legacy_dragon_product(self) -> None:
     with tempfile.TemporaryDirectory() as temporary:
@@ -73,7 +75,7 @@ class ManifestTest(unittest.TestCase):
         ],
       }))
       with mock.patch.object(update, "ESP_SIZE", 32), mock.patch.object(update, "SYSTEM_SIZE", 64):
-        manifest = update.load_manifest(str(path))
+        manifest = update.load_manifest(str(path), allow_unsigned=True)
       self.assertEqual(manifest.version, "legacy-test")
 
   def test_local_directory_with_raw_and_xz_images(self) -> None:
@@ -178,6 +180,12 @@ class ManifestTest(unittest.TestCase):
       ):
         with self.assertRaises(update.UpdateError):
           update.load_manifest("https://updates.example/vamos.json")
+
+      with self.assertRaises(update.UpdateError):
+        update.load_manifest("http://updates.example/vamos.json")
+      with self.assertRaises(update.UpdateError):
+        with update.open_image(update.ImageSpec("system", "http://updates.example/system.img", 64, "b" * 64, "none")):
+          pass
 
 
 class StateFileTest(unittest.TestCase):

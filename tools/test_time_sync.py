@@ -128,6 +128,21 @@ class ClockTest(unittest.TestCase):
     step.assert_not_called()
     slew.assert_called_once_with(-100)
 
+  def test_large_app_leap_does_not_poison_checkpoint_and_nts_repairs_it(self):
+    clock.atomic_json(clock.STATE, {'unixTime': BUILD + 100})
+    poisoned = BUILD + 5 * 365 * 86400
+    with patch.object(clock.time, 'time', return_value=poisoned), patch.object(clock.time, 'clock_settime'), patch.object(clock, 'slew'):
+      self.assertTrue(clock.synchronize(poisoned, 'app')['accepted'])
+      clock.checkpoint()
+    # Persistent boot floor must remain unpoisoned after an absurd app jump.
+    self.assertEqual(clock.read_json(clock.STATE)['unixTime'], BUILD + 100)
+
+    # Even if STATE was previously poisoned, authenticated NTS repairs it.
+    clock.atomic_json(clock.STATE, {'unixTime': poisoned})
+    with patch.object(clock.time, 'time', return_value=poisoned), patch.object(clock.time, 'clock_settime'), patch.object(clock, 'slew'):
+      self.assertTrue(clock.synchronize(BUILD + 500, 'nts')['accepted'])
+    self.assertEqual(clock.read_json(clock.STATE)['unixTime'], BUILD + 500)
+
 
 if __name__ == '__main__':
   unittest.main()

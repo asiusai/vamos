@@ -9,6 +9,8 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import mldsa
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -36,13 +38,26 @@ class BootFirmwareTests(unittest.TestCase):
     self.device.write_bytes(self.before)
     self.recipe = root / "recipe"
     self.recipe.mkdir()
-    (self.recipe / "uboot.json").write_text(json.dumps(manifest))
+    manifest_bytes = json.dumps(manifest).encode()
+    (self.recipe / "uboot.json").write_bytes(manifest_bytes)
+    key = mldsa.MLDSA65PrivateKey.generate()
+    self.public_key = root / "update-public.pem"
+    self.public_key.write_bytes(key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    (self.recipe / "uboot.json.sig").write_bytes(key.sign(manifest_bytes))
     (self.recipe / "uboot.bin").write_bytes(template)
     self.state = root / "state"
     self.offroad = root / "IsOffroad"
+    self.continue_script = root / "continue.sh"
+    self.soc_serial = root / "soc_serial"
     self.lock = root / "lock/vamos-boot-firmware.lock"
     self.reboot = root / "vamos-hypervisor-reboot-required"
-    for name, value in (("LOCK_FILE", self.lock), ("HYPERVISOR_REBOOT_MARKER", self.reboot)):
+    for name, value in (
+      ("LOCK_FILE", self.lock),
+      ("HYPERVISOR_REBOOT_MARKER", self.reboot),
+      ("UPDATE_PUBLIC_KEY", self.public_key),
+      ("CONTINUE_SCRIPT", self.continue_script),
+      ("SOC_SERIAL", self.soc_serial),
+    ):
       patcher = mock.patch.object(firmware, name, value)
       patcher.start()
       self.addCleanup(patcher.stop)
@@ -92,6 +107,34 @@ class BootFirmwareTests(unittest.TestCase):
     self.assertFalse(self.state.exists())
     self.offroad.write_text("1")
     self.assertEqual(self.install()["state"], "installed")
+
+  def test_missing_or_tampered_signature_is_rejected(self):
+    sig = self.recipe / "uboot.json.sig"
+    original = sig.read_bytes()
+    sig.write_bytes(bytes([original[0] ^ 0xFF]) + original[1:])
+    with self.assertRaisesRegex(firmware.FirmwareError, "signature"):
+      self.install()
+    sig.unlink()
+    with self.assertRaisesRegex(firmware.FirmwareError, "signature"):
+      self.install()
+    self.assertEqual(self.device.read_bytes(), self.before)
+
+  def test_unknown_offroad_defers_when_openpilot_is_installed(self):
+    self.continue_script.write_text("#!/bin/sh\n")
+    result = self.install()
+    self.assertEqual(result, {"state": "deferred", "reason": "offroad state unknown"})
+    self.assertEqual(self.device.read_bytes(), self.before)
+
+  def test_cached_current_state_skips_nor_reads_until_forced(self):
+    self.soc_serial.write_text("3615161049\n")
+    self.assertEqual(self.install()["state"], "installed")
+    with mock.patch.object(firmware, "read_all", side_effect=AssertionError("unexpected NOR read")):
+      cached = self.install()
+    self.assertEqual(cached["state"], "current")
+    self.assertTrue(cached["cached"])
+    forced = self.install(force=True)
+    self.assertEqual(forced["state"], "current")
+    self.assertNotIn("cached", forced)
 
   def test_unknown_firmware_gets_no_write(self):
     changed = bytearray(self.before)

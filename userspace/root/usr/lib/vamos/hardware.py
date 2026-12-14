@@ -44,14 +44,21 @@ def reset_panda(bootloader: bool = False) -> None:
       reset.write_text("0")
 
 
-def affine_irq(cpu: int, action: str) -> None:
+def affine_irqs(action_cpus: dict[str, int]) -> None:
   for irq in (SYS / "kernel/irq").glob("[0-9]*"):
     try:
       actions = (irq / "actions").read_text().strip().split(",")
     except FileNotFoundError:
       continue
-    if action in actions:
-      (PROC / f"irq/{irq.name}/smp_affinity_list").write_text(str(cpu))
+    for action in actions:
+      cpu = action_cpus.get(action)
+      if cpu is not None:
+        (PROC / f"irq/{irq.name}/smp_affinity_list").write_text(str(cpu))
+        break
+
+
+def affine_irq(cpu: int, action: str) -> None:
+  affine_irqs({action: cpu})
 
 
 def set_gpu_power_save(enabled: bool) -> None:
@@ -98,9 +105,17 @@ def initialize() -> None:
   for stats in (SYS / "kernel/debug/ufshcd").glob("*/stats"):
     stats.chmod(stats.stat().st_mode | 0o444)
   # Boot resource policy keeps unrelated IRQs on CPUs 0-1. Route workload
-  # interrupts by action name; mainline Dragon uses different names from AGNOS.
-  for action in ("msm_vidc", "venus", "i2c_geni", "988000.i2c", "998000.i2c", "a88000.i2c"):
-    affine_irq(2, action)
+  # interrupts by action name in one pass; mainline Dragon uses different names from AGNOS.
+  affine_irqs({
+    "msm_vidc": 2,
+    "venus": 2,
+    "i2c_geni": 2,
+    "988000.i2c": 2,
+    "998000.i2c": 2,
+    "a88000.i2c": 2,
+    "spi_geni": 3,
+    "a90000.spi": 3,
+  })
   # Camera DMA timestamps are sampled in the IRQ on CPU 6. Its deep idle
   # states take over 1 ms to exit, exceeding the camera timing budget.
   # WFI remains available; openpilot offlines this core while idle.
@@ -108,8 +123,6 @@ def initialize() -> None:
   set_gpu_clock()
   raise_thermal_limits()
 
-  affine_irq(3, "spi_geni")
-  affine_irq(3, "a90000.spi")
   # pgrep can return more than one SPI worker. Apply the policy to each PID.
   workers = subprocess.run(["pgrep", "-f", "spi0"], capture_output=True, text=True, check=False)
   for pid in workers.stdout.split():

@@ -32,6 +32,33 @@ def _supported_system_disk(path: Path) -> bool:
   # no NVMe, SD or eMMC update target.
   return re.fullmatch(r"sd[a-z]+", path.name) is not None
 
+def _block_parent_disk(source: str) -> Path | None:
+  try:
+    resolved = Path(source).resolve()
+  except OSError:
+    return None
+  sys_block = Path("/sys/class/block") / resolved.name
+  if not sys_block.exists():
+    return None
+  try:
+    parent_name = sys_block.resolve().parent.name
+  except OSError:
+    return None
+  candidate = Path("/dev") / parent_name
+  return candidate if _supported_system_disk(candidate) else None
+
+
+def _root_mount_source() -> str:
+  try:
+    for line in Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines():
+      fields = line.split()
+      if len(fields) >= 2 and fields[1] == "/" and fields[0].startswith("/dev/"):
+        return fields[0]
+  except OSError:
+    pass
+  return ""
+
+
 def _system_disk() -> Path:
   override = os.environ.get("VAMOS_DISK")
   if override:
@@ -40,13 +67,7 @@ def _system_disk() -> Path:
   sources: list[str] = []
   if Path("/run/vamos-root-device").is_file():
     sources.append(Path("/run/vamos-root-device").read_text().strip())
-  mounted_root = subprocess.run(
-    ["findmnt", "-n", "-o", "SOURCE", "/"],
-    check=False,
-    text=True,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.DEVNULL,
-  ).stdout.strip()
+  mounted_root = _root_mount_source()
   if mounted_root:
     sources.append(mounted_root)
   for label in ("rootfs_a", "rootfs_b", "rootfs"):
@@ -55,17 +76,9 @@ def _system_disk() -> Path:
       sources.append(str(candidate.resolve()))
 
   for source in sources:
-    parent = subprocess.run(
-      ["lsblk", "-n", "-o", "PKNAME", source],
-      check=False,
-      text=True,
-      stdout=subprocess.PIPE,
-      stderr=subprocess.DEVNULL,
-    ).stdout.strip().splitlines()
-    if parent and parent[0]:
-      candidate = Path("/dev") / parent[0]
-      if _supported_system_disk(candidate):
-        return candidate
+    candidate = _block_parent_disk(source)
+    if candidate is not None:
+      return candidate
 
   return Path("/dev/sda")
 
@@ -263,9 +276,11 @@ def verify_manifest_signature(payload: bytes, signature: bytes) -> None:
     raise UpdateError("update manifest ML-DSA-65 signature verification failed") from error
 
 
-def _read_json_source(source: str) -> tuple[object, str]:
+def _read_json_source(source: str, *, allow_unsigned: bool = False) -> tuple[object, str]:
   parsed = urllib.parse.urlparse(source)
-  if parsed.scheme in ("http", "https"):
+  if parsed.scheme == "http":
+    raise UpdateError("remote update manifests must use https://")
+  if parsed.scheme == "https":
     payload = _read_url_bytes(source, MAX_MANIFEST_SIZE)
     signature = _read_url_bytes(source + ".sig", SIGNATURE_SIZE)
     verify_manifest_signature(payload, signature)
@@ -278,6 +293,8 @@ def _read_json_source(source: str) -> tuple[object, str]:
   signature_path = Path(str(path) + ".sig")
   if signature_path.is_file():
     verify_manifest_signature(payload, signature_path.read_bytes())
+  elif not allow_unsigned:
+    raise UpdateError(f"missing ML-DSA-65 signature {signature_path}")
   return json.loads(payload), path.as_uri()
 
 
@@ -313,8 +330,8 @@ def _parse_image(raw: object, base: str) -> ImageSpec:
   return ImageSpec(name, _resolve_source(base, source), size, sha256, compression)
 
 
-def load_manifest(source: str) -> Manifest:
-  raw, base = _read_json_source(source)
+def load_manifest(source: str, *, allow_unsigned: bool = False) -> Manifest:
+  raw, base = _read_json_source(source, allow_unsigned=allow_unsigned)
   if isinstance(raw, list):
     # Accept comma-style manifests for local tooling compatibility.
     partitions = raw
@@ -352,7 +369,9 @@ def open_image(spec: ImageSpec) -> Iterator[BinaryIO]:
   parsed = urllib.parse.urlparse(spec.source)
   raw: BinaryIO
   response = None
-  if parsed.scheme in ("http", "https"):
+  if parsed.scheme == "http":
+    raise UpdateError("remote update images must use https://")
+  if parsed.scheme == "https":
     request = urllib.request.Request(spec.source, headers={"Accept-Encoding": "identity", "User-Agent": "vamos-update/1"})
     response = urllib.request.urlopen(request, timeout=60)
     raw = response
@@ -398,7 +417,7 @@ def manifest_from_directory(directory: Path) -> Manifest:
   if manifest.is_file():
     # The host already hashed these images. Verify while writing and again
     # from the inactive slot, without decompressing the entire payload twice.
-    return load_manifest(str(manifest))
+    return load_manifest(str(manifest), allow_unsigned=True)
   images: list[ImageSpec] = []
   for name in ("esp", "system"):
     candidates = [directory / f"{name}.img", directory / f"{name}.img.xz"]
@@ -1136,6 +1155,40 @@ def _relocate_backup_gpt(table: dict) -> dict:
   return relocated
 
 
+BLKGETSIZE64 = 0x80081272
+EXT4_RESIZE_SLACK_BYTES = 16 * 1024 * 1024
+
+
+def _ext4_needs_resize(device: Path) -> bool:
+  """Return True when an ext4 block device is smaller than its partition."""
+  import stat
+  try:
+    st = device.stat()
+    if not stat.S_ISBLK(st.st_mode):
+      return False
+    fd = os.open(device, os.O_RDONLY)
+    try:
+      buf = bytearray(8)
+      fcntl.ioctl(fd, BLKGETSIZE64, buf, True)
+      part_bytes = struct.unpack("<Q", buf)[0]
+      sb = os.pread(fd, 1024, 1024)
+    finally:
+      os.close(fd)
+  except OSError:
+    return False
+  if len(sb) < 0x154 or struct.unpack_from("<H", sb, 0x38)[0] != 0xEF53:
+    return False
+  log_block_size = struct.unpack_from("<I", sb, 0x18)[0]
+  if log_block_size > 6:
+    return False
+  block_size = 1024 << log_block_size
+  blocks_lo = struct.unpack_from("<I", sb, 0x04)[0]
+  incompat = struct.unpack_from("<I", sb, 0x60)[0]
+  blocks_hi = struct.unpack_from("<I", sb, 0x150)[0] if (incompat & 0x80) else 0
+  fs_bytes = ((blocks_hi << 32) | blocks_lo) * block_size
+  return 0 < fs_bytes and part_bytes - fs_bytes > EXT4_RESIZE_SLACK_BYTES
+
+
 def expand_userdata() -> bool:
   """Grow the factory userdata partition and filesystem to fill larger media."""
   if os.geteuid() != 0:
@@ -1158,12 +1211,12 @@ def expand_userdata() -> bool:
   if expanded_size < current_size:
     raise UpdateError("userdata partition exceeds the physical disk")
   if expanded_size == current_size:
-    # A previous boot may have committed the partition-table change but been
-    # unable to observe the new block-device size before resize2fs.  The table
-    # backup is retained until the filesystem grow completes, so use it as an
-    # idempotent resume marker.
-    if EXPAND_BACKUP.exists():
-      device = disk_partition(5)
+    # A previous boot may have committed the partition-table change before
+    # resize2fs completed, or lost power after sfdisk (which clears /run).
+    # Detect both the tmpfs resume marker and an under-sized ext4 superblock.
+    device = disk_partition(5)
+    needs_resize = EXPAND_BACKUP.exists() or (device.exists() and _ext4_needs_resize(device))
+    if needs_resize:
       if not device.exists():
         raise UpdateError(f"{device} is missing while resuming userdata expansion")
       log("finishing interrupted userdata filesystem expansion")
@@ -1412,6 +1465,7 @@ def main(argv: Sequence[str] | None = None) -> int:
   install_parser.add_argument("manifest")
   install_parser.add_argument("--reboot", action="store_true")
   install_parser.add_argument("--defer-activation", action="store_true")
+  install_parser.add_argument("--allow-unsigned", action="store_true", help="allow an unsigned local manifest (dev recovery only)")
 
   local_parser = subparsers.add_parser("local", help="install a directory containing esp.img and system.img")
   local_parser.add_argument("directory", type=Path)
@@ -1437,7 +1491,7 @@ def main(argv: Sequence[str] | None = None) -> int:
       return 0
     with update_lock():
       if args.command == "install":
-        install(load_manifest(args.manifest), reboot=args.reboot, activate=not args.defer_activation)
+        install(load_manifest(args.manifest, allow_unsigned=args.allow_unsigned), reboot=args.reboot, activate=not args.defer_activation)
       elif args.command == "local":
         install(manifest_from_directory(args.directory), reboot=args.reboot)
       elif args.command == "activate":

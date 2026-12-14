@@ -38,6 +38,11 @@ COPY ./userspace/varwatch/varwatch.c /tmp/vamos/varwatch.c
 RUN gcc -Wall -Wextra -Werror -O2 -o /usr/bin/vamos-varwatch /tmp/vamos/varwatch.c && \
     rm /tmp/vamos/varwatch.c
 
+# Native low-overhead idle power watchdog replacing Python power_monitor.py.
+COPY ./userspace/power-monitor/power-monitor.c /tmp/vamos/power-monitor.c
+RUN gcc -Wall -Wextra -Werror -O2 -o /usr/bin/vamos-power-monitor /tmp/vamos/power-monitor.c -lm && \
+    rm /tmp/vamos/power-monitor.c
+
 # Select the external USB port role at run time: host for a USB device, NCM
 # device for a PC.
 COPY ./userspace/usb-role/usb-role.c /tmp/vamos/usb-role.c

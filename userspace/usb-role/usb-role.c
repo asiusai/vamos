@@ -30,7 +30,7 @@
 enum state { HOST_PROBE, HOST_HOLD, DEVICE };
 
 static const char *root = "";
-static long tick_ms = 100;
+static long tick_ms = 500;
 /*
  * A Chestnut bridge that starts at USB 2 is on the bus for only 70 ms before
  * it restarts for SuperSpeed. A probe that misses it leaves the bridge at USB 2.

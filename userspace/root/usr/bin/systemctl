@@ -30,9 +30,9 @@ map_unit() {
 
 case "$action" in
   daemon-reload) exit 0 ;;
-  start|restart|try-restart|unmask) sv_action=up ;;
+  start|unmask|enable) sv_action=up ;;
+  restart|try-restart) sv_action=restart ;;
   stop|disable|mask) sv_action=down ;;
-  enable) sv_action=up ;;
   is-active|is-enabled) sv_action=status ;;
   *)
     echo "systemctl compatibility: unsupported arguments: $*" >&2
@@ -62,6 +62,10 @@ for unit in $units; do
   elif [ ! -e "$service_path" ]; then
     echo "systemctl compatibility: unit $unit is not available" >&2
     status=5
+  elif [ "$action" = try-restart ]; then
+    if [ -e "$service_path/supervise/ok" ] && sv status "$service_path" 2>/dev/null | grep -q '^run:'; then
+      sv restart "$service_path" || status=$?
+    fi
   else
     sv "$sv_action" "$service_path" || status=$?
   fi

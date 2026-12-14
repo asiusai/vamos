@@ -6,6 +6,34 @@ usage() {
   exit 2
 }
 
+validate_ssid() {
+  local ssid=$1
+  local bytes
+  bytes=$(LC_ALL=C printf '%s' "$ssid" | wc -c)
+  if [ "$bytes" -eq 0 ] || [ "$bytes" -gt 32 ]; then
+    echo "Invalid SSID length" >&2
+    exit 2
+  fi
+  case "$ssid" in
+    -*|*$'\n'*|*$'\r'*|*$'\t'*)
+      echo "Invalid SSID" >&2
+      exit 2
+      ;;
+  esac
+  if printf '%s' "$ssid" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    echo "Invalid SSID" >&2
+    exit 2
+  fi
+}
+
+validate_password() {
+  local password=$1
+  if [ -n "$password" ] && printf '%s' "$password" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    echo "Invalid password" >&2
+    exit 2
+  fi
+}
+
 wifi_profiles() {
   nmcli -t --escape no -f UUID,TYPE connection show |
     while IFS=: read -r uuid type; do
@@ -36,7 +64,10 @@ connect_network() {
   local ssid=$1 hidden=$2 password password_file profile_name
   local -a connect_args up_args
 
+  validate_ssid "$ssid"
   IFS= read -r password || true
+  validate_password "$password"
+  umask 077
   profile_name="openpilot connection $ssid"
   password_file=""
   cleanup() {
@@ -106,6 +137,7 @@ case "${1:-}" in
     ;;
   forget)
     [ "$#" -eq 2 ] || usage
+    validate_ssid "$2"
     forget_ssid "$2"
     ;;
   scan)

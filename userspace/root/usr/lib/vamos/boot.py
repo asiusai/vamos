@@ -42,7 +42,9 @@ BOOT_HEALTH_DEADLINE = 180
 # The built-in QCOM driver can defer probing until its clock provider is ready.
 # The kernel services the inherited timer for at most 45 seconds before open.
 WATCHDOG_START_DEADLINE = 30
-WATCHDOG_STOP_DEADLINE = 5
+WATCHDOG_STOP_DEADLINE = 10
+WATCHDOG_PET_INTERVAL = 5.0
+WATCHDOG_POLL_INTERVAL = 0.2
 VERSION_FILE = Path("/VERSION")
 
 
@@ -135,6 +137,7 @@ def watchdog() -> None:
     bootdiag.BOOTSTATUS.write_text(f"{bootstatus[0]}\n")
     WATCHDOG_PID_FILE.write_text(f"{os.getpid()}\n")
     WATCHDOG_READY_MARKER.touch()
+    last_pet = 0.0
     while True:
       if HEALTHY_MARKER.exists():
         os.write(fd, b"V")
@@ -143,13 +146,16 @@ def watchdog() -> None:
         WATCHDOG_DISARMED_MARKER.touch()
         WATCHDOG_LOG.write_text("boot healthy; watchdog disarmed\n")
         return
-      if time.monotonic() >= deadline:
+      now = time.monotonic()
+      if now >= deadline:
         with WATCHDOG_LOG.open("a") as output:
           output.write("boot health deadline expired; waiting for hardware reset\n")
         while True:
           time.sleep(WATCHDOG_TIMEOUT * 2)
-      os.write(fd, b"\0")
-      time.sleep(5)
+      if now - last_pet >= WATCHDOG_PET_INTERVAL:
+        os.write(fd, b"\0")
+        last_pet = now
+      time.sleep(WATCHDOG_POLL_INTERVAL)
   except Exception as exc:
     with WATCHDOG_LOG.open("a") as output:
       output.write(f"boot watchdog failed: {type(exc).__name__}: {exc}\n")
