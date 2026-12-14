@@ -107,23 +107,6 @@ else
 fi
 python_step resources /usr/bin/vamos-resources initialize || echo "ERROR: resource isolation failed; boot health will reject this image"
 
-# Mount /firmware early (before udev) so firmware is available when drivers load
-# The symlink /lib/firmware/updates -> /firmware/image requires /firmware to be mounted
-echo "=> Mounting /firmware early for driver firmware..."
-if [ ! -f /ASIUS ]; then
-    n=0
-    while [ ! -b /dev/sde4 ] && [ $n -lt 50 ]; do
-        sleep 0.1
-        n=$((n + 1))
-    done
-fi
-if [ -b /dev/sde4 ]; then
-    mount -t vfat -o ro /dev/sde4 /firmware && echo "=> /firmware mounted" || echo "WARN: /firmware mount failed"
-elif [ -f /ASIUS ]; then
-    echo "=> No Dragon firmware partition; using built-in and rootfs firmware"
-else
-    echo "WARN: /dev/sde4 not ready after 5s, will mount later"
-fi
 # The radio modules take 0.3 s to load. Nothing in stage 1 needs them, and udev
 # loads the modules of all other devices. Do not wait for them.
 echo "=> Loading kernel modules in the background..."
@@ -136,19 +119,12 @@ if [ -x /usr/bin/udevd ]; then
     taskset -c "$all_cpus" /usr/bin/udevd --daemon 2>/dev/null || /usr/bin/udevd --daemon
     echo "=> udevd started, triggering events..."
     udevadm trigger --action=add --type=subsystems
-    if [ -f /ASIUS ]; then
-        # Platform drivers are built in and have already probed before init.
-        # Re-emitting every platform add event concurrently can race Qualcomm
-        # firmware-backed drivers after Secure Launch and cause a PSHOLD reset.
-        # Class/bus events still apply all device permissions and symlinks.
-        udevadm trigger --action=add --type=devices --subsystem-nomatch=platform
-        echo "=> Continuing while Dragon udev probes finish asynchronously"
-    else
-        udevadm trigger --action=add --type=devices
-        echo "=> Waiting for udev to settle (timeout 30s)..."
-        udevadm settle --timeout=30 || echo "WARN: udevadm settle timed out"
-        echo "=> udev settle complete"
-    fi
+    # Platform drivers are built in and have already probed before init.
+    # Re-emitting every platform add event concurrently can race Qualcomm
+    # firmware-backed drivers after Secure Launch and cause a PSHOLD reset.
+    # Class/bus events still apply all device permissions and symlinks.
+    udevadm trigger --action=add --type=devices --subsystem-nomatch=platform
+    echo "=> Continuing while Dragon udev probes finish asynchronously"
 else
     echo "WARN: udevd not found at /usr/bin/udevd"
     ls -la /usr/bin/udev* 2>/dev/null || true

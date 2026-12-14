@@ -148,7 +148,7 @@ fi
 
 # Top 30 directories by size
 
-TOP_DIRS_JSON=$(exec_container du -x --max-depth=3 "$ROOTFS_DIR" 2>/dev/null \
+TOP_DIRS_JSON=$(exec_container du -x -d 3 "$ROOTFS_DIR" 2>/dev/null \
   | sort -rn | head -30 \
   | awk -v root="$ROOTFS_DIR" '{
       path=$2; sub(root, "", path); if(path=="") path="/";
@@ -172,7 +172,7 @@ VENV_JSON="[]"
 VENV_TOTAL=0
 VENV_DIR="$ROOTFS_DIR/usr/local/venv/lib"
 if exec_container test -d "$VENV_DIR" 2>/dev/null; then
-  VENV_JSON=$(exec_container du --max-depth=2 "$VENV_DIR" 2>/dev/null \
+  VENV_JSON=$(exec_container du -d 2 "$VENV_DIR" 2>/dev/null \
     | sort -rn \
     | awk -v root="$ROOTFS_DIR" '{
         path=$2; sub(root, "", path);

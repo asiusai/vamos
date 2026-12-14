@@ -89,60 +89,13 @@ COPY ./kernel/firmware/LICENSES/LICENSE.amdgpu /usr/share/licenses/linux-firmwar
 
 # Root filesystem overlay — all userspace files at their final paths
 COPY ./userspace/root/ /
-RUN rm -f /etc/sv/dnsmasq/down
 COPY ./userspace/install_resource_policy.sh /tmp/vamos/
 RUN sh /tmp/vamos/install_resource_policy.sh && rm /tmp/vamos/install_resource_policy.sh
 
-# Screenless setup/reset implementations. The source overlay retains the AGNOS
-# zipapps for reference, but they cannot be operated on v1 and waste 47 MiB.
+# Headless setup and reset helpers.
 COPY ./userspace/headless/setup /usr/comma/setup
 COPY ./userspace/headless/reset /usr/comma/reset
-RUN chmod 755 /usr/comma/setup /usr/comma/reset && \
-    rm -f /usr/comma/installer /usr/comma/varwatch.py
-
-# Remove SDM845 display/modem/Android compatibility payloads that no v1 runtime
-# loads. QCS6490 TinyMesa (MSM) and the DSP firmware remain.
-RUN rm -rf \
-      /etc/init.d /etc/initscripts \
-      /etc/sv/adsp /etc/sv/cdsp /etc/sv/fs_setup /etc/sv/gpio \
-      /etc/sv/ipa_fws /etc/sv/irsc_util /etc/sv/leprop /etc/sv/lte \
-      /etc/sv/modemmanager /etc/sv/rmtfs \
-      /usr/comma/lte /usr/comma/wlan /usr/local/qr-linux \
-      /usr/lib/firmware/ipa /usr/lib/firmware/wlan/qca_cld \
-      /usr/lib/NetworkManager/system-connections/lte.nmconnection \
-      /system/rfs && \
-    rm -f \
-      /usr/bin/abctl /usr/bin/crasher64 /usr/bin/debuggerd64 \
-      /usr/bin/getprop /usr/bin/leprop-service /usr/bin/logd /usr/bin/pdapitest \
-      /usr/bin/qseecom_sample_client /usr/bin/qseecomd /usr/bin/setprop \
-      /usr/lib/firmware/CAMERA_ICP.elf /usr/lib/firmware/ipa_fws.* \
-      /usr/lib/libC2D2.so /usr/lib/libQTapGLES.so \
-      /usr/lib/libc2d30-a5xx.so /usr/lib/libc2d30_bltlib.so \
-      /usr/lib/libeglSubDriverWayland.so /usr/lib/libllvm-glnext.so \
-      /usr/lib/libq3dtools_esx.so /usr/lib/libqmapboxgl.so \
-      /usr/lib/libQseeComApi.so* \
-      /usr/lib/libabctl.so* /usr/lib/libadbd.so* /usr/lib/libadsprpc.so \
-      /usr/lib/libadsp_default_listener.so /usr/lib/libbacktrace.so* \
-      /usr/lib/libbase.so* /usr/lib/libbinder.so* /usr/lib/libbtnv.so* \
-      /usr/lib/libconfigdb.so* /usr/lib/libcutils.so* /usr/lib/libdiag.so* \
-      /usr/lib/libdrmfs.so* /usr/lib/libdrmtime.so* /usr/lib/libdsutils.so* \
-      /usr/lib/libext4_utils.so* /usr/lib/libfs_mgr.so* /usr/lib/libgpt.so* \
-      /usr/lib/libhardware.so* /usr/lib/libhdcp1prov.so* /usr/lib/libhdcp2p2prov.so* \
-      /usr/lib/liblmclient.so /usr/lib/liblog.so* /usr/lib/liblogwrap.so* \
-      /usr/lib/libmdsprpc.so /usr/lib/libmincrypt.so* \
-      /usr/lib/libcdsprpc.so* /usr/lib/libcdsp_default_listener.so* \
-      /usr/lib/libpcre.so.1 /usr/lib/libpcre.so.1.2.6 \
-      /usr/lib/libpdmapper.so* /usr/lib/libpdnotifier.so* /usr/lib/libplatformconfig.so* \
-      /usr/lib/libqdMetaData.so /usr/lib/libqmi.so* /usr/lib/libqmi_cci.so* \
-      /usr/lib/libqmi_client_qmux.so* /usr/lib/libqmi_common_so.so* \
-      /usr/lib/libqmi_csi.so* /usr/lib/libqmi_encdec.so* /usr/lib/libqmi_sap.so* \
-      /usr/lib/libqmiidl.so* /usr/lib/libqmiservices.so* /usr/lib/librpmb.so* \
-      /usr/lib/libsdsprpc.so /usr/lib/libsdsp_default_listener.so \
-      /usr/lib/libselinux.so.0 /usr/lib/libselinux.so.0.0.0 \
-      /usr/lib/libsparse.so* /usr/lib/libssd.so* \
-      /usr/lib/libsync.so* /usr/lib/libsysutils.so* /usr/lib/libtime_genoff.so* \
-      /usr/lib/libunwind.so.0 /usr/lib/libunwind.so.0.0.0 \
-      /usr/lib/libutils.so* /usr/lib/libxml.so*
+RUN chmod 755 /usr/comma/setup /usr/comma/reset
 
 # Boot firmware: the signed public U-Boot recipe. The device installs it after a healthy boot.
 # The flash tool and the device use the same recipe code.
@@ -189,11 +142,6 @@ RUN chmod +x /usr/lib/vamos/root-init && \
 RUN chmod +x /usr/local/sbin/poweroff && \
     ln -sf poweroff /usr/local/sbin/reboot
 
-# NetworkManager connection permissions. V1 has no baked-in connection after
-# removing comma's LTE profile; persistent Wi-Fi profiles live under /data.
-RUN find /usr/lib/NetworkManager/system-connections -maxdepth 1 \
-      -type f -name '*.nmconnection' -exec chmod 600 {} +
-
 # MOTD - profile.d runs update-motd.d scripts into /run/motd, pam_motd displays it
 RUN sed -i 's|motd=/etc/motd|motd=/run/motd|' /etc/pam.d/system-login
 
@@ -201,30 +149,11 @@ RUN sed -i 's|motd=/etc/motd|motd=/run/motd|' /etc/pam.d/system-login
 RUN chmod 644 /etc/logrotate.conf /etc/logrotate.d/rsyslog && \
     chmod 755 /etc/cron.hourly/logrotate
 
-# Mount point directories used by runtime partition mounts
-RUN mkdir -p /dsp /firmware && \
-    chown comma:comma /dsp /firmware
-
-# /system/persist structure (copied to /data on first boot by fs_setup.sh)
-RUN mkdir -p /system/persist/hlos_rfs/shared \
-             /system/persist/rfs/mdm/adsp \
-             /system/persist/rfs/mdm/mpss \
-             /system/persist/rfs/msm/adsp \
-             /system/persist/rfs/msm/mpss \
-             /system/persist/rfs/shared
-
 # Prefer ipv4 over ipv6
 RUN echo "precedence ::ffff:0:0/96 100" >> /etc/gai.conf
 
 # ldconfig
 RUN ldconfig
-
-# Rootfs development/eval tools
-COPY ./userspace/eval/rootfs-init.sh /usr/local/bin/
-COPY ./userspace/eval/rootfs-manifest.sh /usr/local/bin/
-COPY ./userspace/eval/rootfs-diff.sh /usr/local/bin/
-COPY ./userspace/eval/rootfs-export.sh /usr/local/bin/
-RUN chmod +x /usr/local/bin/rootfs-*.sh
 
 # Read-only rootfs setup
 COPY ./userspace/readonly_setup.sh /tmp/vamos/
