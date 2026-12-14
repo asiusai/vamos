@@ -175,7 +175,7 @@ static long parse_ms(const char *value) {
 }
 
 int main(int argc, char **argv) {
-  for (int i = 1; i < argc; i++) {
+  for (int i = 1; i < argc; i += 2) {
     const char *value = i + 1 < argc ? argv[i + 1] : NULL;
     if (value != NULL && strcmp(argv[i], "--root") == 0) root = value;
     else if (value != NULL && strcmp(argv[i], "--tick-ms") == 0) tick_ms = parse_ms(value);
@@ -191,7 +191,6 @@ int main(int argc, char **argv) {
                       "                      [--gone-ms N] [--reset-grace-ms N] [--retry-ms N] [--backoff-unit-ms N]\n");
       return 2;
     }
-    i++;
   }
 
   struct sigaction action = { .sa_handler = on_signal };

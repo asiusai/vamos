@@ -16,80 +16,62 @@ xbps-pkgdb -m hold base-files
 xbps-install -Syu xbps -y
 xbps-install -Syu
 
-# Install all packages in one command to avoid "already installed" errors
-# xbps handles duplicates gracefully when in a single invocation
-# Void keeps only the newest revision of a package. A revision in a package
-# name here stops the build when Void replaces that revision.
+# Install only the runtime, operator, debug, and clang-based openpilot build packages.
+# Unwrap base-container-full so unused filesystems/docs (btrfs/xfs/f2fs/kbd/man-pages/dhcpcd/nvi)
+# are removed cleanly while preserving the essential base tools.
 xbps-install -y \
   base-minimal \
   runit-void \
   bash \
   coreutils \
   glibc-locales \
+  ncurses \
+  file \
+  less \
+  e2fsprogs \
+  dosfstools \
+  eudev \
+  openssh \
+  pciutils \
   sudo \
   shadow \
   curl \
   ca-certificates \
-  wget \
   alsa-utils \
   avahi \
   avahi-utils \
-  base-devel \
   bc \
   busybox \
   bluez \
-  clang22-22.1.8_1 \
+  clang22 \
+  make \
+  pkg-config \
+  patch \
+  xz \
+  unzip \
   chrony \
-  cmake \
-  dfu-util \
-  dhcpcd \
-  evtest \
-  freetype \
-  fuse-sshfs \
   gdb \
-  gdbm \
   git \
-  git-lfs \
   hostapd \
   htop \
-  i2c-tools \
   inotify-tools \
   iproute2 \
   iputils \
   jq \
   kmod \
-  libarchive \
-  libbsd \
   libcurl \
-  libgpiod \
-  libomp22-devel-22.1.8_1 \
-  libtool \
-  libyaml \
-  libusb-devel \
-  libuv \
   logrotate \
-  lz4 \
   nano \
-  ncurses-devel \
-  net-tools \
   NetworkManager \
-  nload \
   nftables \
   portaudio \
-  pv \
   rsync \
   rsyslog \
-  smartmontools \
   sqlite \
-  squashfs-tools \
   tmux \
-  traceroute \
   usbutils \
   iw \
-  wireless-regdb \
-  wireless_tools \
   wpa_supplicant \
-  zlib-devel \
   cronie \
   alacritty-terminfo \
   contour-terminfo \
@@ -98,8 +80,25 @@ xbps-install -y \
   kitty-terminfo \
   ncurses-term
 
+# Mark kept packages from base-container-full as manual, then remove base-container-full
+# so unused filesystem/doc/dhcpcd tools (btrfs-progs, xfsprogs, f2fs-tools, kbd,
+# man-pages, mdocml, dhcpcd, traceroute) are cleanly orphaned and removed.
+xbps-pkgdb -m manual \
+  base-minimal runit-void bash coreutils glibc-locales ncurses file less \
+  e2fsprogs dosfstools eudev openssh pciutils sudo shadow iproute2 iputils iw kmod
+if xbps-query base-container-full >/dev/null 2>&1; then
+  xbps-remove -y base-container-full
+fi
+xbps-remove -Oy
+
+# Use clang/clang++ as the system C/C++ compiler (no gcc/base-devel installed).
+ln -sf clang /usr/bin/cc
+ln -sf clang++ /usr/bin/c++
+
 # Let runtime compilers discover the single LLVM library without development headers.
-ln -s llvm/22/lib/libLLVM.so.22.1 /usr/lib/libLLVM.so
+libllvm=$(cd /usr/lib && echo llvm/22/lib/libLLVM.so.22* | awk '{print $1}')
+test -e "/usr/lib/$libllvm"
+ln -sf "$libllvm" /usr/lib/libLLVM.so
 
 # Create privileged user (use /usr/bin/bash - Void Linux path)
 useradd -m -s /usr/bin/bash $USERNAME

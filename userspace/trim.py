@@ -17,25 +17,20 @@ def trim(root: Path, strip: str) -> None:
       if path.name in ("test", "tests") and path.is_dir() and not path.is_symlink():
         shutil.rmtree(path)
 
-  # GNU strip damages the patched TinyMesa layout. Use LLVM strip instead.
-  for package in ("tinymesa", "capnp", "zstandard", "kiwisolver", "fontTools"):
-    for path in sorted((site / package).rglob("*.so")):
-      if path.is_file() and not path.is_symlink():
-        subprocess.run([strip, "--strip-debug", str(path)], check=True)
-
-  # Current raylib packages contain static archives only. Graphics consumers
-  # use the system runtime, which must remain present in the staged image.
-  for name in ("libEGL.so.1", "libGLESv2.so.2", "libdrm.so.2"):
-    source = root / "usr/lib" / name
-    if not source.is_file():
-      raise ValueError(f"missing graphics runtime: {name}")
-
-  # These Vulkan drivers target other GPUs. Keep freedreno and the software
-  # renderer for Dragon operation and diagnostics.
-  for driver in ("asahi", "broadcom", "intel", "intel_hasvk", "nouveau", "panfrost", "radeon"):
-    (root / f"usr/lib/libvulkan_{driver}.so").unlink(missing_ok=True)
-    for path in (root / "usr/share/vulkan/icd.d").glob(f"{driver}_icd*.json"):
-      path.unlink()
+  # Strip debug info from all ELF shared libraries in the Python environment
+  # (av, casadi, PIL, Crypto, capnp, zstandard, etc. ship DWARF debug info).
+  # Use LLVM strip so patched layouts stay intact; skip symlinks and linker scripts.
+  elf_libs = []
+  for path in sorted(site.rglob("*.so*")):
+    if not path.is_file() or path.is_symlink():
+      continue
+    if path.suffix != ".so" and ".so." not in path.name:
+      continue
+    with path.open("rb") as stream:
+      if stream.read(4) == b"\x7fELF":
+        elf_libs.append(str(path))
+  for start in range(0, len(elf_libs), 64):
+    subprocess.run([strip, "--strip-debug", *elf_libs[start:start + 64]], check=True)
 
 
 if __name__ == "__main__":

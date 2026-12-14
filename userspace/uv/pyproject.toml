@@ -12,23 +12,16 @@ dependencies = [
 
   # bled.py
   "dbus-fast==5.0.22",
-  # amplifier.py
-  "smbus2==0.5.0",
 
   # Post-quantum sessions, recording access, and release verification
   "cryptography==50.0.2",
 
-  # provisioning
-  "pyusb==1.3.1",
-  "paramiko==5.1.0",
   # WebRTC device streaming
   "libdatachannel-py==2026.1.0.dev2",
 
-  # On-device camera/encoder health diagnostics
+  # On-device camera/encoder health diagnostics and Private Live JPEG fallback
   "av==13.1.0",
   "Pillow==13.0.0",
-  # SConstruct imports this even when openpilot's optional tools are disabled.
-  "comma-deps-ncurses==6.5.post103",
 
   # Device workload ABI and build tools. Keep these pinned in VamOS so image
   # builds do not fetch workload source, models, or build metadata.
@@ -51,7 +44,6 @@ dependencies = [
   "setproctitle==1.3.7",
   "jeepney==0.9.0",
   "zstandard==0.25.0",
-  "comma-deps-raylib==6.0.0.1.post111",
   # Panda USB, vehicle authentication, and native workload builds.
   "libusb1==3.4.0",
   "libusb-package==1.0.30.0",

@@ -35,32 +35,28 @@ ARG USERNAME=comma
 # Native low-overhead /var/log safety monitor. This replaces AGNOS's resident
 # Python poller while preserving the same last-line-of-defense behavior.
 COPY ./userspace/varwatch/varwatch.c /tmp/vamos/varwatch.c
-RUN gcc -Wall -Wextra -Werror -O2 -o /usr/bin/vamos-varwatch /tmp/vamos/varwatch.c && \
+RUN clang -Wall -Wextra -Werror -O2 -o /usr/bin/vamos-varwatch /tmp/vamos/varwatch.c && \
     rm /tmp/vamos/varwatch.c
 
 # Native low-overhead idle power watchdog replacing Python power_monitor.py.
 COPY ./userspace/power-monitor/power-monitor.c /tmp/vamos/power-monitor.c
-RUN gcc -Wall -Wextra -Werror -O2 -o /usr/bin/vamos-power-monitor /tmp/vamos/power-monitor.c -lm && \
+RUN clang -Wall -Wextra -Werror -O2 -o /usr/bin/vamos-power-monitor /tmp/vamos/power-monitor.c -lm && \
     rm /tmp/vamos/power-monitor.c
 
 # Select the external USB port role at run time: host for a USB device, NCM
 # device for a PC.
 COPY ./userspace/usb-role/usb-role.c /tmp/vamos/usb-role.c
-RUN gcc -Wall -Wextra -Werror -O2 -o /usr/bin/vamos-usb-role /tmp/vamos/usb-role.c && \
+RUN clang -Wall -Wextra -Werror -O2 -o /usr/bin/vamos-usb-role /tmp/vamos/usb-role.c && \
     rm /tmp/vamos/usb-role.c
 
 # Persist a redundant one-shot request for the proven U-Boot EDL command.
 COPY ./userspace/reboot-edl/reboot-edl.c /tmp/vamos/reboot-edl.c
-RUN gcc -Wall -Wextra -Werror -O2 -o /usr/bin/reboot-edl /tmp/vamos/reboot-edl.c && \
+RUN clang -Wall -Wextra -Werror -O2 -o /usr/bin/reboot-edl /tmp/vamos/reboot-edl.c && \
     rm /tmp/vamos/reboot-edl.c
-
-# Mesa DRI drivers (freedreno for Qualcomm Adreno GPU)
-# Required for EGL/GBM to work with the display
-RUN yes | xbps-install -Sy mesa-dri
 
 # Asius Connect uses Tailscale for remote access. dnsmasq provides DHCP on the
 # USB NCM recovery link.
-RUN xbps-install -y tailscale dnsmasq
+RUN xbps-install -Sy tailscale dnsmasq
 
 # Python packages via uv
 ARG XDG_DATA_HOME="/usr/local"
@@ -69,7 +65,7 @@ COPY ./userspace/uv /tmp/vamos/uv
 RUN cd /tmp/vamos/uv && \
     MAKEFLAGS="-j$(nproc)" UV_CONCURRENT_BUILDS=4 UV_NO_CACHE=1 UV_PROJECT_ENVIRONMENT=$XDG_DATA_HOME/venv \
     uv sync --frozen --inexact && \
-    python -c 'import acados, av, capnproto, certifi, dbus_fast, ffmpeg, json11, libdatachannel, ncurses, paramiko, PIL, pip, smbus2, usb, zstd' && \
+    python -c 'import acados, av, capnproto, certifi, dbus_fast, ffmpeg, json11, libdatachannel, PIL, pip, zstd' && \
     python -c 'import setuptools, eigen, libusb_package, nanobind, sympy, usb1; from Crypto.Cipher import AES'
 
 # Install the firmware with the VamOS-owned manifest and verify every blob.
@@ -80,11 +76,8 @@ RUN python /tmp/vamos/install_amd_firmware.py
 COPY ./kernel/firmware/aic8800_fw/USB /lib/firmware/aic8800_fw/USB
 RUN ln -sf aic8800_fw/USB/aic8800D80 /lib/firmware/aic8800D80
 
-# Qualcomm GENI firmware for I2C/SPI/UART serial engines.
-COPY ./kernel/firmware/qcom/qcm6490/qupv3fw.elf /lib/firmware/qcom/qcm6490/qupv3fw.elf
-
-# Qualcomm Venus video encoder/decoder firmware from linux-firmware.
-COPY ./kernel/firmware/qcom/vpu-2.0/venus.mbn /lib/firmware/qcom/vpu-2.0/venus.mbn
+# Qualcomm GENI (qupv3fw.elf) and Venus (venus.mbn) firmware are built into the
+# kernel via CONFIG_EXTRA_FIRMWARE; keep their license notices on the rootfs.
 COPY ./kernel/firmware/LICENSES/LICENSE.qcom ./kernel/firmware/LICENSES/NOTICE.qcom /usr/share/licenses/linux-firmware/
 
 COPY ./kernel/firmware/LICENSES/LICENSE.amdgpu /usr/share/licenses/linux-firmware/
@@ -164,19 +157,33 @@ RUN ldconfig
 COPY ./userspace/readonly_setup.sh /tmp/vamos/
 RUN /tmp/vamos/readonly_setup.sh
 
-# Drop non-English locales, man/doc/info pages, and xbps cache
+# Drop non-English locales, locale sources, man/doc/info, sanitizer/static/TclTk bloat, and caches
 RUN find /usr/share/locale -maxdepth 1 -mindepth 1 ! -name en_US ! -name en -exec rm -rf {} + && \
-    rm -f /usr/lib/gcc/*/*/gnat1 /usr/lib/gcc/*/*/ada_target_properties \
-          /usr/lib/llvm/*/bin/c-index-test \
+    rm -rf /usr/share/i18n /usr/share/man /usr/share/doc /usr/share/info && \
+    find /usr/lib/llvm/*/lib/clang/*/lib/linux -type f ! -name 'clang_rt.crt*' ! -name 'libclang_rt.builtins*' -delete 2>/dev/null || true && \
+    rm -f /usr/lib/llvm/*/bin/c-index-test \
+          /usr/lib/llvm/*/bin/clang-tblgen \
+          /usr/lib/llvm/*/bin/diagtool \
+          /usr/lib/llvm/*/bin/clang-refactor \
+          /usr/lib/llvm/*/bin/clang-repl \
+          /usr/lib/llvm/*/bin/clang-check \
+          /usr/lib/llvm/*/bin/clang-extdef-mapping \
+          /usr/lib/llvm/*/lib/LLVMPolly.so \
+          /usr/lib/llvm/*/lib/libclang.so* \
           /usr/lib/llvm/*/lib/clang/*/include/opencl-c-base.h \
           /usr/lib/llvm/*/lib/clang/*/include/opencl-c.h \
+          /usr/lib/llvm/*/lib/clang/*/lib/*/libflang_rt.runtime.a \
           /usr/local/venv/lib/python*/site-packages/ffmpeg/install/include/libavutil/hwcontext_opencl.h \
-          /usr/share/cmake-*/Help/module/FindOpenCL.rst \
-          /usr/share/cmake-*/Modules/FindOpenCL.cmake \
-          /usr/bin/run /usr/bin/lto-dump \
-          /usr/lib/llvm/*/lib/clang/*/lib/*/libflang_rt.runtime.a && \
-    rm -rf /usr/share/man /usr/share/doc /usr/share/info && \
-    rm -rf /var/cache/xbps /root/.cache
+          /usr/lib/libstdc++.a /usr/lib/libc.a /usr/lib/libm.a \
+          /usr/bin/run /usr/bin/lto-dump && \
+    rm -rf /usr/local/uv/python/*/lib/libpython3.12.so* \
+           /usr/local/uv/python/*/lib/libtcl* \
+           /usr/local/uv/python/*/lib/libtk* \
+           /usr/local/uv/python/*/lib/tcl* \
+           /usr/local/uv/python/*/lib/tk* \
+           /usr/local/uv/python/*/share/terminfo && \
+    find /usr/local/venv -type d -name CMakeFiles -exec rm -rf {} + && \
+    rm -rf /var/cache/xbps /root/.cache /tmp/vamos
 
 # ################# #
 # #### Cleanup #### #
