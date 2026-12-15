@@ -158,6 +158,25 @@ class RouteTest(unittest.TestCase):
     self.assertTrue(methods.Params().get_bool("SshEnabled"))
 
 
+class RegistrationTest(unittest.TestCase):
+  def test_proof_names_only_asius_terms(self):
+    import base64
+    import secrets
+    from vamos.agent.pqc import RootIdentity
+    key = RootIdentity(secrets.token_bytes(64))
+    with mock.patch("vamos.agent.relayd.get_device_private_key", return_value=key), \
+         mock.patch("vamos.agent.methods.get_device_identity", return_value=key.identity()):
+      reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "getServiceRegistration",
+                                             "params": {"challenge": "a" * 64, "terms": methods.SERVICE_TERMS}})
+      body = reply["result"].split(".")[1]
+      payload = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+      self.assertEqual({k: payload[k] for k in ("type", "aud", "device", "terms")},
+                       {"type": "service-registration", "aud": "asius-services", "device": key.identity(), "terms": methods.SERVICE_TERMS})
+      self.assertNotIn("openpilotTerms", payload)
+      old = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 2, "method": "getServiceRegistration", "params": {"challenge": "a" * 64, "terms": "2026-10-22"}})
+      self.assertIn("terms changed", old["error"]["message"])
+
+
 class SoftwareTest(unittest.TestCase):
   def setUp(self):
     self.data = Path(tempfile.mkdtemp(prefix="data.", dir=ROOT))

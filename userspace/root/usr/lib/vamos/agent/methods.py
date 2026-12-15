@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import threading
 import time
@@ -18,7 +19,7 @@ from vamos.agent.dispatch import _json_value, _string, dispatcher
 from vamos.agent.identity import get_device_identity
 from vamos.agent.log import cloudlog
 from vamos.agent.program import ProgramError, program
-from vamos.agent.relayd import forget_app, load_authorized_apps, pairing_url
+from vamos.agent.relayd import forget_app, load_authorized_apps, pairing_url, sign_jwt
 from vamos.agent.rpc import dict_of, either, handle, list_of, one_of, regex
 from vamos.agent.settings import KEYS, Params
 
@@ -27,6 +28,9 @@ OS_UPDATE_STATE_FILE = Path("/data/vamos-update/state.json")
 OS_UPDATE_MANIFEST = "https://dist.asius.ai/vamos/vamos.json"
 BOOT_ID_FILE = Path("/proc/sys/kernel/random/boot_id")
 RESET_MARKER = Path("/data/__system_reset__")
+SERIAL_FILE = Path("/sys/devices/soc0/serial_number")
+# Version of the Asius Terms of Service that registration accepts. The API and the app use the same value.
+SERVICE_TERMS = "2026-12-15"
 LIVE_STATE_INTERVAL_S = 0.2
 # Settings the app may change with saveParams. Other agent settings have their own methods.
 WRITABLE_SETTINGS = {"SshEnabled", "PhysicalPasswordLogin", "ApiEnabled"}
@@ -138,6 +142,21 @@ def setGithubUsername(username: str) -> dict[str, str]:
   params.put("GithubUsername", username)
   params.put("GithubSshKeys", keys)
   return {"GithubUsername": "ok", "GithubSshKeys": "ok"}
+
+
+@dispatcher.add_method(challenge=regex(r"[a-f0-9]{64}"), terms=_string)
+def getServiceRegistration(challenge: str, terms: str) -> str:
+  """A signed device proof for Asius service registration. It names only the Asius terms."""
+  if terms != SERVICE_TERMS:
+    raise ValueError("Service terms changed. Update the app and the device.")
+  payload: dict[str, Any] = {"type": "service-registration", "aud": "asius-services", "device": get_device_identity(), "challenge": challenge, "terms": terms}
+  try:
+    serial = SERIAL_FILE.read_text().strip()
+    if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", serial):
+      payload["serial"] = serial
+  except OSError:
+    pass
+  return sign_jwt(payload, expiry_seconds=300)
 
 
 @dispatcher.add_method

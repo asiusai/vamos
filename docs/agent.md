@@ -64,6 +64,7 @@ Agent methods:
 | `getSoftware`, `installSoftware(url, branch?)`, `uninstallSoftware` | See install flow |
 | `factoryReset` | Wipes `/data` on the next boot |
 | `getVersion` | `{"os": <VamOS version>}` plus the program's `getVersion` result |
+| `getServiceRegistration(challenge, terms)` | Signed device proof for Asius service registration: device key, challenge, Asius terms version (`2026-12-15`), hardware serial |
 | `setServiceHosts(api, storage)` | The agent sets `ApiHost`/`ApiEnabled`, then forwards to the program (storage host) |
 | `getParams(names)`, `saveParams(params_to_update)` | The agent serves the VamOS settings keys above and forwards the other keys to the program (when it registered the method). Results are merged. |
 
