@@ -62,6 +62,7 @@ Agent methods:
 | `getTimeChallenge`, `syncTime` | |
 | `checkOsUpdate`, `installOsUpdate` | `vamos-update` |
 | `getSoftware`, `installSoftware(url, branch?)`, `uninstallSoftware` | See install flow |
+| `getSoftwareBranches(url)` | `{"url", "default", "branches"}`: the branches of a repository (`git ls-remote`, default branch first, at most 500). `url` is an https Git URL or `owner/repository` (GitHub). |
 | `factoryReset` | Wipes `/data` on the next boot |
 | `getVersion` | `{"os": <VamOS version>}` plus the program's `getVersion` result |
 | `getServiceRegistration(challenge, terms)` | Signed device proof for Asius service registration: device key, challenge, Asius terms version (`2026-12-15`), hardware serial |

@@ -43,6 +43,30 @@ def repo_name(url: str) -> str:
   return name
 
 
+def _ls_remote(url: str, *args: str) -> str:
+  result = subprocess.run(["git", "ls-remote", *args, "--", url], capture_output=True, text=True, timeout=30,
+                          env={"GIT_TERMINAL_PROMPT": "0", "PATH": "/usr/bin:/bin", "HOME": str(Path.home())})
+  if result.returncode != 0:
+    raise RuntimeError("Cannot read the repository: " + (result.stderr.strip().splitlines() or ["unknown error"])[-1][:300])
+  return result.stdout
+
+
+def branches(url: str) -> dict[str, Any]:
+  """The branches of a repository, default branch first. Works with any Git host through the device's network."""
+  url = _normalize_url(url)
+  repo_name(url)
+  default = None
+  for line in _ls_remote(url, "--symref").splitlines():
+    if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD"):
+      default = line[len("ref: refs/heads/"):-len("\tHEAD")]
+      break
+  names = sorted({line.split("\trefs/heads/", 1)[1] for line in _ls_remote(url, "--heads").splitlines() if "\trefs/heads/" in line}, key=str.lower)
+  if default in names:
+    names.remove(default)
+    names.insert(0, default)
+  return {"url": url, "default": default, "branches": names[:500]}
+
+
 def installed() -> dict[str, Any] | None:
   try:
     value = json.loads(SOFTWARE_PATH.read_text())

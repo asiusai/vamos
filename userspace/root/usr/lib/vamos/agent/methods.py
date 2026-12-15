@@ -36,7 +36,7 @@ LIVE_STATE_INTERVAL_S = 0.2
 WRITABLE_SETTINGS = {"SshEnabled", "PhysicalPasswordLogin", "ApiEnabled"}
 LIVE_SETTINGS = ("SshEnabled", "PhysicalPasswordLogin", "AppTerminalEnabled")
 # Methods that can take long. Transports run them outside their receive loop.
-BLOCKING_METHODS = {"installSoftware", "uninstallSoftware", "connectNetwork", "configureTailscale", "setGithubUsername", "factoryReset",
+BLOCKING_METHODS = {"installSoftware", "getSoftwareBranches", "uninstallSoftware", "connectNetwork", "configureTailscale", "setGithubUsername", "factoryReset",
                     "installOsUpdate", "refreshNetworks"}
 
 clock_challenges = ClockChallenges()
@@ -82,6 +82,11 @@ def getSoftware() -> dict[str, Any]:
 @dispatcher.add_method(url=_string, branch=either(one_of(None), _string))
 def installSoftware(url: str, branch: str | None = None) -> dict[str, Any]:
   return software.install(url, branch)
+
+
+@dispatcher.add_method(url=_string)
+def getSoftwareBranches(url: str) -> dict[str, Any]:
+  return software.branches(url)
 
 
 @dispatcher.add_method
