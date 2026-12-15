@@ -137,6 +137,15 @@ wheels = [
 ]
 
 [[package]]
+name = "comma-deps-ncurses"
+version = "6.5.post103"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4c/ca/f59ff912be4f191f6e3416548d880d662b66237e37bc8b4026af2aad2244/comma_deps_ncurses-6.5.post103-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:a8d5822ac1a1cd5bb16e7e06ba702d6de6fb584b5727190583b6d6d983cf8530", size = 260849, upload-time = "2026-09-11T22:33:15.623Z" },
+    { url = "https://files.pythonhosted.org/packages/36/f8/7406248610e7862cfca0e2c5b447baa565c504c7ba72ce19e811240e73d6/comma_deps_ncurses-6.5.post103-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:7eeb250ed2bf34d2c69098d42ec5d63e333a2e3a802911a0e1036e855b547b5c", size = 248321, upload-time = "2026-09-11T22:33:19.032Z" },
+]
+
+[[package]]
 name = "comma-deps-zstd"
 version = "1.5.6.post103"
 source = { registry = "https://pypi.org/simple" }
@@ -498,6 +507,7 @@ dependencies = [
     { name = "comma-deps-ffmpeg" },
     { name = "comma-deps-gcc-arm-none-eabi" },
     { name = "comma-deps-json11" },
+    { name = "comma-deps-ncurses" },
     { name = "comma-deps-zstd" },
     { name = "cryptography" },
     { name = "cython" },
@@ -535,6 +545,7 @@ requires-dist = [
     { name = "comma-deps-ffmpeg", specifier = "==7.1.0.post103" },
     { name = "comma-deps-gcc-arm-none-eabi", specifier = "==13.2.1.post103" },
     { name = "comma-deps-json11", specifier = "==20170411.0.post103" },
+    { name = "comma-deps-ncurses", specifier = "==6.5.post103" },
     { name = "comma-deps-zstd", specifier = "==1.5.6.post103" },
     { name = "cryptography", specifier = "==50.0.2" },
     { name = "cython", specifier = "==3.3.1" },
