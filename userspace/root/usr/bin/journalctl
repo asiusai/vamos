@@ -2,9 +2,10 @@
 """journalctl shim for Void Linux (runit/rsyslog, no systemd).
 
 Translates journalctl arguments to rsyslog queries on /var/log/messages.
-Supports the modes openpilot actually uses:
-  journalctl -f -o json          (system/journald.py - runtime log streaming)
-  journalctl -o short-monotonic  (system/loggerd/bootlog.cc - boot log capture)
+Supports these modes:
+  journalctl -f -o json          (runtime log streaming)
+  journalctl -o short-monotonic  (boot log capture)
+  journalctl -u <tag> [-n N]     (log lines of one program or service)
 """
 import subprocess
 import re

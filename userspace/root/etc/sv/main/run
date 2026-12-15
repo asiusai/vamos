@@ -1,0 +1,64 @@
+#!/bin/sh
+# Service main: run the installed program, /data/launch.sh, as user vamos in
+# the tmux session "main". Without /data/launch.sh the service waits.
+exec 2>&1
+
+LAUNCH=/data/launch.sh
+GROUP=/sys/fs/cgroup/main
+
+mkdir -p "$GROUP"
+
+kill_main() {
+  echo 1 > "$GROUP/cgroup.kill"
+}
+
+kill_main
+
+cleanup() {
+  kill_main
+  exit 0
+}
+
+trap cleanup TERM INT HUP
+
+# Factory reset request, /data/tmp, and home links.
+if ! /usr/lib/vamos/main-prepare; then
+  echo "main: preparation failed"
+  sleep 5
+  exit 1
+fi
+
+# The agent copies the program's launch.sh to this path after an install.
+# A background sleep lets a stop end at once.
+if [ ! -x "$LAUNCH" ] || [ -d "$LAUNCH" ]; then
+  echo "main: no program installed; waiting for $LAUNCH"
+  while [ ! -x "$LAUNCH" ] || [ -d "$LAUNCH" ]; do
+    sleep 2 &
+    wait $!
+  done
+fi
+
+# Run as user vamos with its groups and PAM limits.
+# The Asius MSM GPU runtime needs CAP_SYS_RAWIO for trusted command submission.
+# Reset the login environment so GPU firmware and other caches use the home of vamos.
+RUN_AS_VAMOS="/usr/sbin/setpriv --reuid=vamos --regid=vamos --init-groups --inh-caps=+sys_rawio --ambient-caps=+sys_rawio --reset-env"
+PANE_CMD="sudo -n /usr/bin/vamos-resources main $RUN_AS_VAMOS /usr/bin/bash -l -c 'cd /data && exec $LAUNCH'; exec /usr/bin/bash -l"
+
+if sudo -u vamos /usr/bin/tmux has-session -t main 2>/dev/null; then
+  sudo -u vamos /usr/bin/tmux respawn-pane -k -t main:0.0 "$PANE_CMD"
+else
+  sudo -u vamos /usr/bin/tmux new-session -s main -d "$PANE_CMD"
+fi
+
+for _ in $(seq 1 10); do
+  [ -s "$GROUP/cgroup.procs" ] && break
+  sleep 0.2
+done
+
+# Keep the runit service alive as the control wrapper. The program can exit
+# for a short time during a build or a start, and runit must not restart and
+# kill the tmux command that it just started.
+while true; do
+  sleep 3600 &
+  wait $!
+done

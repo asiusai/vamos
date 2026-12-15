@@ -66,8 +66,8 @@ mount -o remount,nr_inodes=1M /dev/shm
 # while storage recovery and the rest of stage 1 continue. The remoteproc
 # drivers first probe before their firmware is available, so otherwise this is
 # delayed until stage 2 and pushes sound/I2S readiness back by several seconds.
-if [ -f /ASIUS ] && [ -x /usr/comma/init.qcom.sh ]; then
-    /usr/comma/init.qcom.sh --remoteprocs-only >/run/vamos-remoteproc-early.log 2>&1 &
+if [ -f /ASIUS ] && [ -x /usr/lib/vamos/init.qcom.sh ]; then
+    /usr/lib/vamos/init.qcom.sh --remoteprocs-only >/run/vamos-remoteproc-early.log 2>&1 &
 fi
 
 # Mount /var, /tmp, /rwtmp as tmpfs early (from fstab, but we need it before services start)
@@ -139,8 +139,8 @@ fi
 # The external DWC3 controller starts as a USB device. Bind NCM at once, so
 # recovery networking comes up in parallel with storage initialization and the
 # remaining device probes. The script then starts the first host probe.
-if [ -f /ASIUS ] && [ -x /usr/comma/set_ncm.sh ]; then
-    /usr/comma/set_ncm.sh >/run/vamos-ncm.log 2>&1 &
+if [ -f /ASIUS ] && [ -x /usr/lib/vamos/set_ncm.sh ]; then
+    /usr/lib/vamos/set_ncm.sh >/run/vamos-ncm.log 2>&1 &
 fi
 
 # Expose standard embedded userspace paths where Asius hardware has an equivalent
@@ -218,8 +218,8 @@ if [ "$ab_init_failed" -eq 0 ] && [ -b "$userdata_candidate" ]; then
                 echo "WARN: userdata filesystem expansion remains incomplete"
         fi
         if [ -e /data/__system_reset__ ]; then
-            echo "=> Performing requested headless factory reset"
-            if ! /usr/comma/reset --early; then
+            echo "=> Performing requested factory reset"
+            if ! /usr/lib/vamos/factory-reset --early; then
                 echo "ERROR: factory reset failed; keeping the marker for recovery"
                 exit 0
             fi
@@ -239,17 +239,6 @@ fi
 # Restore time after mounting persistent storage and before starting workloads.
 python_step clock /usr/bin/vamos-clock restore || echo "WARN: failed to restore persistent clock"
 
-# openpilot checks its last build at each start: it reads the metadata of every
-# file in its checkout and in the Python environment. Reading them now, beside
-# the rest of this stage, takes that wait (0.3 s) out of the start.
-if [ -x /data/continue.sh ] && [ -d /data/openpilot/.git ]; then
-    {
-        find /data/openpilot -xdev -name .git -prune -o -links +100000 -print
-        find /usr/local/venv -xdev -links +100000 -print
-        cat /data/openpilot/.git/index /data/openpilot/.git/modules/*/index
-    } >/dev/null 2>&1 &
-fi
-
 if [ -f /ASIUS ] && [ -x /usr/bin/vamos-boot ]; then
     # One Python start for both steps. A failed step does not stop the next one.
     python_step boot-state /usr/bin/vamos-boot diagnose reconcile ||
@@ -258,12 +247,12 @@ fi
 
 # Keep the operator home on persistent userdata. Image defaults are added on
 # every boot without replacing files the operator has changed.
-if [ -f /ASIUS ] && [ -d /usr/default/home/comma ] && ! mountpoint -q /home; then
+if [ -f /ASIUS ] && [ -d /usr/default/home/vamos ] && ! mountpoint -q /home; then
   if mountpoint -q /data; then
     echo "=> Mounting persistent /home"
-    mkdir -p /data/home/comma /home
-    rsync -a --ignore-existing --chown=comma:comma /usr/default/home/comma/ /data/home/comma/
-    chown comma:comma /data/home/comma
+    mkdir -p /data/home/vamos /home
+    rsync -a --ignore-existing --chown=vamos:vamos /usr/default/home/vamos/ /data/home/vamos/
+    chown vamos:vamos /data/home/vamos
     mount --bind /data/home /home || echo "ERROR: failed to bind persistent /home"
   else
     echo "=> Persistent userdata unavailable; mounting ephemeral /home overlay"
@@ -277,35 +266,33 @@ fi
 
 # /data writable scaffolding. This is persistent after A/B initialization and
 # remains a writable rootfs fallback on legacy installations.
-for d in /data/scons_cache /data/media/0/realdata /data/log /data/params/d /data/stats /data/safe_staging \
-         /data/etc/NetworkManager/system-connections; do
-  mkdir -p "$d" 2>/dev/null || true
-done
-chown comma:comma /data/scons_cache /data/media /data/media/0 /data/media/0/realdata /data/log /data/stats \
-      /data/safe_staging 2>/dev/null || true
-chown -R comma:comma /data/params 2>/dev/null || true
+# User vamos owns /data: programs and the agent keep their state there.
+# Settings (one file per key) are in /data/vamos/settings.
+[ "$(stat -c %U:%G /data 2>/dev/null)" = vamos:vamos ] || chown vamos:vamos /data 2>/dev/null || true
+mkdir -p /data/etc/NetworkManager/system-connections 2>/dev/null || true
+install -d -m 0700 -o vamos -g vamos /data/vamos /data/vamos/settings 2>/dev/null || true
 # A recursive chown changes every inode: 0.5 s for 20,000 files at each boot.
 # New files have the correct owner. Repair other files outside the boot path,
 # at idle priority, and change only the files that have a wrong owner.
 {
-    taskset -c 0-3 ionice -c 3 nice -n 19 find /data/home/comma /data/scons_cache /data/media /data/log /data/stats /data/safe_staging \
-        \( ! -user comma -o ! -group comma \) -exec chown -h comma:comma {} + 2>/dev/null
+    taskset -c 0-3 ionice -c 3 nice -n 19 find /data/home/vamos \
+        \( ! -user vamos -o ! -group vamos \) -exec chown -h vamos:vamos {} + 2>/dev/null
 } &
 chmod 700 /data/etc/NetworkManager/system-connections 2>/dev/null || true
 # Restore only the user's password, retaining the new image's service accounts.
-/usr/comma/persist-password restore || exit 1
+/usr/lib/vamos/persist-password restore || exit 1
 # Keep physical recovery available when identity storage is damaged.
-python_step identity /usr/bin/vamos-identity initialize || echo "ERROR: identity unavailable; openpilot will not start"
+python_step identity /usr/bin/vamos-identity initialize || echo "ERROR: identity unavailable; service main will not start"
 python_step login /usr/bin/python3 /usr/lib/vamos/physical_login.py || echo "ERROR: physical password policy unavailable"
 # The Python steps are complete. The helper stops when its input closes.
 if [ -n "${STAGE1_PID:-}" ]; then
     exec {STAGE1[1]}>&-
 fi
 echo "=> Setting hostname..."
-/usr/comma/set-hostname.sh
+/usr/lib/vamos/set-hostname.sh
 
 # Void's 05-misc.sh brings up loopback, but this stage skips it. Without it, services that
-# start before NetworkManager (openpilot webrtcd) cannot bind 127.0.0.1.
+# start before NetworkManager cannot bind 127.0.0.1.
 ip link set dev lo up || echo "WARN: loopback up failed"
 
 echo "=> Running core services..."

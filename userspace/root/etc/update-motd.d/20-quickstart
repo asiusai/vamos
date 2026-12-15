@@ -3,12 +3,12 @@
 cat << 'EOF'
 
 Here are some useful commands:
-  Enter the tmux session where the openpilot service runs
+  Enter the tmux session where the installed program runs
   (note: tmux prefix key has been configured to backtick)
-    └── tmux a -t openpilot
+    └── tmux a -t main
 
-  Manage the openpilot service
-    └── sudo sv status/restart/down/up openpilot
+  Manage the program service
+    └── sudo sv status/restart/down/up main
 
   Install packages
     └── sudo xbps-install -S <pkg>
@@ -20,5 +20,5 @@ When modifying vamOS, keep in mind that the system partition isn't
 particularly large. /data/ is the largest partition, and unlike the
 rest of the partitions, it will persist across vamOS updates.
 
-Want a clean slate? Reflash vamOS with https://flash.comma.ai.
+Want a clean slate? Reflash VamOS with https://flash.asius.ai.
 EOF

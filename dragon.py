@@ -257,7 +257,7 @@ def check_ncm():
 def check_ssh_cmd(cmd):
     r = subprocess.run(["ssh", *SSH_OPTS,
                         "-o", "ConnectTimeout=2", "-o", "BatchMode=yes",
-                        f"comma@{NCM_IP}", cmd],
+                        f"vamos@{NCM_IP}", cmd],
                        capture_output=True, text=True, timeout=8)
     return r.stdout.strip() if r.returncode == 0 else None
 
@@ -308,7 +308,7 @@ def cmd_status(_args):
 
 def cmd_ssh(args):
     ensure_ncm()
-    ssh_cmd = ["ssh", *SSH_OPTS, f"comma@{NCM_IP}"]
+    ssh_cmd = ["ssh", *SSH_OPTS, f"vamos@{NCM_IP}"]
     if args.ssh_args:
         ssh_cmd.extend(args.ssh_args)
     os.execvp("ssh", ssh_cmd)
@@ -397,7 +397,7 @@ def request_uboot_edl(timeout=10):
         ensure_ncm()
         subprocess.Popen(
             ["ssh", *SSH_OPTS, "-o", "BatchMode=yes",
-             "-o", "ConnectTimeout=4", f"comma@{NCM_IP}",
+             "-o", "ConnectTimeout=4", f"vamos@{NCM_IP}",
              "sudo reboot -f"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -423,14 +423,14 @@ def request_legacy_system_edl():
         return False
     remote = "/tmp/vamos-request-edl.py"
     copied = subprocess.run(
-        ["scp", *SSH_OPTS, updater, f"comma@{NCM_IP}:{remote}"],
+        ["scp", *SSH_OPTS, updater, f"vamos@{NCM_IP}:{remote}"],
         capture_output=True, text=True, timeout=10,
     )
     if copied.returncode:
         return False
     subprocess.Popen(
         ["ssh", *SSH_OPTS, "-o", "BatchMode=yes",
-         "-o", "ConnectTimeout=4", f"comma@{NCM_IP}",
+         "-o", "ConnectTimeout=4", f"vamos@{NCM_IP}",
          f"sudo python3 {remote} request-edl"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -456,7 +456,7 @@ def cmd_edl(args):
         try:
             capability = subprocess.run(
                 ["ssh", *SSH_OPTS, "-o", "BatchMode=yes",
-                 "-o", "ConnectTimeout=4", f"comma@{NCM_IP}",
+                 "-o", "ConnectTimeout=4", f"vamos@{NCM_IP}",
                  "vamos-update request-edl --help"],
                 capture_output=True, text=True, timeout=6,
             )
@@ -467,7 +467,7 @@ def cmd_edl(args):
             try:
                 subprocess.run(
                     ["ssh", *SSH_OPTS, "-o", "BatchMode=yes",
-                     "-o", "ConnectTimeout=4", f"comma@{NCM_IP}",
+                     "-o", "ConnectTimeout=4", f"vamos@{NCM_IP}",
                      "sudo reboot-edl"],
                     capture_output=True, text=True, timeout=6,
                 )
@@ -777,8 +777,7 @@ def cmd_boottrace(args):
 # -- health --
 
 def cmd_health(args):
-    target = args.target or f"comma@{NCM_IP}"
-    openpilot_root = args.openpilot_root.rstrip("/") or "/"
+    target = args.target or f"vamos@{NCM_IP}"
     ssh_opts = [*(SSH_HOSTKEY_OPTS if args.target else SSH_OPTS), *SSH_HEALTH_OPTS]
     if args.identity:
         ssh_opts = ["-i", os.path.expanduser(args.identity), *SSH_HOSTKEY_OPTS, *SSH_HEALTH_OPTS]
@@ -791,21 +790,8 @@ def cmd_health(args):
     subprocess.run(["scp", *ssh_opts, HEALTH_SCRIPT,
                     f"{target}:{REMOTE_HEALTH_SCRIPT}"], check=True)
 
-    root = shlex.quote(openpilot_root)
-    print(f"[health] testing openpilot root {openpilot_root}", flush=True)
-    ssh_cmd = ["ssh", *ssh_opts, target,
-               f"cd {root} && PYTHONPATH={root}:{root}/tinygrad_repo "
-               f"OPENPILOT_ROOT={root} "
-               f"python3 -u {REMOTE_HEALTH_SCRIPT}"]
-    ret = subprocess.run(ssh_cmd).returncode
-    local_dir = "/tmp/dragon_health_local"
-    os.makedirs(local_dir, exist_ok=True)
-    print(f"\n[health] pulling snapshots to {local_dir}", flush=True)
-    if not args.target:
-        ensure_ncm()
-    subprocess.run(["scp", *ssh_opts,
-                    f"{target}:/tmp/dragon_health/*.jpg", local_dir])
-    return ret
+    ssh_cmd = ["ssh", *ssh_opts, target, f"python3 -u {shlex.quote(REMOTE_HEALTH_SCRIPT)}"]
+    return subprocess.run(ssh_cmd).returncode
 
 # -- main --
 
@@ -857,10 +843,8 @@ def main():
                          help="capture UART without changing Dragon power")
 
     health_p = sub.add_parser("health", help="Run system health check on Dragon")
-    health_p.add_argument("--target", help="SSH target, e.g. comma@asius1. Defaults to USB NCM.")
+    health_p.add_argument("--target", help="SSH target, e.g. vamos@asius1. Defaults to USB NCM.")
     health_p.add_argument("--identity", help="SSH identity file for health target.")
-    health_p.add_argument("--openpilot-root", default="/data/openpilot",
-                          help="Remote openpilot checkout to test (default: /data/openpilot).")
 
     args = ap.parse_args()
     if args.cmd == "edl" and args.rts and args.no_cycle:

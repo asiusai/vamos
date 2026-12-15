@@ -1,8 +1,8 @@
 #!/bin/bash
 set -e
 
-USERNAME=comma
-PASSWD=comma
+USERNAME=vamos
+PASSWD=vamos
 
 mkdir -p /etc/xbps.d
 cp /usr/share/xbps.d/*-repository-*.conf /etc/xbps.d/
@@ -16,7 +16,7 @@ xbps-pkgdb -m hold base-files
 xbps-install -Syu xbps -y
 xbps-install -Syu
 
-# Install only the runtime, operator, debug, and clang-based openpilot build packages.
+# Install only the runtime, operator, debug, and clang-based build packages.
 # Unwrap base-container-full so unused filesystems/docs (btrfs/xfs/f2fs/kbd/man-pages/dhcpcd/nvi)
 # are removed cleanly while preserving the essential base tools.
 xbps-install -y \
@@ -100,8 +100,10 @@ libllvm=$(cd /usr/lib && echo llvm/22/lib/libLLVM.so.22* | awk '{print $1}')
 test -e "/usr/lib/$libllvm"
 ln -sf "$libllvm" /usr/lib/libLLVM.so
 
-# Create privileged user (use /usr/bin/bash - Void Linux path)
-useradd -m -s /usr/bin/bash $USERNAME
+# Create privileged user (use /usr/bin/bash - Void Linux path). Keep UID and GID
+# 1000: files on /data stay accessible after an OS update.
+useradd -m -u 1000 -U -s /usr/bin/bash $USERNAME
+test "$(id -u "$USERNAME"):$(id -g "$USERNAME")" = 1000:1000
 # Void's chpasswd PAM policy uses pam_permit and leaves new accounts locked.
 # Select the hash method explicitly so the physical recovery password is set.
 echo "$USERNAME:$PASSWD" | chpasswd -c SHA512
@@ -117,9 +119,9 @@ fi
 echo "net.ipv4.conf.all.rp_filter = 2" >> /etc/sysctl.conf
 echo "vm.dirty_expire_centisecs = 200" >> /etc/sysctl.conf
 
-# Raise comma user's process priority limits
-echo "comma - rtprio 100" >> /etc/security/limits.conf
-echo "comma - nice -10" >> /etc/security/limits.conf
+# Raise the process priority limits of the user
+echo "$USERNAME - rtprio 100" >> /etc/security/limits.conf
+echo "$USERNAME - nice -10" >> /etc/security/limits.conf
 
 # Locale setup
 echo "en_US.UTF-8 UTF-8" >> /etc/default/libc-locales
@@ -134,8 +136,8 @@ chown root:root /config
 # Nopasswd sudo for wheel group (Void uses wheel, not sudo group)
 echo "%wheel ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/wheel
 
-# Nopasswd sudo for comma specifically
-echo "comma ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/comma
+# Nopasswd sudo for the user specifically
+echo "$USERNAME ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/$USERNAME
 
 # Setup /bin/sh symlink to bash
 ln -sf /usr/bin/bash /bin/sh

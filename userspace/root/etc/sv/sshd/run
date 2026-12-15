@@ -6,7 +6,7 @@ umask 077
 mkdir -p /data/etc/ssh /var/chroot/ssh
 
 # Install the interface guard before accepting any connections.
-/usr/comma/set_ssh.sh
+/usr/lib/vamos/set_ssh.sh
 
 # Wait for the kernel CSPRNG before OpenSSH creates any missing host keys.
 dd if=/dev/random of=/dev/null bs=32 count=1 status=none

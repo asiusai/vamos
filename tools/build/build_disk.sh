@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Assemble the final A/B Dragon disk layout plus an optional openpilot userdata
-# image. The common factory disk always contains blank userdata; browser and
-# manual flashers may apply userdata-openpilot.img as a second, optional step.
+# Assemble the final A/B Dragon disk layout. The factory disk contains blank
+# userdata: the user installs a program from the app after the first boot.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." >/dev/null && pwd)"
@@ -31,7 +30,6 @@ ESP_A_IMG="$BUILD_DIR/esp_a.img"
 ESP_B_IMG="$BUILD_DIR/esp_b.img"
 ROOTFS_B_IMG="$BUILD_DIR/rootfs_b.img"
 USERDATA_IMG="$BUILD_DIR/userdata${ARTIFACT_SUFFIX}.img"
-USERDATA_OPENPILOT_IMG="$BUILD_DIR/userdata-openpilot${ARTIFACT_SUFFIX}.img"
 GRUBENV_A="$BUILD_DIR/grubenv_a.factory"
 GRUBENV_B="$BUILD_DIR/grubenv_b.factory"
 
@@ -49,14 +47,6 @@ ESP_SIZE=$((256 * 1024 * 1024))
 SYSTEM_SIZE=$((10 * 1024 * 1024 * 1024))
 PERSIST_SIZE=$((64 * 1024 * 1024))
 START_SECTOR=$((1024 * 1024 / SECTOR_SIZE))
-
-# An explicitly supplied local source archive can add an openpilot payload.
-OP_ARCHIVE="${VAMOS_OPENPILOT_ARCHIVE:-}"
-if [ -n "$OP_ARCHIVE" ] && [ ! -f "$OP_ARCHIVE" ]; then
-  echo "ERROR: openpilot source archive not found: $OP_ARCHIVE" >&2
-  echo "Set VAMOS_OPENPILOT_ARCHIVE to tools/build/download_source.py output." >&2
-  exit 1
-fi
 
 for input in "$KERNEL_IMAGE" "$DTB_FILE" "$ROOTFS_IMG"; do
   if [ ! -f "$input" ]; then
@@ -228,8 +218,7 @@ mkfs.ext4 -F -L VAMOS-B -m 0 -E lazy_itable_init=1,lazy_journal_init=1 "$ROOTFS_
 echo "== Building blank persistent userdata =="
 rm -f "$USERDATA_IMG"
 truncate -s "$USERDATA_SIZE" "$USERDATA_IMG"
-# The blank image is also the byte-for-byte baseline for the optional payload.
-# Fully initialize ext4 metadata now so mounting its copy cannot trigger lazy
+# Fully initialize ext4 metadata now so the first mount cannot trigger lazy
 # inode-table writes across the otherwise untouched 99 GiB filesystem.
 mkfs.ext4 -F -L VAMOS-DATA -m 0 -E lazy_itable_init=0,lazy_journal_init=0 "$USERDATA_IMG" >/dev/null
 mount_image "$USERDATA_IMG"
@@ -239,38 +228,6 @@ docker exec "$MOUNT_CONTAINER_ID" touch \
 docker exec "$MOUNT_CONTAINER_ID" chown 1000:1000 "$MOUNT_DIR"
 unmount_image
 e2fsck -fn "$USERDATA_IMG"
-
-if [ -n "$OP_ARCHIVE" ]; then
-echo "== Building optional openpilot userdata =="
-cp --reflink=auto --sparse=always "$USERDATA_IMG" "$USERDATA_OPENPILOT_IMG"
-mount_image "$USERDATA_OPENPILOT_IMG"
-
-OP_DST="$MOUNT_DIR/openpilot"
-CONTINUE="$MOUNT_DIR/continue.sh"
-docker exec "$MOUNT_CONTAINER_ID" mkdir -p "$OP_DST"
-xz -dc "$OP_ARCHIVE" | docker exec -i "$MOUNT_CONTAINER_ID" tar -C "$OP_DST" -xf -
-
-docker exec "$MOUNT_CONTAINER_ID" chown -R 1000:1000 "$OP_DST"
-docker exec --user 1000:1000 "$MOUNT_CONTAINER_ID" python3 "$DIR/tools/build/download_source.py" --validate-checkout "$OP_DST"
-
-docker exec "$MOUNT_CONTAINER_ID" bash -c '
-set -euo pipefail
-OP_DST="$1"
-CONTINUE="$2"
-cat > "$CONTINUE.tmp" <<CONT
-#!/usr/bin/env bash
-cd /data/openpilot
-exec /data/openpilot/launch_openpilot.sh
-CONT
-chmod 755 "$CONTINUE.tmp"
-mv "$CONTINUE.tmp" "$CONTINUE"
-chown -R 1000:1000 "$OP_DST" "$CONTINUE"
-df -h "$(dirname "$OP_DST")"
-' _ "$OP_DST" "$CONTINUE"
-
-unmount_image
-e2fsck -fn "$USERDATA_OPENPILOT_IMG"
-fi
 
 echo "== Assembling common factory disk =="
 write_partition "$ESP_A_IMG" "$(partition_start 1)"
@@ -291,7 +248,6 @@ jq -n \
   --argjson persist_sectors "$PERSIST_SECTORS" \
   --argjson userdata_start "$(partition_start 5)" \
   --argjson userdata_sectors "$USERDATA_SECTORS" \
-  --arg workload "$OP_ARCHIVE" \
   '{
     sector_size: $sector_size,
     storage_sectors: $storage_sectors,
@@ -302,14 +258,7 @@ jq -n \
       rootfs_b: {start_sector: $rootfs_b_start},
       persist: {start_sector: $persist_start, sectors: $persist_sectors},
       userdata: {start_sector: $userdata_start, sectors: $userdata_sectors}
-    },
-    optional_payloads: (if $workload == "" then {} else {
-      openpilot: {
-        baseline: "userdata.img",
-        image: "userdata-openpilot.img",
-        target_partition: "userdata"
-      }
-    } end)
+    }
   }' > "$LAYOUT_JSON"
 
 docker container rm -f "$MOUNT_CONTAINER_ID" >/dev/null
@@ -324,9 +273,6 @@ trap - EXIT
 echo "== Verifying factory images =="
 ls -lh "$DISK_IMG" "$USERDATA_IMG" "$LAYOUT_JSON"
 du -h "$DISK_IMG" "$USERDATA_IMG"
-if [ -n "$OP_ARCHIVE" ]; then
-  ls -lh "$USERDATA_OPENPILOT_IMG"
-fi
 if [ "$SECTOR_SIZE" -eq 512 ]; then
   sgdisk --print "$DISK_IMG"
 else
@@ -338,22 +284,11 @@ fi
 
 if [ "${VAMOS_SKIP_FLASH_BUNDLE:-0}" != "1" ]; then
   echo "== Building reusable verified factory flash bundle =="
-  flash_args=()
-  payloads=(base)
-  if [ -n "$OP_ARCHIVE" ]; then
-    flash_args+=(--openpilot-userdata "$USERDATA_OPENPILOT_IMG")
-    payloads+=(openpilot)
-  fi
   python3 "$DIR/tools/build/package_flash.py" \
     --image "$DISK_IMG" \
     --layout "$LAYOUT_JSON" \
-    --userdata "$USERDATA_IMG" \
-    "${flash_args[@]}" \
     --output-dir "$FLASH_DIR"
-  for payload in "${payloads[@]}"; do
-    python3 "$DIR/tools/flash/prepare_rawprogram.py" \
-      "$FLASH_DIR/flash.json" "$RAWPROGRAM_DIR/$payload" --payload "$payload"
-  done
+  python3 "$DIR/tools/flash/prepare_rawprogram.py" "$FLASH_DIR/flash.json" "$RAWPROGRAM_DIR"
 fi
 
 echo "== Done =="

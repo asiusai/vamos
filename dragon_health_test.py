@@ -2,82 +2,20 @@
 import unittest
 from unittest.mock import AsyncMock, patch
 
-import numpy as np
-
 import dragon_health
 
 
-class TestDecodedImageHealth(unittest.TestCase):
-    def test_normal_image(self):
-        gradient = np.linspace(0, 255, 1344, dtype=np.uint8)
-        image = np.repeat(gradient[None, :, None], 760, axis=0)
-        image = np.repeat(image, 3, axis=2)
-
-        valid, metrics = dragon_health.decoded_image_health(image)
-
-        self.assertTrue(valid)
-        self.assertFalse(metrics["low_light"])
-
-    def test_textured_low_light_image(self):
-        checkerboard = np.indices((760, 1344)).sum(axis=0) % 2
-        luminance = np.where(checkerboard, 14, 8).astype(np.uint8)
-        image = np.repeat(luminance[:, :, None], 3, axis=2)
-
-        valid, metrics = dragon_health.decoded_image_health(image)
-
-        self.assertTrue(valid)
-        self.assertTrue(metrics["low_light"])
-
-    def test_blank_image(self):
-        image = np.zeros((760, 1344, 3), dtype=np.uint8)
-
-        valid, _ = dragon_health.decoded_image_health(image)
-
-        self.assertFalse(valid)
-
-    def test_flat_tinted_image(self):
-        image = np.empty((760, 1344, 3), dtype=np.uint8)
-        image[:] = (0, 20, 40)
-
-        valid, _ = dragon_health.decoded_image_health(image)
-
-        self.assertFalse(valid)
-
-    def test_horizontal_stripes(self):
-        luminance = np.repeat((np.arange(760) % 2 * 255)[:, None], 1344, axis=1).astype(np.uint8)
-        image = np.repeat(luminance[:, :, None], 3, axis=2)
-
-        valid, _ = dragon_health.decoded_image_health(image)
-
-        self.assertFalse(valid)
-
-    def test_wrong_dimensions(self):
-        image = np.zeros((759, 1344, 3), dtype=np.uint8)
-
-        valid, _ = dragon_health.decoded_image_health(image)
-
-        self.assertFalse(valid)
-
-
-class TestCameradProcessDetection(unittest.TestCase):
+class TestServiceHealth(unittest.TestCase):
     @patch.object(dragon_health, "run")
-    def test_prefers_v1_process(self, run):
-        run.return_value = (0, "", "")
-
-        self.assertEqual(dragon_health.active_camerad_process(), "camerad_v1")
-        run.assert_called_once_with(["pgrep", "-x", "camerad_v1"], timeout=2)
+    def test_all_services_running(self, run):
+        run.return_value = (0, "run: /var/service/main: (pid 1) 5s", "")
+        self.assertTrue(dragon_health.check_services())
+        self.assertEqual(run.call_count, len(dragon_health.SERVICES))
 
     @patch.object(dragon_health, "run")
-    def test_accepts_stock_process(self, run):
-        run.side_effect = [(-1, "", ""), (0, "", "")]
-
-        self.assertEqual(dragon_health.active_camerad_process(), "camerad")
-
-    @patch.object(dragon_health, "run")
-    def test_no_camera_process(self, run):
-        run.return_value = (-1, "", "")
-
-        self.assertIsNone(dragon_health.active_camerad_process())
+    def test_stopped_service_fails(self, run):
+        run.return_value = (0, "down: /var/service/main: 5s", "")
+        self.assertFalse(dragon_health.check_services())
 
 
 class TestBluetoothHealth(unittest.TestCase):

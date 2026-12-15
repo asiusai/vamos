@@ -103,10 +103,10 @@ case "${1:-}" in
     echo "  build disk         Assemble initial disk image; accepts --storage ufs"
     echo "  build all          Do all three in order; accepts --storage ufs"
     echo "  devices            List connected Dragon devices and USB speeds"
-    echo "  flash              Flash a prepared local VamOS + openpilot build"
+    echo "  flash              Flash a prepared local VamOS build"
     echo "  flash --remote [VERSION]  Flash the latest or specified published release"
     echo "  uboot              Install published U-Boot; preserve OS and data"
-    echo "                     flash accepts --no-openpilot, --manifest PATH, and --yes"
+    echo "                     flash accepts --manifest PATH and --yes"
     echo "  profile [diff]     Profile rootfs or diff two profiles"
     case "${1:-}" in ""|-h|--help) exit 0 ;; *) exit 2 ;; esac ;;
 esac

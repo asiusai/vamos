@@ -333,7 +333,7 @@ def _parse_image(raw: object, base: str) -> ImageSpec:
 def load_manifest(source: str, *, allow_unsigned: bool = False) -> Manifest:
   raw, base = _read_json_source(source, allow_unsigned=allow_unsigned)
   if isinstance(raw, list):
-    # Accept comma-style manifests for local tooling compatibility.
+    # Accept a plain partition list for local tooling compatibility.
     partitions = raw
     version = "unspecified"
     manifest_version = 1
@@ -347,7 +347,7 @@ def load_manifest(source: str, *, allow_unsigned: bool = False) -> Manifest:
     if minimum_updater > UPDATER_VERSION:
       raise UpdateError(f"manifest requires updater version {minimum_updater}")
   else:
-    raise UpdateError("manifest must be an object or a comma-style partition list")
+    raise UpdateError("manifest must be an object or a partition list")
 
   if manifest_version != MANIFEST_VERSION:
     raise UpdateError(f"unsupported manifest version {manifest_version!r}")
@@ -538,7 +538,7 @@ def verify_system_contents(device: Path, expected_version: str) -> str:
       root / "ASIUS",
       root / "VERSION",
       root / "etc/runit/1",
-      root / "usr/comma/comma.sh",
+      root / "etc/sv/main/run",
       root / "usr/bin/vamos-update",
       root / "usr/bin/vamos-boot",
       root / "usr/lib/vamos/update.py",
@@ -551,7 +551,7 @@ def verify_system_contents(device: Path, expected_version: str) -> str:
       raise UpdateError(f"system image lacks rollback support: {', '.join(missing)}")
     if not os.access(root / "etc/runit/1", os.X_OK):
       raise UpdateError("system image runit stage 1 is not executable")
-    if not os.access(root / "usr/comma/comma.sh", os.X_OK):
+    if not os.access(root / "etc/sv/main/run", os.X_OK):
       raise UpdateError("system image launcher is not executable")
     if filesystem == "erofs" and not os.access(root / "usr/lib/vamos/root-init", os.X_OK):
       raise UpdateError("EROFS image lacks executable writable-root initialization")

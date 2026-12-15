@@ -1,7 +1,7 @@
 [project]
 name = "vamos"
 version = "0.1.0"
-authors = [{name = "Vehicle Researcher", email = "user@comma.ai"}]
+authors = [{name = "Asius", email = "contact@asius.ai"}]
 requires-python = ">=3.12.3, <3.13"
 description = ""
 dependencies = [
@@ -19,12 +19,12 @@ dependencies = [
   # WebRTC device streaming
   "libdatachannel-py==2026.1.0.dev2",
 
-  # On-device camera/encoder health diagnostics and Private Live JPEG fallback
+  # Camera and encoder diagnostics and JPEG image tools for programs
   "av==13.1.0",
   "Pillow==13.0.0",
 
-  # Device workload ABI and build tools. Keep these pinned in VamOS so image
-  # builds do not fetch workload source, models, or build metadata.
+  # Common robotics libraries and build tools for programs. Keep these pinned
+  # in VamOS so image builds do not fetch program source, models, or build metadata.
   "sounddevice==0.5.6",
   "requests==2.34.2",
   "tqdm==4.70.1",
@@ -38,7 +38,7 @@ dependencies = [
   "comma-deps-zstd==1.5.6.post103",
   "comma-deps-json11==20170411.0.post103",
   "comma-deps-gcc-arm-none-eabi==13.2.1.post103",
-  # SConstruct imports this even when openpilot's optional tools are disabled.
+  # Build scripts import this even when optional tools are disabled.
   "comma-deps-ncurses==6.5.post103",
   "PyJWT[crypto]==2.15.1",
   "websocket-client==1.9.2",
@@ -46,7 +46,7 @@ dependencies = [
   "setproctitle==1.3.7",
   "jeepney==0.9.0",
   "zstandard==0.25.0",
-  # Panda USB, vehicle authentication, and native workload builds.
+  # USB devices, authentication, and native program builds.
   "libusb1==3.4.0",
   "libusb-package==1.0.30.0",
   "pycryptodome==3.23.0",

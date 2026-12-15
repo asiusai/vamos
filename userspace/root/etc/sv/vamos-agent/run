@@ -1,0 +1,6 @@
+#!/bin/sh
+# App connection, pairing, device settings, button and LEDs, and the program socket (docs/agent.md).
+exec 2>&1
+install -d -o vamos -g vamos -m 0755 /run/vamos/agent
+install -d -o vamos -g vamos -m 0700 /data/vamos
+exec runuser -u vamos -- /usr/bin/vamos-agent

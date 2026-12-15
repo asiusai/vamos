@@ -1,8 +1,8 @@
 #!/bin/sh
-# Apply manual SSH and physical password settings after atomic parameter changes.
+# Apply the SSH and physical password settings after atomic setting changes.
 exec 2>&1
 
-WATCH_FILE="/data/params/d/SshEnabled"
+WATCH_FILE="/data/vamos/settings/SshEnabled"
 WATCH_DIR=$(dirname "$WATCH_FILE")
 STATE_FILE="/run/ssh-param-watcher.last"
 
@@ -11,19 +11,19 @@ get_value() {
   cat "$WATCH_FILE" 2>/dev/null || echo ""
 }
 
-# Wait for the params directory to exist before reading initial state or watching.
+# Wait for the settings directory to exist before reading initial state or watching.
 while [ ! -d "$WATCH_DIR" ]; do
   sleep 1
 done
 
 # Apply initial policy (stage 1 already applies physical_login before stage 2).
-/usr/comma/set_ssh.sh 2>/dev/null || true
+/usr/lib/vamos/set_ssh.sh 2>/dev/null || true
 if [ ! -f /run/vamos-physical-ssh.conf ]; then
   /usr/bin/python3 /usr/lib/vamos/physical_login.py --reload
 fi
 get_value > "$STATE_FILE"
 
-# Watch the directory, not the file: Params writes can replace or delete the
+# Watch the directory, not the file: setting writes can replace or delete the
 # inode atomically, which would otherwise terminate the watcher.
 WATCH_FILENAME=$(basename "$WATCH_FILE")
 exec inotifywait -m -e modify,create,delete,move "$WATCH_DIR" 2>/dev/null | while read -r dir event file; do
@@ -35,7 +35,7 @@ exec inotifywait -m -e modify,create,delete,move "$WATCH_DIR" 2>/dev/null | whil
   NEW_VALUE=$(get_value)
   LAST_VALUE=$(cat "$STATE_FILE" 2>/dev/null || echo "")
   if [ "$NEW_VALUE" != "$LAST_VALUE" ]; then
-    /usr/comma/set_ssh.sh 2>/dev/null || true
+    /usr/lib/vamos/set_ssh.sh 2>/dev/null || true
     echo "$NEW_VALUE" > "$STATE_FILE"
   fi
 done

@@ -31,15 +31,12 @@ jobs:
           PYTHONPATH: .:tools
         run: |
           python3 -m unittest \
-            tools.camerad_env_quote_test \
-            tools.validate_camerad_vfe_test \
             tools.test_resources \
             tools.test_hardware \
             tools.test_boot_led_pattern \
             tools.test_camera_led_recovery \
             tools.test_physical_login \
              tools.test_trim \
-             tools.test_download_source \
              tools.update.test_vamos_update \
              tools.test_usb_role \
              tools.test_wifi_scan \

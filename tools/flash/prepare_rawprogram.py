@@ -28,15 +28,13 @@ def sha256_file(path: Path) -> str:
     return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def operations_for_payload(manifest: dict, payload: str) -> list[dict]:
+def factory_operations(manifest: dict) -> list[dict]:
   sector_size = manifest.get("sector_size")
   if sector_size not in SUPPORTED_SECTOR_SIZES:
     raise ValueError("unsupported local flash sector size")
   if manifest.get("manifest_version") != 3:
     raise ValueError("unsupported local flash manifest; rebuild with persist support")
-  if payload == "openpilot" and "openpilot" not in manifest["optional_payloads"]:
-    raise ValueError("This factory release contains VamOS alone. Select --no-openpilot.")
-  operations = manifest["base"]["operations"] if payload == "base" else manifest["optional_payloads"]["openpilot"]["operations"]
+  operations = manifest["base"]["operations"]
   persist = manifest["persist"]
   begin, length = persist["offset"], persist["size"]
   if begin <= 0 or length <= 0 or begin % sector_size or length % sector_size:
@@ -66,12 +64,11 @@ def prepared_cache_valid(
   output: Path,
   payload_sha256: str,
   legacy_manifest_sha256: str,
-  payload: str,
   programs: list[dict],
 ) -> dict | None:
   try:
     marker = json.loads((output / CACHE_MARKER).read_text(encoding="utf-8"))
-    if marker.get("payload") != payload:
+    if marker.get("payload") != "base":
       return None
     if marker.get("cache_version") == CACHE_VERSION:
       if marker.get("payload_sha256") != payload_sha256:
@@ -109,11 +106,11 @@ def prepared_cache_valid(
     return None
 
 
-def prepare_payload(manifest_path: Path, output: Path, payload: str) -> bool:
-  """Materialize one payload, returning True when a verified cache was reused."""
+def prepare(manifest_path: Path, output: Path) -> bool:
+  """Materialize the factory image, returning True when a verified cache was reused."""
   manifest_bytes = manifest_path.read_bytes()
   manifest = json.loads(manifest_bytes)
-  operations = operations_for_payload(manifest, payload)
+  operations = factory_operations(manifest)
   programs = expected_programs(operations)
   payload_digest = sha256(json.dumps({
     "operations": operations,
@@ -124,7 +121,6 @@ def prepare_payload(manifest_path: Path, output: Path, payload: str) -> bool:
     output,
     payload_digest,
     sha256(manifest_bytes),
-    payload,
     programs,
   )
   if cached is not None:
@@ -139,7 +135,7 @@ def prepare_payload(manifest_path: Path, output: Path, payload: str) -> bool:
         encoding="utf-8",
       )
       os.replace(marker_tmp, marker_path)
-    print(f"Reusing {len(programs)} verified {payload} program ranges in {output}")
+    print(f"Reusing {len(programs)} verified program ranges in {output}")
     return True
 
   temporary = output.with_name(f".{output.name}.tmp")
@@ -178,7 +174,7 @@ def prepare_payload(manifest_path: Path, output: Path, payload: str) -> bool:
       ElementTree.SubElement(root, "program", {
         "SECTOR_SIZE_IN_BYTES": str(sector_size),
         "filename": filename,
-        "label": f"{payload}-{index}",
+        "label": f"base-{index}",
         "num_partition_sectors": str(len(raw) // sector_size),
         "physical_partition_number": "0",
         "start_sector": str(operation["offset"] // sector_size),
@@ -191,7 +187,7 @@ def prepare_payload(manifest_path: Path, output: Path, payload: str) -> bool:
     marker = {
       "cache_version": CACHE_VERSION,
       "files": prepared_files,
-      "payload": payload,
+      "payload": "base",
       "payload_sha256": payload_digest,
       "rawprogram_sha256": sha256(rawprogram_path.read_bytes()),
     }
@@ -207,7 +203,7 @@ def prepare_payload(manifest_path: Path, output: Path, payload: str) -> bool:
     shutil.rmtree(temporary, ignore_errors=True)
     raise
 
-  print(f"Prepared {len(programs)} verified {payload} program ranges in {output}")
+  print(f"Prepared {len(programs)} verified program ranges in {output}")
   return False
 
 
@@ -215,11 +211,10 @@ def main() -> None:
   parser = argparse.ArgumentParser()
   parser.add_argument("manifest", type=Path)
   parser.add_argument("output", type=Path)
-  parser.add_argument("--payload", choices=("base", "openpilot"), required=True)
   args = parser.parse_args()
 
   try:
-    prepare_payload(args.manifest, args.output, args.payload)
+    prepare(args.manifest, args.output)
   except (KeyError, OSError, TypeError, ValueError, json.JSONDecodeError, lzma.LZMAError) as error:
     raise SystemExit(str(error)) from error
 

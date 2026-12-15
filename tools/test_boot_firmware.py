@@ -46,8 +46,7 @@ class BootFirmwareTests(unittest.TestCase):
     (self.recipe / "uboot.json.sig").write_bytes(key.sign(manifest_bytes))
     (self.recipe / "uboot.bin").write_bytes(template)
     self.state = root / "state"
-    self.offroad = root / "IsOffroad"
-    self.continue_script = root / "continue.sh"
+    self.busy = root / "busy"
     self.soc_serial = root / "soc_serial"
     self.lock = root / "lock/vamos-boot-firmware.lock"
     self.reboot = root / "vamos-hypervisor-reboot-required"
@@ -55,7 +54,6 @@ class BootFirmwareTests(unittest.TestCase):
       ("LOCK_FILE", self.lock),
       ("HYPERVISOR_REBOOT_MARKER", self.reboot),
       ("UPDATE_PUBLIC_KEY", self.public_key),
-      ("CONTINUE_SCRIPT", self.continue_script),
       ("SOC_SERIAL", self.soc_serial),
     ):
       patcher = mock.patch.object(firmware, name, value)
@@ -67,7 +65,7 @@ class BootFirmwareTests(unittest.TestCase):
     self.addCleanup(patcher.stop)
 
   def install(self, **arguments):
-    return firmware.install(self.device, self.recipe, self.state, offroad=self.offroad, **arguments)
+    return firmware.install(self.device, self.recipe, self.state, busy=self.busy, **arguments)
 
   def saved(self):
     return json.loads((self.state / "state.json").read_text())
@@ -100,12 +98,12 @@ class BootFirmwareTests(unittest.TestCase):
       self.install()
     self.assertEqual(offsets, [variant["xbl"]["offset"], variant["devcfg"]["offset"]])
 
-  def test_onroad_defers_the_installation(self):
-    self.offroad.write_text("0")
-    self.assertEqual(self.install()["state"], "deferred")
+  def test_busy_program_defers_the_installation(self):
+    self.busy.write_text("engaged")
+    self.assertEqual(self.install(), {"state": "deferred", "reason": "program busy"})
     self.assertEqual(self.device.read_bytes(), self.before)
     self.assertFalse(self.state.exists())
-    self.offroad.write_text("1")
+    self.busy.unlink()
     self.assertEqual(self.install()["state"], "installed")
 
   def test_missing_or_tampered_signature_is_rejected(self):
@@ -117,12 +115,6 @@ class BootFirmwareTests(unittest.TestCase):
     sig.unlink()
     with self.assertRaisesRegex(firmware.FirmwareError, "signature"):
       self.install()
-    self.assertEqual(self.device.read_bytes(), self.before)
-
-  def test_unknown_offroad_defers_when_openpilot_is_installed(self):
-    self.continue_script.write_text("#!/bin/sh\n")
-    result = self.install()
-    self.assertEqual(result, {"state": "deferred", "reason": "offroad state unknown"})
     self.assertEqual(self.device.read_bytes(), self.before)
 
   def test_cached_current_state_skips_nor_reads_until_forced(self):
@@ -194,7 +186,7 @@ class BootFirmwareTests(unittest.TestCase):
   def test_hypervisor_reboot_marker_defers_without_probing_or_writing(self):
     self.reboot.touch()
     with mock.patch.object(firmware, "find_mtd", side_effect=AssertionError("unexpected MTD probe")):
-      result = firmware.install(None, self.recipe, self.state, offroad=self.offroad)
+      result = firmware.install(None, self.recipe, self.state, busy=self.busy)
     self.assertEqual(result, {"state": "deferred", "reason": "hypervisor reboot pending"})
     self.assertEqual(self.device.read_bytes(), self.before)
     self.assertFalse(self.state.exists())
@@ -208,7 +200,7 @@ class BootFirmwareTests(unittest.TestCase):
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     try:
       with mock.patch.object(firmware, "find_mtd", side_effect=AssertionError("unexpected MTD probe")):
-        result = firmware.install(None, self.recipe, self.state, offroad=self.offroad)
+        result = firmware.install(None, self.recipe, self.state, busy=self.busy)
       self.assertEqual(result, {"state": "deferred", "reason": "busy"})
       self.assertEqual(self.device.read_bytes(), self.before)
     finally:
@@ -316,7 +308,7 @@ class BootFirmwareTests(unittest.TestCase):
       'n=$((n + 1))\n'
       f'echo "$n" > "{counter}"\n'
       'if [ "$n" -eq 1 ]; then\n'
-      '  echo \'{"reason": "onroad", "state": "deferred"}\'\n'
+      '  echo \'{"reason": "program busy", "state": "deferred"}\'\n'
       '  exit 3\n'
       'fi\n'
       'echo \'{"state": "installed"}\'\n'
@@ -391,7 +383,7 @@ class BootFirmwareTests(unittest.TestCase):
       self.assertTrue(reboot_called.exists(), "reboot did not run after firmware lock was released")
       # While vamos-hypervisor-reboot holds fd 9 through shutdown, new installs must defer as busy.
       result = firmware.install(
-        self.device, self.recipe, self.state, offroad=self.offroad, force=True,
+        self.device, self.recipe, self.state, busy=self.busy, force=True,
         lock_file=lock_path, hypervisor_reboot=root / "absent",
       )
       self.assertEqual(result, {"state": "deferred", "reason": "busy"})

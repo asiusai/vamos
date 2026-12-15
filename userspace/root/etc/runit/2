@@ -37,11 +37,10 @@ fi
 # One cp call for all services: a process start for each service costs 0.3 s in total.
 [ $# -eq 0 ] || cp -a "$@" /run/runit/service/
 
-# /data/continue.sh is the complete opt-in to the driving workload. A bare
-# vamOS installation never starts openpilot, its recovery clone, or the
-# driving-specific idle power policy.
-if [ ! -x /data/continue.sh ]; then
-    rm -rf /run/runit/service/openpilot /run/runit/service/power_monitor
+# The idle power policy applies only while a program is installed. Without
+# /data/launch.sh the device stays on and reachable for an install.
+if [ ! -x /data/launch.sh ]; then
+    rm -rf /run/runit/service/power_monitor
 fi
 
 # Tailscale is opt-in. Authenticated devices create this persistent marker.

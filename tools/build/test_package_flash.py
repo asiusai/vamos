@@ -11,14 +11,13 @@ from package_flash import (
   load_object_cache,
   main,
   package_base_image,
-  package_delta,
   package_programmer,
   program_operation,
 )
 
 
 class PackageFlashTest(unittest.TestCase):
-  def test_standalone_factory_packages_without_workload_images(self) -> None:
+  def test_factory_packages_the_vamos_disk_alone(self) -> None:
     with tempfile.TemporaryDirectory() as temporary:
       root = Path(temporary)
       disk = root / "disk.img"
@@ -35,7 +34,7 @@ class PackageFlashTest(unittest.TestCase):
            patch("package_flash.OUTPUT_DIR"), patch("package_flash.OBJECT_CACHE"):
         main()
       manifest = json.loads((output / "flash.json").read_text())
-      self.assertEqual(manifest["optional_payloads"], {})
+      self.assertNotIn("optional_payloads", manifest)
       self.assertEqual(manifest["base"]["image"]["size"], 16384)
       self.assertTrue(any(operation["operation"] == "program" for operation in manifest["base"]["operations"]))
 
@@ -56,36 +55,6 @@ class PackageFlashTest(unittest.TestCase):
       self.assertEqual(len(operations), 4)
       self.assertEqual(operations[2]["operation"], "program")
       self.assertLess(operations[2]["compressed_size"], CHUNK_SIZE)
-
-  def test_delta_packages_program_and_erase_ranges(self) -> None:
-    with tempfile.TemporaryDirectory() as temporary:
-      root = Path(temporary)
-      baseline = root / "userdata.img"
-      updated = root / "userdata-openpilot.img"
-      keep = b"same" + bytes(CHUNK_SIZE - len("same"))
-      removed = b"remove" + bytes(CHUNK_SIZE - len("remove"))
-      added = b"openpilot" + bytes(CHUNK_SIZE - len("openpilot"))
-      baseline.write_bytes(keep + removed + bytes(CHUNK_SIZE))
-      updated.write_bytes(keep + bytes(CHUNK_SIZE) + added)
-
-      with patch("package_flash.OUTPUT_DIR", root / "out"):
-        (root / "out").mkdir()
-        operations, size = package_delta(
-          baseline,
-          updated,
-          4096,
-          "https://updates.example/objects",
-        )
-
-      self.assertEqual(size, CHUNK_SIZE * 3)
-      self.assertEqual(len(operations), 2)
-      self.assertEqual(operations[0], {
-        "offset": 4096 + CHUNK_SIZE,
-        "operation": "erase",
-        "size": CHUNK_SIZE,
-      })
-      self.assertEqual(operations[1]["offset"], 4096 + 2 * CHUNK_SIZE)
-      self.assertEqual(operations[1]["operation"], "program")
 
   def test_rejects_lfs_pointer_programmer(self) -> None:
     with tempfile.TemporaryDirectory() as temporary:
@@ -108,7 +77,6 @@ class PackageFlashTest(unittest.TestCase):
       manifest = {
         "manifest_version": 3,
         "base": {"operations": [operation]},
-        "optional_payloads": {},
       }
       manifest_path = output / "flash.json"
       manifest_path.write_text(json.dumps(manifest))

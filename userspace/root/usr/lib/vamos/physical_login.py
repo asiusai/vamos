@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-PARAM = Path('/data/params/d/PhysicalPasswordLogin')
+PARAM = Path('/data/vamos/settings/PhysicalPasswordLogin')
 POLICY = Path('/run/vamos-physical-ssh.conf')
 UART_ENABLED = Path('/run/vamos-physical-login-enabled')
 

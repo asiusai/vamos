@@ -1,0 +1,278 @@
+"""Program socket: an installed program adds app methods, live state, a busy lock, LEDs, and button events.
+
+Protocol: docs/agent.md. One JSON object per line over /run/vamos/agent.sock.
+"""
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import socket
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from vamos.agent.log import cloudlog
+from vamos.agent.settings import RUN_ROOT, atomic_write
+
+SOCKET_PATH = RUN_ROOT / "agent.sock"
+BUSY_PATH = RUN_ROOT / "busy"
+CALL_TIMEOUT_S = 60.
+MAX_LINE_BYTES = 8 * 1024 * 1024
+BUSY_ERROR = -32001
+MAX_CONNECTIONS = 16
+NOT_PROVIDED_ERROR = -32601
+
+
+class BusyError(PermissionError):
+  rpc_code = -32001
+
+
+class ProgramError(RuntimeError):
+  def __init__(self, code: int, message: str):
+    super().__init__(message)
+    self.code = self.rpc_code = code
+
+
+class _Pending:
+  def __init__(self):
+    self.event = threading.Event()
+    self.reply: dict | None = None
+
+
+class ProgramConnection:
+  def __init__(self, bridge: Program, sock: socket.socket):
+    self.bridge, self.sock = bridge, sock
+    self.name: str | None = None
+    self.version: str | None = None
+    self.methods: frozenset[str] = frozenset()
+    self.state: dict[str, Any] = {}
+    self.busy: str | None = None
+    self.leds: list[list[float]] | None = None
+    self.events: frozenset[str] = frozenset()
+    self.send_lock = threading.Lock()
+    self.pending: dict[int, _Pending] = {}
+    self.closed = threading.Event()
+
+  def send(self, message: dict) -> None:
+    data = json.dumps(message, separators=(",", ":"), default=str).encode() + b"\n"
+    with self.send_lock:
+      self.sock.sendall(data)
+
+  def close(self) -> None:
+    if self.closed.is_set():
+      return
+    self.closed.set()
+    try:
+      self.sock.close()
+    except OSError:
+      pass
+    for pending in list(self.pending.values()):
+      pending.event.set()
+
+  def handle(self, message: dict) -> None:
+    kind = message.get("type")
+    if kind == "hello":
+      methods = message.get("methods") or []
+      if not isinstance(methods, list) or not all(isinstance(m, str) for m in methods):
+        raise ValueError("methods must be a list of names")
+      self.name = str(message.get("name") or "program")[:64]
+      self.version = str(message.get("version") or "")[:128]
+      self.methods = frozenset(methods)
+      cloudlog.event("agent.program.hello", name=self.name, version=self.version, methods=len(self.methods))
+    elif kind == "result":
+      pending = self.pending.get(message.get("id"))
+      if pending is not None:
+        pending.reply = message
+        pending.event.set()
+    elif kind == "state":
+      state = message.get("state")
+      if isinstance(state, dict):
+        self.state = state
+    elif kind == "send":
+      to, body = message.get("to"), message.get("body")
+      if isinstance(to, str) and isinstance(body, dict):
+        self.bridge.send_peer(to, body)
+    elif kind == "busy":
+      reason = message.get("reason") if message.get("busy") else None
+      self.busy = (str(reason or "busy")[:80]) if message.get("busy") else None
+      self.bridge.update_busy()
+    elif kind == "leds":
+      colors = message.get("colors")
+      if colors is None:
+        self.leds = None
+      elif (isinstance(colors, list) and len(colors) == 8 and
+            all(isinstance(c, list) and len(c) == 3 and all(isinstance(v, (int, float)) for v in c) for c in colors)):
+        self.leds = [[max(0., min(255., float(v))) for v in color] for color in colors]
+        self.bridge.led_owner = self
+      else:
+        raise ValueError("colors must be 8 [r, g, b] lists or null")
+    elif kind == "subscribe":
+      events = message.get("events") or []
+      if isinstance(events, list):
+        self.events = frozenset(str(e) for e in events)
+
+  def call(self, call_id: int, sender: str, transport: str, method: str, params: dict) -> Any:
+    pending = _Pending()
+    self.pending[call_id] = pending
+    try:
+      self.send({"type": "call", "id": call_id, "sender": sender, "transport": transport, "method": method, "params": params})
+      if not pending.event.wait(CALL_TIMEOUT_S) or pending.reply is None:
+        raise ProgramError(-32000, "The program did not answer")
+      if "error" in pending.reply:
+        error = pending.reply["error"] if isinstance(pending.reply["error"], dict) else {}
+        raise ProgramError(int(error.get("code", -32000)), str(error.get("message", "Program error")))
+      return pending.reply.get("result")
+    finally:
+      self.pending.pop(call_id, None)
+
+
+class Program:
+  """Connections of the installed program. A program can use several (for example one per process).
+
+  Methods, live state, and button subscriptions combine over all connections. The busy lock holds while any
+  connection sets it. The LEDs follow the connection that set them last.
+  """
+
+  def __init__(self, path: Path = SOCKET_PATH, busy_path: Path = BUSY_PATH):
+    self.path, self.busy_path = path, busy_path
+    self.lock = threading.Lock()
+    self.connections: list[ProgramConnection] = []
+    self.ids = itertools.count(1)
+    self.peer_sender: Callable[[str, dict], None] | None = None
+    self.on_change: Callable[[], None] | None = None
+    self.led_owner: ProgramConnection | None = None
+
+  # Agent side
+
+  def active(self) -> list[ProgramConnection]:
+    with self.lock:
+      return [c for c in self.connections if not c.closed.is_set()]
+
+  def current(self) -> ProgramConnection | None:
+    """The connection that registered the program name, or the first one."""
+    connections = self.active()
+    return next((c for c in connections if c.name is not None), connections[0] if connections else None)
+
+  def info(self) -> dict | None:
+    named = [c for c in self.active() if c.name is not None]
+    if not named:
+      return None
+    methods = sorted({m for c in named for m in c.methods})
+    return {"name": named[0].name, "version": named[0].version, "methods": methods}
+
+  def _provider(self, method: str) -> ProgramConnection | None:
+    return next((c for c in self.active() if method in c.methods), None)
+
+  def provides(self, method: str) -> bool:
+    return self._provider(method) is not None
+
+  def call(self, sender: str, transport: str, method: str, params: dict) -> Any:
+    connection = self._provider(method)
+    if connection is None:
+      raise ProgramError(NOT_PROVIDED_ERROR, "Method not available: no program provides it")
+    return connection.call(next(self.ids), sender, transport, method, params)
+
+  def state(self) -> dict[str, Any]:
+    state: dict[str, Any] = {}
+    for connection in self.active():
+      state.update(connection.state)
+    return state
+
+  def busy(self) -> str | None:
+    return next((c.busy for c in self.active() if c.busy is not None), None)
+
+  def require_idle(self) -> None:
+    reason = self.busy()
+    if reason is not None:
+      raise BusyError(f"Device is busy: {reason}")
+
+  def leds(self) -> list[list[float]] | None:
+    owner = self.led_owner
+    if owner is not None and not owner.closed.is_set() and owner.leds is not None:
+      return owner.leds
+    return next((c.leds for c in self.active() if c.leds is not None), None)
+
+  def emit(self, event: str, message: dict) -> None:
+    for connection in self.active():
+      if event in connection.events:
+        try:
+          connection.send({"type": event, **message})
+        except OSError:
+          connection.close()
+
+  def send_peer(self, to: str, body: dict) -> None:
+    if self.peer_sender is not None:
+      self.peer_sender(to, body)
+
+  def update_busy(self) -> None:
+    reason = self.busy()
+    try:
+      if reason is None:
+        self.busy_path.unlink(missing_ok=True)
+      else:
+        atomic_write(self.busy_path, reason.encode(), 0o644)
+    except OSError:
+      cloudlog.exception("agent.program.busy_file_failed")
+    if self.on_change is not None:
+      self.on_change()
+
+  # Socket server
+
+  def serve(self, stop: threading.Event) -> None:
+    self.path.parent.mkdir(parents=True, exist_ok=True)
+    self.path.unlink(missing_ok=True)
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(self.path))
+    os.chmod(self.path, 0o660)
+    server.listen(4)
+    server.settimeout(1.)
+    self.update_busy()
+    while not stop.is_set():
+      try:
+        sock, _ = server.accept()
+      except TimeoutError:
+        continue
+      except OSError:
+        cloudlog.exception("agent.program.accept_failed")
+        continue
+      connection = ProgramConnection(self, sock)
+      with self.lock:
+        self.connections = [c for c in self.connections if not c.closed.is_set()]
+        if len(self.connections) >= MAX_CONNECTIONS:
+          sock.close()
+          continue
+        self.connections.append(connection)
+      threading.Thread(target=self._read, args=(connection,), daemon=True, name="program-read").start()
+    server.close()
+
+  def _read(self, connection: ProgramConnection) -> None:
+    buffer = b""
+    try:
+      while not connection.closed.is_set():
+        chunk = connection.sock.recv(65536)
+        if not chunk:
+          break
+        buffer += chunk
+        if len(buffer) > MAX_LINE_BYTES:
+          raise ValueError("program message too large")
+        while b"\n" in buffer:
+          line, buffer = buffer.split(b"\n", 1)
+          if line.strip():
+            try:
+              connection.handle(json.loads(line))
+            except (ValueError, TypeError):
+              cloudlog.exception("agent.program.bad_message")
+    except (OSError, ValueError):
+      pass
+    finally:
+      connection.close()
+      with self.lock:
+        if connection in self.connections:
+          self.connections.remove(connection)
+      cloudlog.event("agent.program.closed", name=connection.name)
+      self.update_busy()
+
+
+program = Program()

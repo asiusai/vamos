@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'userspace/root/usr/comma/set-hostname.sh'
+SCRIPT = Path(__file__).resolve().parents[1] / 'userspace/root/usr/lib/vamos/set-hostname.sh'
 
 
 class DeviceNameTest(unittest.TestCase):

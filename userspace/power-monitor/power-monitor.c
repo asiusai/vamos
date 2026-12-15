@@ -1,7 +1,11 @@
 /*
- * vamos-power-monitor: turn the device off when idle for an hour without
- * openpilot's watchdog heartbeat, an active SSH session, or an engaged car.
- * Replaces the resident Python poller (saving ~12 MiB RSS and periodic shell forks).
+ * vamos-power-monitor: turn the device off after an hour without activity.
+ * Activity is one of these:
+ *   - a program heartbeat: the program writes its CLOCK_MONOTONIC seconds to
+ *     /var/tmp/power_watchdog,
+ *   - the busy lock: /run/vamos/agent/busy exists,
+ *   - an established SSH connection.
+ * A native daemon: no resident Python process and no shell forks.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -42,15 +46,11 @@ static double read_double(const char *rel) {
   return v;
 }
 
-static bool file_starts_with_one(const char *rel) {
+static bool file_exists(const char *rel) {
   char path[512];
   build_path(path, sizeof(path), rel);
-  int fd = open(path, O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return false;
-  char ch = '\0';
-  ssize_t n = read(fd, &ch, 1);
-  close(fd);
-  return n == 1 && ch == '1';
+  struct stat st;
+  return stat(path, &st) == 0;
 }
 
 /* Check /proc/net/tcp and /proc/net/tcp6 for ESTABLISHED (state 01) connections on local port 22 (0x0016). */
@@ -83,9 +83,9 @@ static bool ssh_active(void) {
   return proc_tcp_has_ssh("/proc/net/tcp") || proc_tcp_has_ssh("/proc/net/tcp6");
 }
 
-static void write_shutdown_param(double now, double startup, double watchdog, double ssh, double engaged, double max_ts) {
+static void write_shutdown_log(double now, double startup, double watchdog, double ssh, double busy, double max_ts) {
   char path[512];
-  build_path(path, sizeof(path), "/data/params/d/LastAgnosPowerMonitorShutdown");
+  build_path(path, sizeof(path), "/data/vamos-power-monitor.log");
   int fd = open(path, O_CREAT | O_WRONLY | O_APPEND | O_CLOEXEC, 0644);
   if (fd < 0) {
     fprintf(stderr, "vamos-power-monitor: cannot write %s: %s\n", path, strerror(errno));
@@ -100,8 +100,8 @@ static void write_shutdown_param(double now, double startup, double watchdog, do
   char msg[512];
   int len = snprintf(
     msg, sizeof(msg),
-    "SHUTDOWN datetime=%s, time.monotonic=%.3f, startup=%.3f, watchdog=%.3f, ssh=%.3f, engaged=%.3f, max=%.3f\n",
-    stamp, now, startup, watchdog, ssh, engaged, max_ts);
+    "SHUTDOWN datetime=%s, time.monotonic=%.3f, startup=%.3f, watchdog=%.3f, ssh=%.3f, busy=%.3f, max=%.3f\n",
+    stamp, now, startup, watchdog, ssh, busy, max_ts);
   if (len > 0) {
     size_t to_write = (size_t)len < sizeof(msg) ? (size_t)len : sizeof(msg) - 1;
     ssize_t written = write(fd, msg, to_write);
@@ -148,7 +148,7 @@ int main(int argc, char **argv) {
   double startup = monotonic_seconds();
   double watchdog = 0.0;
   double ssh = 0.0;
-  double engaged = 0.0;
+  double busy = 0.0;
   double max_ts = startup;
 
   const struct timespec delay = { .tv_sec = (time_t)interval, .tv_nsec = 0 };
@@ -158,14 +158,14 @@ int main(int argc, char **argv) {
     if (ssh_active()) {
       ssh = now;
     }
-    if (file_starts_with_one("/data/params/d/IsEngaged")) {
-      engaged = now;
+    if (file_exists("/run/vamos/agent/busy")) {
+      busy = now;
     }
 
-    max_ts = max2(max_ts, max2(max2(startup, watchdog), max2(ssh, engaged)));
+    max_ts = max2(max_ts, max2(max2(startup, watchdog), max2(ssh, busy)));
     double dt = now - max_ts;
     if (dt > threshold) {
-      write_shutdown_param(now, startup, watchdog, ssh, engaged, max_ts);
+      write_shutdown_log(now, startup, watchdog, ssh, busy, max_ts);
       execl(poweroff_cmd, poweroff_cmd, (char *)NULL);
       execl("/sbin/poweroff", "poweroff", (char *)NULL);
       fprintf(stderr, "vamos-power-monitor: exec poweroff failed: %s\n", strerror(errno));

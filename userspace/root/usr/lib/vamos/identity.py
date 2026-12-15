@@ -148,11 +148,6 @@ def main(argv=None):
   if args.action == "replace":
     if not args.confirm_identity_change:
       parser.error("Replacement requires --confirm-identity-change")
-    processes = Path("/sys/fs/cgroup/openpilot/cgroup.procs")
-    if processes.exists() and processes.read_text().strip():
-      parser.error("Stop openpilot before replacing its identity")
-    if subprocess.run(["sv", "status", "/var/service/openpilot"], capture_output=True).stdout.startswith(b"run:"):
-      parser.error("Stop the openpilot service before replacing its identity")
   lock = os.open("/run/vamos-identity.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
   with os.fdopen(lock, "w"):
     fcntl.flock(lock, fcntl.LOCK_EX)
@@ -164,7 +159,7 @@ def main(argv=None):
       return 0
     READY.unlink(missing_ok=True)
     replacement = (load_key(args.from_file) if args.from_file else secure_key()) if args.action == "replace" else None
-    account = pwd.getpwnam("comma")
+    account = pwd.getpwnam("vamos")
     try:
       # Normal boots only read the key. Remount only for first provisioning or
       # an explicit replacement. The single private file is the source of truth.
@@ -178,7 +173,7 @@ def main(argv=None):
     if args.action == "replace":
       # Keep old user data intact. Require reboot so every process reloads the
       # identity. Pairing to a new identity is an explicit new enrollment.
-      print("Identity replaced. Reboot before starting openpilot.")
+      print("Identity replaced. Reboot the device now.")
     else:
       READY.touch(mode=0o600)
     return 0

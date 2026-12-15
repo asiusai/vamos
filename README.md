@@ -1,10 +1,9 @@
 # VamOS
 
-The device OS for Asius v0, built around the Radxa Dragon Q6A and designed to
-provide an AGNOS-compatible operational environment for openpilot without a
-screen or Android userspace. See the [AGNOS parity matrix](docs/agnos-parity.md)
-for equivalent capabilities, intentional hardware-specific differences, and
-the release checklist.
+VamOS is a generic, screenless robotics OS for Asius v0 (Radxa Dragon Q6A).
+The user installs one program from the app. VamOS runs it as service `main`.
+See [the runtime contract](docs/runtime.md) for services, programs, resource limits,
+factory reset, and the release checklist.
 
 [![fast](docs/fast.png)](https://discord.com/channels/469524606043160576/1262118077017882715/1482214461740683385)
 
@@ -16,14 +15,12 @@ the release checklist.
 ./vamos build system       # build the compressed EROFS system.img
 ./vamos build esp          # build the 256 MiB boot ESP
 ./vamos build ota          # build ESP and package a full OTA release
-./vamos build disk         # build the common factory disk + optional userdata
+./vamos build disk         # build the factory disk with blank userdata
 ./vamos build disk --storage ufs  # build the 4 KiB-sector UFS factory disk
 ./vamos devices            # list connected Dragons and USB speeds
-./vamos flash              # prepared local bundle with an openpilot payload
-./vamos flash --no-openpilot # local VamOS alone
+./vamos flash              # prepared local factory bundle
 ./vamos flash --remote 18.11 # a specific published release
-./vamos flash --remote     # latest published VamOS + openpilot
-./vamos flash --remote --no-openpilot # latest standalone VamOS factory image
+./vamos flash --remote     # latest published factory image
 ./vamos uboot              # published U-Boot only; preserve OS and data
 ./vamos profile diff A B   # diff two rootfs profiles
 ```
@@ -44,14 +41,12 @@ remaining capacity of larger UFS media.
 
 The sixth GPT entry reserves 64 MiB before userdata for `/persist`. Factory
 flashing preserves this region. First boot generates `/persist/asius/identity.seed`
-and mounts the filesystem read-only. Openpilot reads the key and derives its
-recording-access key from it. A missing or damaged identity stops openpilot,
-while local recovery access remains available.
+and mounts the filesystem read-only. The VamOS agent and programs read the key.
+A missing or damaged identity stops service `main`, while local recovery access remains available.
 
 Use `sudo vamos-identity status` to check identity storage. To import or replace
-an identity, first stop openpilot with `sudo sv down /var/service/openpilot`.
-Then run `sudo vamos-identity replace --from-file /path/to/key --confirm-identity-change`
-and reboot. Omit `--from-file` to generate a new identity. This changes device
+an identity, run `sudo vamos-identity replace --from-file /path/to/key --confirm-identity-change`
+and reboot at once. Omit `--from-file` to generate a new identity. This changes device
 identity and recording recovery access. Retain the old key privately when needed.
 Normal writes remain blocked by the read-only mount; root can deliberately
 unlock it. This is not a hardware fuse or protection against physical EDL access.
@@ -79,14 +74,13 @@ The current build targets Linux x86-64 on Ubuntu 24.04 or a compatible system.
 Windows, macOS, and ARM hosts are not supported by this build.
 USB permissions can require one sudo prompt.
 
-`flash --remote` selects the signed driving bundle used by the browser.
-`flash --remote --no-openpilot` selects the latest signed standalone image. Specify a version to select that factory release.
-Both download and cache verified image chunks and the matching programmer.
+`flash --remote` selects the latest signed factory image (`https://dist.asius.ai/vamos/flash-ufs.json`).
+Specify a version to select that factory release.
+It downloads and caches verified image chunks and the matching programmer.
 `flash` uses a prepared local factory manifest and its adjacent chunks. Use `--manifest PATH` to select another local manifest.
 It does not rebuild images or require the original full-disk image.
 The standalone executable defaults to `build/flash-ufs/flash.json` in the current directory.
 The source wrapper defaults to that path in this repository.
-Local and remote flashing accept `--no-openpilot`. Openpilot-only flashing is not supported.
 Use `--yes` to confirm an unattended installation.
 
 Flashing VamOS replaces recordings and settings. Device identity is preserved.
@@ -100,14 +94,14 @@ Set `VAMOS_PYTHON` to that environment's Python executable.
 The `devices` command and command help need no additional Python packages.
 Build a standalone executable with `bash tools/build/build_cli.sh` after installing `tools/flash/requirements-build.txt` in a virtual environment.
 
-Fresh devices accept `comma/comma` through physical USB NCM at `192.168.42.2` and UART.
-The openpilot and app Developer settings provide a **Default USB/UART passwords** toggle, enabled by default.
-Changing it requires confirmed ignition-off status. Pairing and claiming do not change it.
+Fresh devices accept `vamos/vamos` through physical USB NCM at `192.168.42.2` and UART.
+The app provides a **Default USB/UART passwords** toggle (setting `PhysicalPasswordLogin`), enabled by default.
+Pairing and claiming do not change it.
 Remote SSH requires an individual authorized key. There is no shared bootstrap key.
 Users can change their password with `passwd`. Normal OS updates preserve this change.
 The external USB port changes its role without a restart: see [External USB role](#external-usb-role).
 Host tools use `~/.ssh/asius_operator_ed25519` by default. Set `DRAGON_SSH_KEY` to select another operator key.
-Add its public key through local access or the app. Authorized keys are stored in `/data/params/d/GithubSshKeys`.
+Add its public key through local access or the app. Authorized keys are stored in `/data/vamos/settings/GithubSshKeys`.
 
 A running Dragon can enter Qualcomm EDL without the hardware button:
 
@@ -203,9 +197,6 @@ Other rules:
 - A one-shot service calls `sv down`. A `down` marker alone lets `runsv` restart it each second.
 - Stage 1 loads the radio modules in the background.
 - Stage 1 does not walk the home and data trees. A background job at idle priority repairs files with a wrong owner.
-  `/data/params` is small and stays in the boot path.
-- Stage 1 reads the file metadata of the openpilot checkout and the Python environment in the background.
-  openpilot's build check at each start reads the same metadata; this takes 0.3 s out of its wait.
 - The kernel has drivers for the Qualcomm family only. `kernel/configs/vamos.config` turns the other 50 SoC families off:
   the image is 10 MB smaller, loads 0.07 s faster in U-Boot, and init starts 0.17 s earlier.
 - Shutdown makes userdata read-only after the root overlay. The next boot then mounts it without a journal replay.
@@ -214,7 +205,7 @@ Find the next cost with a command trace: add `exec 9>/dev/kmsg; BASH_XTRACEFD=9;
 `/proc/sys/kernel/printk_devkmsg` to `on`. The kernel log then gives a time for each command.
 
 Measured on one board with cameras and a Panda, 2026-12-02, seconds after kernel start: root filesystem 1.37 to 0.75,
-runit stage 2 4.1 to 2.6, `manager.py` 7.6 to 3.8, `pandad` 10.0 to 6.2.
+runit stage 2 4.1 to 2.6.
 
 ## External USB role
 
@@ -243,10 +234,9 @@ Limits:
 
 ## Device name
 
-At boot, the console hostname comes from `/data/params/d/DeviceName`, normalized
+At boot, the console hostname comes from the setting `/data/vamos/settings/DeviceName`, normalized
 to lowercase ASCII letters, digits and hyphens (maximum 63 characters). Missing
-or entirely non-ASCII/punctuation names use `asius-v0`. Openpilot keeps the
-hostname synchronized with subsequent parameter changes. The original display
+or entirely non-ASCII/punctuation names use `asius-v0`. The original display
 name remains unchanged in the app and Bluetooth.
 
 ## Dragon hardware policy
@@ -267,23 +257,18 @@ The runit service retains its `busybox-ntpd` name but runs `vamos-clock serve`.
 Validate the policy with `python3 -m unittest discover -s tools -p test_time_sync.py`.
 
 `vamos-hardware` owns Dragon-specific IRQ routing, GPU clocks and runtime power,
-thermal trip overrides, and diagnostic device permissions. Openpilot calls
-`sudo vamos-hardware initialize` from its hardware initialization hook and
-`sudo vamos-hardware gpu-power-save on|off` when its power state changes. The
-helper has no Openpilot Python dependency, and the same interface is available
-to other workloads.
+thermal trip overrides, and diagnostic device permissions. A program calls
+`sudo vamos-hardware initialize` at its start and
+`sudo vamos-hardware gpu-power-save on|off` when its power state changes.
+Initialization does not run a second time from a boot service. The program
+decides when to enter power save.
 
-Initialization retains the existing Dragon policy; it does not run a second
-time from a boot service. Openpilot still decides when to enter power save and
-retains its existing CPU policy. Install a system image containing this helper
-before updating to an Openpilot revision that delegates these operations to it.
-
-The external USB host uses comma's receiver-detection suspend sequencing and
-stuck-port recovery, adapted to Linux 7.2 in patch 0090 and the board DTS.
+The external USB host uses a receiver-detection suspend sequencing and
+stuck-port recovery adapted to Linux 7.2 in patch 0090 and the board DTS.
 Dragon's external port selects TX mode 0 and QMP v4 tap 31; receiver calibration
 and the internal USB controller retain their existing settings. See
 [kernel/README.md](kernel/README.md) for the comparison and validation limits.
-Chestnut runs the firmware from [asiusai/asm2464pd-firmware](https://github.com/asiusai/asm2464pd-firmware), which openpilot installs.
+Chestnut runs the firmware from [asiusai/asm2464pd-firmware](https://github.com/asiusai/asm2464pd-firmware), which the program installs.
 Dragon cannot switch USB VBUS: the port follows `VCC_5V_PERI`, which the PMIC supply `VREG_L18B_1P8` enables.
 Every PMIC hard reset turns that supply off briefly. The dip either resets the Chestnut bridge or stops its CPU without a reset.
 VamOS therefore avoids hard resets. Stage 1 selects kernel reboot mode `warm`, and kernel patch 0118 then releases PS_HOLD directly.
@@ -304,34 +289,24 @@ Limits:
 - The kernel selects DWC3 TX de-emphasis mode 0 for the USB-C board. A bare USB-A port counted about 2.5 link errors per second
   with it. VamOS has no selection for each board.
 
-## Model acceleration and builds
+## Programs and builds
 
-On a Dragon, openpilot runs its driving and driver monitoring models on the Hexagon DSP. It brings its own DSP program.
-tinygrad's Qualcomm GPU backend (`QCOM`) remains available.
-Chestnut uses `USB+AMD:LLVM`. The image does not include QNN, QAIRT,
-ONNX Runtime, or the unused FastRPC userspace libraries.
-The pinned ADSP and CDSP firmware is necessary for board initialization, audio and the models.
+VamOS never uses the cameras or the Panda. A program brings its own camera, model, and DSP code.
+tinygrad's Qualcomm GPU backend (`QCOM`) and Chestnut (`USB+AMD:LLVM`) remain available.
+The image does not include QNN, QAIRT, ONNX Runtime, or the FastRPC userspace libraries.
+The pinned ADSP and CDSP firmware is necessary for board initialization and audio.
 
-Clang (`cc`/`c++`) builds openpilot on the device, and LLVM compiles GPU and CPU kernels.
-Development headers, GDB, and the separate Panda ARM cross-compiler remain available; host GCC, CMake, and `git-lfs` are omitted.
+Clang (`cc`/`c++`) builds programs on the device, and LLVM compiles GPU and CPU kernels.
+Development headers, GDB, SCons, and the ARM cross-compiler remain available; host GCC, CMake, and `git-lfs` are omitted.
 
 VamOS pins its Python interpreter, packages, and firmware in this repository.
-System builds do not check out openpilot.
+System builds do not check out a program.
 
-Factory builds produce a VamOS disk with blank userdata.
-For a local driving-device bundle, set `VAMOS_OPENPILOT_ARCHIVE` to a verified openpilot source archive within this repository.
-Run `python3 tools/build/download_source.py` to fetch `master`, its pinned shallow submodules, and model files.
-The optional userdata image includes this source checkout and executable `/data/continue.sh`.
-Factory packaging rejects compiled checkout markers, missing submodules, and invalid Git or LFS objects.
-
-The device builds openpilot during the first startup and after relevant updates.
-Unchanged startups validate the last successful source build. No manual marker bypasses these checks.
-A VamOS-only device gets the same
-writable OS, A/B layout, and persistent `/data` and `/home`, with no
-`/data/openpilot`. Interactive shells start in `/data/openpilot` when it exists
-and otherwise remain in the persistent home directory. OTA packages use
-`system.img`, which intentionally contains no userdata payload and cannot add,
-replace, or remove openpilot or other persistent userspace files.
+Factory builds produce a VamOS disk with blank userdata. The user installs a program from the app:
+the agent clones the repository to `/data/<repository name>` and copies its `launch.sh` to `/data/launch.sh`.
+Service `main` runs `/data/launch.sh` as user `vamos` in the tmux session `main`. Interactive shells start in `/data`.
+OTA packages use `system.img`, which contains no userdata payload and cannot add,
+replace, or remove a program or other persistent files.
 
 `system.img` is an EROFS filesystem. The 10 GiB OS partition layout stays
 unchanged, but updates write and verify only the image bytes. EROFS payloads
@@ -361,11 +336,9 @@ Python dependency installation. Runtime testing helpers, headers, compilers and
 debuggers remain available. Kernel modules retain their full symbols in
 `build/kernel-out`; installed copies omit debug sections.
 
-VamOS locks only its additional Python runtime dependencies. The managed
-openpilot checkout supplies its own dependencies and lock file during image
-assembly. Do not keep a second openpilot dependency snapshot in VamOS.
+VamOS locks only its own Python packages. A program supplies its own dependencies and lock file.
 
-Screenless VamOS omits Mesa DRI and `comma-deps-raylib`. `userspace/trim.py` strips debug sections from shared libraries and removes unused compiler, locale, and runtime payloads.
+Screenless VamOS omits Mesa DRI and the raylib package. `userspace/trim.py` strips debug sections from shared libraries and removes unused compiler, locale, and runtime payloads.
 
 The onboard hub driver loads before AIC8800 firmware. This prevents a late hub
 reset from restarting the radio firmware download.
@@ -373,7 +346,7 @@ reset from restarting the radio firmware download.
 ## Dragon Hardware Video Encoding
 
 Dragon Q6A uses the mainline Qualcomm Venus V4L2 memory-to-memory driver. The
-kernel embeds `qcom/vpu-2.0/venus.mbn`; openpilot can pass the VFE's
+kernel embeds `qcom/vpu-2.0/venus.mbn`; a program can pass the VFE's
 NV12 DMA buffers directly to Venus without a CPU copy.
 
 Venus also requires Linux to boot at EL2. vamOS checks for `/dev/kvm` during
@@ -410,8 +383,8 @@ both `\\Image` and `\\EFI\\BOOT\\BOOTAA64.EFI`; the slot kernel is stored at
 stable slot, pending slot, generation, and immutable rootfs PARTUUIDs.
 
 The selector marks a trial attempted before starting its kernel. Userspace
-commits it only after runit reaches the launcher and disarms the hardware
-watchdog. A failed or interrupted trial rolls back on the next boot. Because
+commits it only after the OS health checks pass and disarms the hardware
+watchdog. The installed program does not change the commit. A failed or interrupted trial rolls back on the next boot. Because
 all selection state is on the boot storage, EL2 mode, missing EFI variables,
 firmware resets, and moving the media to another Dragon do not affect the
 selected slot.
@@ -429,9 +402,7 @@ Install local recovery files without a manifest:
 sudo vamos-update local /data/vamos-local --reboot
 ```
 
-Openpilot stages the OS before finalizing its own overlay, then runs
-`vamos-update activate` only after finalization. Manual tooling can use the
-same two-phase flow:
+A program can stage the OS and activate it later (two-phase flow). Manual tooling uses the same commands:
 
 ```bash
 sudo vamos-update install ./vamos.json --defer-activation
@@ -456,22 +427,21 @@ sudo reboot
 ## OTA Publishing
 
 Signed OTA manifests and content-addressed images use `https://dist.asius.ai`.
-Openpilot selects the release through `openpilot/system/hardware/v0/vamos.json`.
-VamOS 18.7 passed download, inactive-slot verification, activation, and boot commit
-through openpilot on Asius 1. This release uses a new signing key.
-Devices with the retired key need an explicit trust-key update or a factory flash.
+The stable OTA manifest is `vamos/vamos.json`; the stable factory manifest is `vamos/flash-ufs.json`.
+A program can pin a VamOS version in its own repository.
+Devices with the retired signing key need an explicit trust-key update or a factory flash.
 
 The `build and publish vamOS images` workflow runs when `master` is promoted to `release`.
 Use `git push origin master:release` from the reviewed source checkout. Manual runs also require the `release` branch.
 Select `ota_only` in a manual run to publish a signed update without a factory image.
 Increment `userspace/root/VERSION` before each new release. Existing version tags must match the exact source commit.
 It builds the kernel, system image, and ESP on ARM64.
-Full VamOS releases publish a standalone factory image with blank userdata.
+Full VamOS releases publish one factory image with blank userdata.
 Git and LFS integrity checks reject incomplete VamOS checkouts. Factory images retain signed manifests and content checksums.
 It signs the OTA manifest and any factory manifest, then uploads objects to R2.
 Factory manifests use `vamos/releases/<VERSION>/flash-ufs.json`. The signed `vamos.json` and
 `vamos.json.sig` are retained both as a 90-day workflow artifact and as durable
-assets on the matching GitHub source release. Openpilot maintainers pin the signed OTA in their own repository.
+assets on the matching GitHub source release.
 
 Configure these secrets in the `vamos-release` environment:
 
@@ -505,54 +475,3 @@ NNNN-SUBSYSTEM-description.patch
 - `description` — short kebab-case summary of the change
 
 Example: `0001-defconfig-add-vamos.patch`
-
-## TODO
-
-comma threex:
-- [x] ufs
-- [x] display
-- [x] i2c
-- [x] wifi
-  - [ ] testing (set benchmarks, test case)
-- [x] usb
-- [x] modem
-- [ ] sound
-- [x] SPI
-- [ ] GPS
-- [ ] cameras (OX03C10)
-  - [ ] kernel wiring
-  - [ ] ISP
-  - [ ] openpilot
-- [x] graphics
-  - [x] gpu
-- [ ] Venus? (video encode/decode)
-
-comma four:
-- [x] ufs
-- [x] display
-- [x] i2c (IMU/temp/...)
-- [x] wifi
-  - [ ] testing (set benchmarks, test case)
-- [x] usb
-- [x] modem
-- [ ] sound
-- [x] SPI
-- [x] GPS
-- [ ] cameras (OS04C10)
-  - [ ] kernel wiring
-  - [ ] ISP
-  - [ ] openpilot
-- [x] graphics
-  - [x] gpu
-- [ ] Venus (video encode/decode)
-
-openpilot support:
-- [ ]
-
-tinygrad support:
-- [x] direct msm_drm compute (no OpenCL runtime)
-
-validation:
-- [ ] dmesg is clean (background in https://github.com/commaai/agnos-builder/issues/325)
-- [ ] test_onroad passes
-- [ ] testing closet

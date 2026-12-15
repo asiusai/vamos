@@ -56,7 +56,7 @@ by subsystem. Original authors remain credited in patch headers and source.
 | 0077 | Stock-EFI device-tree peripheral setup (0077, 0079, 0080) |
 | 0078 | Panda MI2S audio routing |
 | 0086-0088 | Optional board USB transmit calibration: replace the DWC3 mode field and apply a validated QMP v4 tap before startup |
-| 0090 | DWC3 receiver detection and stuck SuperSpeed recovery (0090, 0091), adapted from the AGNOS behavior |
+| 0090 | DWC3 receiver detection and stuck SuperSpeed recovery (0090, 0091), adapted from an earlier Qualcomm board kernel |
 | 0093 | Enforce the Dragon Panda SPI bus ceiling in the controller, including per-transfer userspace requests |
 | 0094 | Match Bluetooth command completions and preserve waits for later events during bonded phone reconnection |
 | 0095 | Preserve the LE setup reference when encryption completes before remote features |
@@ -98,7 +98,7 @@ Panda SPI, IMU transfers, audible speaker output, full suspend/resume, and therm
 The upstream Dragon DTS uses a different firmware memory layout. Its board
 support replaces the old full-board addition, but the Asius carveouts and
 U-Boot/stock-EFI handoff remain necessary. Camera aliases are board-local. Keep
-the established camera buses 16, 18 and 20: Openpilot identifies sensors by
+the established camera buses 16, 18 and 20: camera programs identify sensors by
 these names. Bus 20 explicitly maps to `cci1_i2c1`; the old duplicate bus-19
 alias for `cci1_i2c0` is removed. Disable upstream header `i2c0`: it owns
 GPIO0, which Asius uses for the IMU interrupt. The IMU I2C controller remains
@@ -231,7 +231,7 @@ The AIC8800 source is pinned to Radxa release `5.0+git20260123.5f7be68d-10`.
 Its firmware-path fix replaces overlapping `sprintf` calls with bounded appends.
 The D80 firmware blobs and in-tree Bluetooth driver are unchanged.
 
-Keep `GPIO_CDEV_V1` enabled: Openpilot sensord uses the upstream v1 line-event
+Keep `GPIO_CDEV_V1` enabled: sensor programs use the upstream v1 line-event
 ioctl for IMU interrupts. Linux 7.2 no longer enables that API by default.
 
 ## Boot firmware storage
@@ -251,7 +251,7 @@ Load it with `sudo modprobe qcom_scm_storage`.
 Find the device by its `qcom_scm_storage` name; its device number can change.
 Direct QSPI remains disabled because it resets this board.
 This interface supports explicit firmware maintenance over SSH.
-Automatic U-Boot and firmware installation through OS or openpilot updates is not implemented.
+`vamos-boot-firmware` installs U-Boot after a healthy boot; see the bootloader README.
 Preserve a verified device-specific backup before writing boot firmware.
 Asius 1 passed full NOR reads and erase/write/restore tests in unallocated space.
 On 2026-11-12, Dragon `5fe4fd01` passed active XBL replacement through this interface from stock UEFI Linux with kernel `7.2.7-vamos`.
@@ -267,7 +267,7 @@ One EDL return failed before Linux started. See the bootloader README for this u
 
 Keep `VIDEO_QCOM_IRIS` disabled. The 7.2 arm64 defconfig enables Iris and
 Venus then omits the SC7280 compatible. Iris currently exposes decoding only;
-openpilot recording requires the Venus encoder and its product controls.
+video recording requires the Venus encoder and its product controls.
 
 ## Upgrade validation
 
@@ -277,15 +277,15 @@ The 60 Hz table uses 16-bit brightness and linear interpolation without floating
 `tools/build/generate_boot_led_pattern.py` generates the table in patch 0062.
 Patches 0054 and 0077 map separate RGB triggers to each physical LED for U-Boot and stock EFI.
 Logical LEDs 1-8 map to camera 3 packages 3-0, then camera 2 packages 3-0.
-The comet runs until openpilot is ready: offroad with fresh device and Panda states, onroad after its first selfdrive state.
-Openpilot then writes the LEDs directly and draws no comet. Fresh wide-road exposure sets its brightness from 5/255 to 127/255.
+The comet runs until the VamOS agent or a program takes the LEDs over. It then writes the LEDs directly and draws no comet.
+Fresh wide-road exposure sets the comet brightness from 5/255 to 127/255.
 
 Keep the previous kernel, DTB, modules, and boot metadata recoverable before a
 trial. Compare boot recovery, USB host/NCM, Wi-Fi, Bluetooth, UFS throughput,
 CPU/Adreno performance, KVM, remote processors and video encoding on the same
 board. Use temporary test/log/cache directories under `/data`.
 
-Camera capture, Panda power/SPI, audio, IMU and full openpilot operation require
+Camera capture, Panda power/SPI, audio, IMU and full program operation require
 the corresponding hardware. A bare-board pass does not establish those results.
 
 ## USB transmit calibration

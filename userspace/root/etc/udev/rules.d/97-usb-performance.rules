@@ -1,5 +1,5 @@
 # Avoid millisecond-scale IRQ wake latency while any SuperSpeed host device is active.
 ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNEL=="[0-9]*-*", ATTR{speed}=="5000|10000|20000", RUN+="/usr/lib/vamos/usb-performance add $kernel"
 ACTION=="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNEL=="[0-9]*-*", TEST=="/run/vamos-usb-performance", RUN+="/usr/lib/vamos/usb-performance remove $kernel"
-# CPU hotplug resets IRQ affinity when openpilot brings the performance cluster back online.
+# CPU hotplug resets IRQ affinity when a program brings the performance cluster back online.
 ACTION=="online", SUBSYSTEM=="cpu", TEST=="/run/vamos-usb-performance", RUN+="/usr/lib/vamos/usb-performance cpu-online $kernel"

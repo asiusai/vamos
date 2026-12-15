@@ -1,2 +1,2 @@
-# GPU device permissions for comma user
+# GPU device permissions for user vamos
 SUBSYSTEM=="drm", GROUP="gpu", MODE="0660"

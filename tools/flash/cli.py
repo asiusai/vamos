@@ -23,7 +23,6 @@ from tools.flash.releases import (
   UBOOT_URL,
   Downloads,
   check_version,
-  factory_url,
   signed_json,
   validate_factory,
 )
@@ -40,7 +39,6 @@ def parser():
   local_root = Path.cwd() if getattr(sys, 'frozen', False) else ROOT
   source.add_argument('--manifest', type=Path, default=local_root / 'build/flash-ufs/flash.json',
                       help='Local factory manifest (default: build/flash-ufs/flash.json)')
-  command.add_argument('--no-openpilot', action='store_true', help='Install VamOS without openpilot')
   command.add_argument('--yes', action='store_true', help='Confirm installation without a prompt')
   command = commands.add_parser('uboot', help='Install published U-Boot; preserve the OS and data')
   command.add_argument('--yes', action='store_true', help='Confirm installation without a prompt')
@@ -84,20 +82,19 @@ def install_factory(args, cache, downloads, device):
   from tools.flash.edl_normal import EdlDisk
   from tools.flash.flash_factory import flash_operations, prepare_operations
 
-  include_openpilot = not args.no_openpilot
   if args.remote is None:
     manifest_path = args.manifest.resolve()
     manifest = json.loads(manifest_path.read_text())
-    validate_factory(manifest, include_openpilot)
+    validate_factory(manifest)
   else:
-    manifest_path = downloads.factory(cache / 'releases', args.remote or None, include_openpilot)
+    manifest_path = downloads.factory(cache / 'releases', args.remote or None)
     manifest = json.loads(manifest_path.read_text())
   loader = manifest_path.parent / Path(urlparse(manifest['programmer']['url']).path).name
   obj = manifest['programmer']
   if loader.stat().st_size != obj['size'] or hashlib.sha256(loader.read_bytes()).hexdigest() != obj['sha256']:
     raise ValueError('Firehose programmer failed verification.')
   digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-  sector_size, operations = prepare_operations(manifest_path, cache / 'prepared' / digest, include_openpilot)
+  sector_size, operations = prepare_operations(manifest_path, cache / 'prepared' / digest)
   print(f'Installing VamOS {manifest["version"]}', flush=True)
   access_device(device)
   with EdlDisk(str(loader), 'Ufs') as disk:
@@ -111,9 +108,8 @@ def install_uboot(cache, downloads, device):
   from tools.flash.edl_normal import EdlDisk, require
   from tools.flash.uboot_recipe import NOR_SIZE, prepare, sha, validate
 
-  _, latest = signed_json(LATEST_URL)
-  _, factory = signed_json(factory_url(check_version(latest.get('version'))))
-  validate_factory(factory, False)
+  _, factory = signed_json(LATEST_URL)
+  validate_factory(factory)
   loader = downloads.verified(factory['programmer'], cache / 'programmers')
   _, manifest = signed_json(UBOOT_URL)
   validate(manifest)

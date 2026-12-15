@@ -1,0 +1,49 @@
+from pathlib import Path
+
+from vamos.agent.pqc import BASE58, ROOT_FILE_BYTES, RootIdentity
+
+IDENTITY_HASH_BYTES = 32
+DONGLE_ID_LEN = 44
+PRIVATE_KEY_PATH = Path("/persist/asius/identity.seed")
+
+
+def private_key_path() -> Path:
+  return PRIVATE_KEY_PATH
+
+
+def base58_decode(value: str) -> int:
+  decoded = 0
+  for char in value:
+    decoded *= 58
+    decoded += BASE58.index(char)
+  return decoded
+
+
+def identity_to_bytes(value: str) -> bytes:
+  if len(value) != DONGLE_ID_LEN or not all(char in BASE58 for char in value):
+    raise ValueError("invalid identity")
+
+  decoded = base58_decode(value)
+  if decoded >= 1 << (IDENTITY_HASH_BYTES * 8):
+    raise ValueError("invalid identity")
+  return decoded.to_bytes(IDENTITY_HASH_BYTES, "big")
+
+
+def is_identity(value: str | None) -> bool:
+  if value is None:
+    return False
+  try:
+    identity_to_bytes(value)
+    return True
+  except Exception:
+    return False
+
+
+def get_device_private_key() -> RootIdentity:
+  with private_key_path().open('rb') as source:
+    return RootIdentity.from_file_bytes(source.read(ROOT_FILE_BYTES + 1))
+
+
+def get_device_identity() -> str:
+  # vamos-identity provisions the identity at boot. Never create a key here.
+  return get_device_private_key().identity()

@@ -11,7 +11,7 @@ def trim(root: Path, strip: str) -> None:
   if not site.is_dir() or not (root / "ASIUS").is_file():
     raise ValueError("expected a staged Asius root filesystem")
 
-  # Match AGNOS's allowlist. Keep numpy.testing, sympy.testing and build tools.
+  # Keep this allowlist small. Keep numpy.testing, sympy.testing and build tools.
   for package in ("sympy", "numpy", "matplotlib", "mpmath", "setuptools"):
     for path in sorted((site / package).rglob("*"), key=lambda p: len(p.parts)):
       if path.name in ("test", "tests") and path.is_dir() and not path.is_symlink():

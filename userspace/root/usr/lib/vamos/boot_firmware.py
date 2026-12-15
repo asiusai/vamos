@@ -28,12 +28,11 @@ from vamos.uboot_recipe import NOR_SIZE, SECTOR, prepare  # noqa: E402
 RECIPE_DIR = Path("/usr/share/vamos/boot-firmware")
 STATE_DIR = Path("/data/vamos-boot-firmware")
 UPDATE_PUBLIC_KEY = Path("/usr/share/vamos/update-public.pem")
-CONTINUE_SCRIPT = Path("/data/continue.sh")
 SOC_SERIAL = Path("/sys/devices/soc0/serial_number")
 MTD_ROOT = Path("/sys/class/mtd")
 MTD_NAME = "qcom_scm_storage"
-# openpilot writes 1 while offroad and 0 while onroad. Without openpilot the file is absent.
-OFFROAD = Path("/data/params/d/IsOffroad")
+# A program holds the busy lock while it must not be interrupted. The file exists while it is set.
+BUSY = Path("/run/vamos/agent/busy")
 LOCK_FILE = Path("/run/lock/vamos-boot-firmware.lock")
 HYPERVISOR_REBOOT_MARKER = Path("/run/vamos-hypervisor-reboot-required")
 MEMERASE = 0x40084D02
@@ -223,17 +222,13 @@ def status(device: Path, recipe_dir: Path) -> dict:
           "result_sha256": expected, "core_sha256": manifest["core_sha256"]}
 
 
-def _defer_reason(offroad: Path, hypervisor_reboot: Path, force: bool,
-                  continue_script: Path | None = None) -> str | None:
+def _defer_reason(busy: Path, hypervisor_reboot: Path, force: bool) -> str | None:
   if force:
     return None
   if hypervisor_reboot.exists():
     return "hypervisor reboot pending"
-  if offroad.is_file():
-    if offroad.read_bytes().strip() != b"1":
-      return "onroad"
-  elif (CONTINUE_SCRIPT if continue_script is None else continue_script).exists():
-    return "offroad state unknown"
+  if busy.exists():
+    return "program busy"
   return None
 
 
@@ -260,16 +255,16 @@ def _cached_current(state_dir: Path, recipe_sha: str, serial: str, manifest: dic
   return None
 
 
-def install(device: Path | None, recipe_dir: Path, state_dir: Path, offroad: Path = OFFROAD, force: bool = False,
+def install(device: Path | None, recipe_dir: Path, state_dir: Path, busy: Path = BUSY, force: bool = False,
             lock_file: Path | None = None, hypervisor_reboot: Path | None = None) -> dict:
   reboot_marker = HYPERVISOR_REBOOT_MARKER if hypervisor_reboot is None else hypervisor_reboot
-  reason = _defer_reason(offroad, reboot_marker, force)
+  reason = _defer_reason(busy, reboot_marker, force)
   if reason is not None:
     return {"state": "deferred", "reason": reason}
   with firmware_lock(lock_file) as acquired:
     if not acquired:
       return {"state": "deferred", "reason": "busy"}
-    reason = _defer_reason(offroad, reboot_marker, force)
+    reason = _defer_reason(busy, reboot_marker, force)
     if reason is not None:
       return {"state": "deferred", "reason": reason}
     manifest, recipe_sha = load_manifest(recipe_dir)
@@ -297,7 +292,7 @@ def install(device: Path | None, recipe_dir: Path, state_dir: Path, offroad: Pat
         save_state(state_dir, **result)
         return result
       backup = save_backup(state_dir, nor)
-      reason = _defer_reason(offroad, reboot_marker, force)
+      reason = _defer_reason(busy, reboot_marker, force)
       if reason is not None:
         return {"state": "deferred", "reason": reason}
       save_state(state_dir, state="writing", backup=backup.name, **result)
@@ -325,7 +320,7 @@ def install(device: Path | None, recipe_dir: Path, state_dir: Path, offroad: Pat
 def main(argv=None) -> int:
   parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   parser.add_argument("command", choices=("status", "install"))
-  parser.add_argument("--force", action="store_true", help="install also while onroad or before an EL2 reboot")
+  parser.add_argument("--force", action="store_true", help="install also while a program is busy or before an EL2 reboot")
   parser.add_argument("--recipe", type=Path, default=RECIPE_DIR)
   parser.add_argument("--state", type=Path, default=STATE_DIR)
   parser.add_argument("--device", type=Path, help="SPI flash device or image file (tests)")

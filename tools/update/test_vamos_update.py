@@ -1100,9 +1100,7 @@ class BootSafetyTest(unittest.TestCase):
     vamos_boot.write_text(f'#!/bin/sh\necho "$@" >> "{commits}"\n')
     sv_bin = bin_dir / "sv"
     sv_bin.write_text(f'#!/bin/sh\necho "$@" >> "{sv_log}"\n')
-    runuser_bin = bin_dir / "runuser"
-    runuser_bin.write_text('#!/bin/sh\nexit 0\n')
-    for tool in (vamos_boot, sv_bin, runuser_bin):
+    for tool in (vamos_boot, sv_bin):
       tool.chmod(0o755)
 
     script = service_dir / "run"
@@ -1116,33 +1114,21 @@ class BootSafetyTest(unittest.TestCase):
     script.chmod(0o755)
     env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}")
 
-    # Bare VamOS (no /data/continue.sh, no /run/vamos-watchdog-ready).
+    # No installed program and no /run/vamos-watchdog-ready.
     completed = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True, timeout=10)
     self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
     self.assertEqual(commits.read_text().splitlines(), ["commit"])
     self.assertTrue((service_dir / "down").exists())
     self.assertIn(f"down {service_dir}", sv_log.read_text())
 
-    # Valid /data/continue.sh + git checkout.
+    # An installed program does not change the commit.
     (service_dir / "down").unlink()
-    continue_sh = data_dir / "continue.sh"
-    continue_sh.write_text("#!/bin/sh\n")
-    continue_sh.chmod(0o755)
+    launch = data_dir / "launch.sh"
+    launch.write_text("#!/bin/sh\n")
+    launch.chmod(0o644)
     completed = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True, timeout=10)
     self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
     self.assertEqual(commits.read_text().splitlines(), ["commit", "commit"])
-
-    # Incomplete /data/continue.sh (non-executable) must block commit.
-    continue_sh.chmod(0o644)
-    process = subprocess.Popen(["sh", str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    try:
-      line = process.stdout.readline()
-      self.assertIn("configured openpilot workload is incomplete", line)
-      self.assertEqual(commits.read_text().splitlines(), ["commit", "commit"])
-    finally:
-      process.terminate()
-      process.wait(timeout=5)
-      process.stdout.close()
 
 
 class BootDiagnosticsTest(unittest.TestCase):

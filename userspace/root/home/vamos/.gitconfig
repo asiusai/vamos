@@ -1,0 +1,9 @@
+[user]
+  email = device@asius.ai
+  name = VamOS Device
+[push]
+  default = simple
+[pull]
+  rebase = false
+[url "git@github.com:"]
+  pushInsteadOf = "https://github.com/"

@@ -25,8 +25,7 @@ def fixture(root):
           'programmer': {'url': 'https://example.test/loader.bin', 'size': 6, 'sha256': hashlib.sha256(b'loader').hexdigest()},
           'base': {'image': {'size': 16384}, 'operations': [
             {'operation': 'erase', 'offset': 0, 'size': 4096},
-            {'operation': 'erase', 'offset': 8192, 'size': 8192}, chunk]},
-          'optional_payloads': {'openpilot': {'operations': [{**chunk, 'offset': 8192, 'url': 'https://example.test/missing.xz'}]}}}
+            {'operation': 'erase', 'offset': 8192, 'size': 8192}, chunk]}}
 
 
 class DevicesTest(unittest.TestCase):
@@ -55,27 +54,23 @@ class DevicesTest(unittest.TestCase):
 
 
 class CliTest(unittest.TestCase):
-  def test_commands_and_default_payload(self):
+  def test_commands(self):
     for argv, command in [(['flash'], 'flash'), (['flash', '--remote', '18.11'], 'flash'),
                           (['flash', '--remote'], 'flash'), (['uboot'], 'uboot'), (['devices'], 'devices')]:
       args = cli.parser().parse_args(argv)
       self.assertEqual(args.command, command)
-      if command.startswith('flash'):
-        self.assertFalse(args.no_openpilot)
-        self.assertTrue(cli.parser().parse_args([*argv, '--no-openpilot']).no_openpilot)
 
   def test_source_selection(self):
     self.assertIsNone(cli.parser().parse_args(['flash']).remote)
     self.assertEqual(cli.parser().parse_args(['flash', '--remote']).remote, '')
     self.assertEqual(cli.parser().parse_args(['flash', '--remote', '18.11']).remote, '18.11')
-    args = cli.parser().parse_args(['flash', '--manifest', '/tmp/custom.json', '--no-openpilot'])
+    args = cli.parser().parse_args(['flash', '--manifest', '/tmp/custom.json'])
     self.assertEqual(args.manifest, Path('/tmp/custom.json'))
-    self.assertTrue(args.no_openpilot)
 
   def test_rejects_old_targets_and_invalid_versions(self):
-    for argv in (['flash', 'all'], ['flash', 'system'], ['flash', 'uboot'], ['uboot', '--without-openpilot'],
+    for argv in (['flash', 'all'], ['flash', 'system'], ['flash', 'uboot'], ['uboot', '--extra'],
                  ['flash', '--remote', '../escape'], ['flash', '--remote', 'https://example.test'],
-                 ['flash-local'], ['flash-version', '18.11'], ['flash', '--without-openpilot'],
+                 ['flash-local'], ['flash-version', '18.11'], ['flash', '--extra'],
                  ['flash', '--remote', '--manifest', 'local.json']):
       with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
         cli.parser().parse_args(argv)
@@ -101,12 +96,12 @@ class ReleaseTest(unittest.TestCase):
     self.root = Path(self.temp.name)
     self.manifest = fixture(self.root)
 
-  def test_local_base_needs_no_openpilot_file(self):
-    releases.validate_factory(self.manifest, False)
+  def test_local_factory_image(self):
+    releases.validate_factory(self.manifest)
     path = self.root / 'flash.json'
     path.write_text(json.dumps(self.manifest))
     with redirect_stdout(io.StringIO()):
-      sector, operations = prepare_operations(path, self.root / 'prepared', False)
+      sector, operations = prepare_operations(path, self.root / 'prepared')
     self.assertEqual(sector, 4096)
     self.assertEqual(len(operations), 3)
     self.assertEqual(operations[-1][1].read_bytes(), b'x' * 4096)
@@ -121,7 +116,7 @@ class ReleaseTest(unittest.TestCase):
       manifest = json.loads(json.dumps(self.manifest))
       mutate(manifest)
       with self.subTest(manifest=manifest), self.assertRaises(ValueError):
-        releases.validate_factory(manifest, False)
+        releases.validate_factory(manifest)
 
   def test_cache_is_verified_and_corrupt_download_is_not_saved(self):
     downloads = releases.Downloads()
@@ -139,19 +134,13 @@ class ReleaseTest(unittest.TestCase):
 
   def test_latest_and_custom_release_select_same_factory_manifest(self):
     manifest = self.manifest
-    manifest['optional_payloads'] = {}
-    for version, url in ((None, releases.LATEST_STANDALONE_FACTORY_URL), ('18.11', releases.factory_url('18.11'))):
+    for version, url in ((None, releases.LATEST_URL), ('18.11', releases.factory_url('18.11'))):
       downloads = releases.Downloads()
       with patch.object(releases, 'signed_json', return_value=(json.dumps(manifest).encode(), manifest)) as request, \
            patch.object(downloads, 'verified'), redirect_stdout(io.StringIO()):
-        path = downloads.factory(self.root / 'cache', version, False)
+        path = downloads.factory(self.root / 'cache', version)
       self.assertEqual(json.loads(path.read_text()), manifest)
       request.assert_called_once_with(url)
-
-  def test_standalone_factory_rejects_requested_openpilot(self):
-    self.manifest['optional_payloads'] = {}
-    with self.assertRaisesRegex(ValueError, '--no-openpilot'):
-      releases.validate_factory(self.manifest, True)
 
   def test_signed_manifest_rejects_changed_bytes(self):
     from cryptography.hazmat.primitives import serialization

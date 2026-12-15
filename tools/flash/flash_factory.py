@@ -5,23 +5,21 @@ import json
 from pathlib import Path
 
 from tools.flash.edl_normal import EdlDisk, require
-from tools.flash.prepare_rawprogram import operations_for_payload, prepare_payload
+from tools.flash.prepare_rawprogram import factory_operations, prepare
 from tools.flash.persist import initialize_persist
 
 
-def prepare_operations(manifest_path: Path, output: Path, include_openpilot: bool) -> tuple[int, list]:
+def prepare_operations(manifest_path: Path, output: Path) -> tuple[int, list]:
     manifest = json.loads(manifest_path.read_text())
+    prepare(manifest_path, output)
     operations = []
-    for payload in ("base", "openpilot") if include_openpilot else ("base",):
-        directory = output / payload
-        prepare_payload(manifest_path, directory, payload)
-        index = 0
-        for operation in operations_for_payload(manifest, payload):
-            path = None
-            if operation["operation"] == "program":
-                path = directory / f"chunk-{index:05d}.img"
-                index += 1
-            operations.append((operation, path))
+    index = 0
+    for operation in factory_operations(manifest):
+        path = None
+        if operation["operation"] == "program":
+            path = output / f"chunk-{index:05d}.img"
+            index += 1
+        operations.append((operation, path))
     return manifest["sector_size"], operations
 
 
@@ -61,10 +59,9 @@ def main() -> None:
     parser.add_argument("output", type=Path)
     parser.add_argument("--loader", required=True)
     parser.add_argument("--memory", required=True, choices=("Ufs",))
-    parser.add_argument("--without-openpilot", action="store_true")
     parser.add_argument("--no-reset", action="store_true")
     args = parser.parse_args()
-    sector_size, operations = prepare_operations(args.manifest, args.output, not args.without_openpilot)
+    sector_size, operations = prepare_operations(args.manifest, args.output)
     persist = json.loads(args.manifest.read_text())["persist"]
     with EdlDisk(args.loader, args.memory) as disk:
         flash_operations(disk, sector_size, operations, persist)

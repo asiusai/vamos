@@ -16,7 +16,7 @@ ln -s /data/etc/NetworkManager/system-connections /etc/NetworkManager/system-con
 # setup /usr/default for defaults
 mkdir -p /usr/default/
 # Keep shadow as a normal file. PAM replaces it atomically during passwd.
-# Its comma entry is saved on userdata after each password change.
+# Its vamos entry is saved on userdata after each password change.
 
 rm -rf /var/cache/*
 mv /var /usr/default && mkdir /var

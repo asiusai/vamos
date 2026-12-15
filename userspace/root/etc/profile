@@ -27,8 +27,6 @@ if [ -d /etc/profile.d ]; then
 fi
 
 # python setup
-export PYTHONPATH="/data/pythonpath"
-
 export UV_PYTHON_INSTALL_DIR="/usr/local/uv/python"
 export UV_PYTHON_PREFERENCE=only-system
 export UV_LINK_MODE=copy

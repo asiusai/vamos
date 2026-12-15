@@ -13,14 +13,14 @@ ADD ${VOID_ROOTFS} /
 # Build folder
 RUN mkdir -p /tmp/vamos
 
-ARG USERNAME=comma
+ARG USERNAME=vamos
 
 # Base system setup
 COPY ./userspace/base_setup.sh ./userspace/uv/.python-version /tmp/vamos/
 RUN /tmp/vamos/base_setup.sh
 
-# Qualcomm DSP firmware is necessary for audio, board initialization and the models.
-# openpilot has its own DSP program; no QNN or FastRPC userspace runtime is installed.
+# Qualcomm DSP firmware is necessary for audio and board initialization.
+# No QNN or FastRPC userspace runtime is installed: programs bring their own DSP code.
 COPY ./userspace/audio/QCS6490-Asius-Panda-tplg.bin /tmp/vamos/audio/
 COPY ./userspace/install_dsp_firmware.sh ./userspace/dsp_firmware.sh /tmp/vamos/
 RUN /tmp/vamos/install_dsp_firmware.sh && rm -rf /tmp/vamos/install_dsp_firmware.sh /tmp/vamos/audio
@@ -30,9 +30,9 @@ RUN /tmp/vamos/install_dsp_firmware.sh && rm -rf /tmp/vamos/install_dsp_firmware
 # ################### #
 FROM void-base
 
-ARG USERNAME=comma
+ARG USERNAME=vamos
 
-# Native low-overhead /var/log safety monitor. This replaces AGNOS's resident
+# Native low-overhead /var/log safety monitor. It replaces a resident
 # Python poller while preserving the same last-line-of-defense behavior.
 COPY ./userspace/varwatch/varwatch.c /tmp/vamos/varwatch.c
 RUN clang -Wall -Wextra -Werror -O2 -o /usr/bin/vamos-varwatch /tmp/vamos/varwatch.c && \
@@ -90,11 +90,6 @@ COPY ./userspace/root/ /
 COPY ./userspace/install_resource_policy.sh /tmp/vamos/
 RUN sh /tmp/vamos/install_resource_policy.sh && rm /tmp/vamos/install_resource_policy.sh
 
-# Headless setup and reset helpers.
-COPY ./userspace/headless/setup /usr/comma/setup
-COPY ./userspace/headless/reset /usr/comma/reset
-RUN chmod 755 /usr/comma/setup /usr/comma/reset
-
 # Boot firmware: the signed public U-Boot recipe. The device installs it after a healthy boot.
 # The flash tool and the device use the same recipe code.
 COPY ./bootloader/release/ /usr/share/vamos/boot-firmware/
@@ -104,20 +99,19 @@ COPY ./build/BOOTAA64.EFI /usr/share/vamos/BOOTAA64.EFI
 COPY ./build/EDLAA64.EFI /usr/share/vamos/EDLAA64.EFI
 
 # Fix ownership on home directory (overlay COPY runs as root)
-RUN chown -R comma:comma /home/comma
+RUN chown -R $USERNAME:$USERNAME /home/$USERNAME
 # Void's default .bashrc doesn't source .bash_aliases
 RUN printf '\nif [ -f ~/.bash_aliases ]; then\n    . ~/.bash_aliases\nfi\n' >> /home/$USERNAME/.bashrc
 RUN mkdir -p /root/.config
 
-# Enable the minimal Dragon services. Comma hardware services for its screen,
-# modem, and SDM845 remote processors remain disabled.
+# Enable the minimal Dragon services.
 RUN for svc in \
   sshd rsyslogd chronyd vamos-clock nftables dnsmasq vamos-usb-role vamos-boot-firmware vamos-wifi-scan vamos-ethernet \
   avahi-ssh-publish ssh-param-watcher varwatch power_monitor \
   tailscaled \
   bluetoothd \
   github-runner \
-  openpilot init-qcom sound vamos-boot-commit vamos-hypervisor-reboot \
+  main vamos-agent init-qcom sound vamos-boot-commit vamos-hypervisor-reboot \
   agetty-ttyMSM0 agetty-ttyAMA0; do \
     ln -sf /etc/sv/$svc /etc/runit/runsvdir/default/; \
   done
@@ -125,11 +119,11 @@ RUN for svc in \
 # Remove udevd service - we start udevd in runit stage 1, no need for service
 RUN rm -f /etc/runit/runsvdir/default/udevd
 
-# Make logs readable by comma user (for journalctl shim)
+# Make logs readable by user vamos (for journalctl shim)
 RUN sed -i 's/FileCreateMode 0640/FileCreateMode 0644/' /etc/rsyslog.conf
 
 # Set executable permissions
-RUN chmod +x /usr/comma/comma.sh /usr/comma/get-serial.sh /usr/comma/set_ssh.sh /usr/comma/set_ncm.sh /usr/bin/journalctl /usr/bin/systemctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/tailscaled/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware
+RUN chmod +x /usr/lib/vamos/main-prepare /usr/lib/vamos/factory-reset /etc/sv/main/run /usr/lib/vamos/get-serial.sh /usr/lib/vamos/set_ssh.sh /usr/lib/vamos/set_ncm.sh /usr/bin/journalctl /usr/bin/systemctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/tailscaled/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware
 RUN chmod +x /etc/runit/1 /etc/runit/2 /etc/runit/3
 RUN chmod +x /usr/lib/vamos/root-init && \
     ln -sfn /usr/lib/vamos/root-init /usr/bin/init
@@ -194,9 +188,9 @@ RUN echo ttyS0 >> /etc/securetty
 RUN echo ttyMSM0 >> /etc/securetty
 
 # Save successful local password changes without changing sudo policy.
-RUN chmod +x /usr/comma/persist-password && \
-    printf '\npassword required pam_exec.so seteuid /usr/comma/persist-password\n' >> /etc/pam.d/passwd && \
-    printf '\npassword required pam_exec.so seteuid /usr/comma/persist-password\n' >> /etc/pam.d/system-auth
+RUN chmod +x /usr/lib/vamos/persist-password && \
+    printf '\npassword required pam_exec.so seteuid /usr/lib/vamos/persist-password\n' >> /etc/pam.d/passwd && \
+    printf '\npassword required pam_exec.so seteuid /usr/lib/vamos/persist-password\n' >> /etc/pam.d/system-auth
 
 # DEBUG: SSH setup - sshd_config expects keys in /data/etc/ssh/
 # The /data partition is mounted at runtime from /dev/sda12

@@ -101,7 +101,7 @@ class ResourcePolicyTest(unittest.TestCase):
         resources.configure(group, resources.SERVICE)
 
   def test_invalid_name_cannot_escape_group(self):
-    for name in ("../openpilot", "a/b", "bad;command", ""):
+    for name in ("../main", "a/b", "bad;command", ""):
       with self.subTest(name=name), self.assertRaises(ValueError):
         resources.service_group(name)
 
@@ -118,7 +118,7 @@ class ResourcePolicyTest(unittest.TestCase):
           enter.assert_called_once_with(resources.CGROUP / "interactive", os.getppid())
 
   def test_failed_policy_keeps_recovery_but_blocks_workload_and_health(self):
-    for command, executes in ((["service", "sshd", "/bin/true"], True), (["openpilot", "/bin/true"], False)):
+    for command, executes in ((["service", "sshd", "/bin/true"], True), (["main", "/bin/true"], False)):
       with self.subTest(command=command), patch("sys.argv", ["vamos-resources", *command]), \
            patch.object(resources, "healthy", side_effect=RuntimeError("injected policy failure")), \
            patch.object(resources.os, "execvp") as execute:

@@ -152,9 +152,7 @@ jobs:
         if: ${{ !inputs.ota_only }}
         env:
           VAMOS_SKIP_FLASH_BUNDLE: '1'
-        run: |
-          python3 tools/build/download_source.py
-          VAMOS_OPENPILOT_ARCHIVE="$PWD/build/openpilot/openpilot-source.tar.xz" ./vamos build disk --storage ufs
+        run: ./vamos build disk --storage ufs
 
       - name: validate release images
         run: |
@@ -171,14 +169,8 @@ jobs:
           set -euo pipefail
           test "$(stat -c %s "build/dragon-ufs.img")" -eq 62537072640
           e2fsck -fn "build/userdata-ufs.img"
-          e2fsck -fn "build/userdata-openpilot-ufs.img"
-          debugfs -R 'stat /openpilot/SConstruct' "build/userdata-openpilot-ufs.img" 2>&1 | grep -q 'Inode:'
-          if debugfs -R 'stat /openpilot/prebuilt' "build/userdata-openpilot-ufs.img" 2>&1 | grep -q 'Inode:'; then
-            echo 'source userdata unexpectedly contains a build-bypass marker' >&2
-            exit 1
-          fi
-          if debugfs -R 'stat /openpilot' "build/userdata-ufs.img" 2>&1 | grep -q 'Inode:'; then
-            echo 'blank userdata unexpectedly contains openpilot' >&2
+          if debugfs -R 'stat /launch.sh' "build/userdata-ufs.img" 2>&1 | grep -q 'Inode:'; then
+            echo 'blank userdata unexpectedly contains a program' >&2
             exit 1
           fi
 
@@ -200,8 +192,6 @@ jobs:
             --base-url "${VAMOS_PUBLIC_URL%/}/vamos/flash/objects" \
             --image "build/dragon-ufs.img" \
             --layout "build/factory-layout-ufs.json" \
-            --userdata "build/userdata-ufs.img" \
-            --openpilot-userdata "build/userdata-openpilot-ufs.img" \
             --output-dir "build/flash-ufs"
           cp "build/flash-ufs/flash.json" "build/release/flash-ufs.json"
 

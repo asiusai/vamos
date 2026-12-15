@@ -68,7 +68,7 @@ connect_network() {
   IFS= read -r password || true
   validate_password "$password"
   umask 077
-  profile_name="openpilot connection $ssid"
+  profile_name="vamos connection $ssid"
   password_file=""
   cleanup() {
     if [ -n "$password_file" ]; then
@@ -107,7 +107,7 @@ connect_network() {
   # some WPA2/WPA3 transition hotspots even after NetworkManager completes a
   # profile with both PSK and SAE. Retry through NetworkManager with the legacy
   # path removed. This hardware workaround belongs here at the OS boundary;
-  # openpilot and the app do not select or persist Wi-Fi security modes.
+  # programs and the app do not select or persist Wi-Fi security modes.
   if [ -n "$password" ] && nmcli connection show "$profile_name" >/dev/null 2>&1; then
     nmcli connection modify "$profile_name" 802-11-wireless-security.key-mgmt sae 802-11-wireless-security.pmf required
     up_args=(--wait 35 connection up "$profile_name" ifname wlan0 passwd-file "$password_file")

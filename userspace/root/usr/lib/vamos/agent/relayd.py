@@ -1,0 +1,204 @@
+import fcntl
+from contextlib import contextmanager
+import json
+import os
+import random
+import ssl
+import time
+
+from vamos.agent.pqc import verify_signature
+from websocket import create_connection
+
+from vamos.agent.settings import Params
+from vamos.agent import pairing_invitation, xwing
+from vamos.agent.program import program
+from vamos.agent.settings import DATA_ROOT, RUN_ROOT, atomic_write
+from vamos.agent.log import cloudlog
+from vamos.agent.identity import get_device_identity, get_device_private_key, is_identity
+from vamos.agent.service_hosts import relay_url
+from vamos.agent.session import b64, canonical, unb64
+
+
+AUTHORIZED_APPS_PATH = DATA_ROOT / "authorized-apps.json"
+PAIR_TOKEN_SECONDS = 300
+
+
+def backoff(retries: int) -> int:
+  return random.randrange(0, min(128, int(2 ** retries)))
+
+
+def wall_time() -> float:
+  return time.time()  # noqa: TID251
+
+
+def decode_storage_public_key(value: str) -> xwing.PublicKey:
+  if not isinstance(value, str) or len(value) != 1622:
+    raise ValueError('Invalid recording public key')
+  return xwing.PublicKey(unb64(value))
+
+
+# The relay room checks the authorized apps at each message, up to 100 times a second.
+# Validate a stored value once; key validation (base58 and ML-KEM) cost relayd 10 % of a small core.
+_authorized_cache: tuple[tuple[int, int, int] | None, dict[str, dict[str, str | int]]] | None = None
+
+
+def authorized_apps_version() -> tuple[int, int, int] | None:
+  """Each write replaces the file: a new inode and change time."""
+  try:
+    stat = os.stat(AUTHORIZED_APPS_PATH)
+    return stat.st_ino, stat.st_ctime_ns, stat.st_size
+  except FileNotFoundError:
+    return None
+
+
+def load_authorized_apps(*, strict: bool = False) -> dict[str, dict[str, str | int]]:
+  global _authorized_cache
+  try:
+    version = authorized_apps_version()
+    if not strict and _authorized_cache is not None and _authorized_cache[0] == version:
+      return {key: dict(record) for key, record in _authorized_cache[1].items()}
+    try:
+      raw_apps = json.loads(AUTHORIZED_APPS_PATH.read_bytes())
+    except FileNotFoundError:
+      raw_apps = {}
+    if not isinstance(raw_apps, dict):
+      raise ValueError("Invalid authorized apps storage")
+    apps = {}
+    for public_key, app in raw_apps.items():
+      if not is_identity(public_key):
+        continue
+      record: dict[str, str | int] = {"publicKey": public_key}
+      if isinstance(app, dict):
+        if isinstance(app.get("storagePublicKey"), str):
+          try:
+            decode_storage_public_key(app["storagePublicKey"])
+          except ValueError:
+            continue
+          record["storagePublicKey"] = app["storagePublicKey"]
+        if isinstance(app.get("label"), str):
+          record["label"] = app["label"]
+        if isinstance(app.get("createdAt"), (int, float)):
+          record["createdAt"] = int(app["createdAt"])
+      apps[public_key] = record
+    _authorized_cache = (version, apps)
+    return {key: dict(record) for key, record in apps.items()}
+  except Exception:
+    if strict:
+      raise
+    return {}
+
+
+def save_authorized_apps(apps: dict[str, dict[str, str | int]]) -> None:
+  # Programs read this file to encrypt data for the paired apps.
+  atomic_write(AUTHORIZED_APPS_PATH, json.dumps(apps, separators=(",", ":")).encode(), 0o644)
+
+
+@contextmanager
+def authorized_apps_lock():
+  RUN_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+  with os.fdopen(os.open(RUN_ROOT / 'authorized-peers.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), 'w') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    yield
+
+
+def authorize_app(public_key: str, storage_public_key: str, label: str | None = None) -> dict[str, str | int]:
+  program.require_idle()
+  if not is_identity(public_key):
+    raise ValueError("invalid app peer key")
+  decode_storage_public_key(storage_public_key)
+  if label is not None and (not isinstance(label, str) or len(label) > 80):
+    raise ValueError("Invalid app label")
+  with authorized_apps_lock():
+    apps = load_authorized_apps(strict=True)
+    app = apps.get(public_key, {"publicKey": public_key, "createdAt": int(wall_time())})
+    app['storagePublicKey'] = storage_public_key
+    if label:
+      app["label"] = label
+    apps[public_key] = app
+    save_authorized_apps(apps)
+    return app
+
+
+def forget_app(public_key: str) -> bool:
+  with authorized_apps_lock():
+    apps = load_authorized_apps(strict=True)
+    existed = public_key in apps
+    apps.pop(public_key, None)
+    if existed:
+      save_authorized_apps(apps)
+    return existed
+
+
+def sign_jwt(payload: dict, expiry_seconds: int) -> str:
+  now = int(wall_time())
+  key = get_device_private_key()
+  header = {"alg": "ML-DSA-65", "typ": "JWT", "key": b64(key.public_key().public_bytes_raw())}
+  body = {**payload, "iat": now, "nbf": now, "exp": now + expiry_seconds}
+  signed = f"{b64(canonical(header))}.{b64(canonical(body))}"
+  return f"{signed}.{b64(key.sign(signed.encode()))}"
+
+
+def pairing_url(recipient: str) -> str:
+  token = sign_jwt({"type": "pair", "to": recipient, "jti": pairing_invitation.issue(recipient, PAIR_TOKEN_SECONDS)}, PAIR_TOKEN_SECONDS)
+  return f"https://app.asius.ai/pair#token={token}"
+
+
+def verify_pair_token(token: str | None, recipient: str) -> bool:
+  try:
+    if not isinstance(token, str) or len(token) > 16384:
+      return False
+    header, payload, signature = token.split('.')
+    algorithm = json.loads(unb64(header))
+    if algorithm.get('alg') != 'ML-DSA-65':
+      return False
+    verify_signature(recipient, unb64(algorithm['key']), unb64(signature), f"{header}.{payload}".encode())
+    verified = json.loads(unb64(payload))
+    return (verified.get("type") == "pair" and verified.get("to") == recipient and
+            pairing_invitation.consume(verified.get("jti"), recipient))
+  except Exception:
+    return False
+
+
+def run() -> None:
+  from vamos.agent import relay
+
+  params = Params()
+  dongle_id = get_device_identity()
+  conn_start = None
+  conn_retries = 0
+  while True:
+    relay_host = params.get("ApiHost", return_default=True)
+    if not params.get("ApiEnabled", return_default=True):
+      time.sleep(1)
+      continue
+    ws = None
+    try:
+      if conn_start is None:
+        conn_start = time.monotonic()
+
+      ws_uri = relay_url(relay_host) + "/v1/room/" + dongle_id + "/" + dongle_id
+      cloudlog.event("relayd.main.connecting_ws", ws_uri=ws_uri, retries=conn_retries)
+      tls = ssl.create_default_context()
+      ws = create_connection(ws_uri, enable_multithread=True, timeout=30.0, sslopt={"context": tls})
+      challenge = json.loads(ws.recv())
+      if challenge.get("type") != "challenge" or not isinstance(challenge.get("challenge"), str):
+        raise ValueError("relay did not send an authentication challenge")
+      proof = f"asius-room-auth-pq-v1\n{dongle_id}\n{dongle_id}\n{challenge['challenge']}\n".encode()
+      signature = b64(get_device_private_key().sign(proof))
+      ws.send(json.dumps({"type": "authenticate", "signature": signature, "key": b64(get_device_private_key().public_key().public_bytes_raw())}))
+      if json.loads(ws.recv()).get("type") != "ready":
+        raise ValueError("relay authentication failed")
+      cloudlog.event("relayd.main.connected_ws", ws_uri=ws_uri, retries=conn_retries, duration=time.monotonic() - conn_start)
+      conn_start = None
+      conn_retries = 0
+      relay.handle_long_poll(ws, relay_host, dongle_id)
+    except (KeyboardInterrupt, SystemExit):
+      break
+    except Exception:
+      cloudlog.exception("relayd.main.exception")
+      conn_retries += 1
+    finally:
+      if ws is not None:
+        ws.close()
+
+    time.sleep(backoff(conn_retries))

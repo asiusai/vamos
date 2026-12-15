@@ -8,6 +8,6 @@ fi
 
 model="$(tr -d '\000' < "$model_path")"
 case "$model" in
-  "comma "*|"asius "*) printf '%s\n' "${model#* }" ;;
+  "asius "*) printf '%s\n' "${model#* }" ;;
   *) printf '%s\n' "$model" ;;
 esac

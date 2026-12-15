@@ -1,5 +1,5 @@
 #!/bin/sh
-# Small systemctl compatibility layer for operator workflows and openpilot
+# Small systemctl compatibility layer for operator workflows and program
 # scripts. Service supervision remains native runit; unsupported systemd-only
 # operations fail explicitly instead of pretending to work.
 
@@ -20,7 +20,6 @@ done
 
 map_unit() {
   case "${1%.service}" in
-    comma) echo openpilot ;;
     ssh) echo sshd ;;
     systemd-timesyncd) echo vamos-clock ;;
     ssh-param-watcher.path|ssh-param-watcher) echo ssh-param-watcher ;;

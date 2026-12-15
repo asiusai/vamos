@@ -1,0 +1,22 @@
+#!/bin/sh
+# Prepare /data before service main starts the installed program. Run as root.
+set -eu
+
+USER=vamos
+HOME_DIR=/home/vamos
+
+# A reset request that arrives after boot: reboot now. Stage 1 erases /data.
+if [ -e /data/__system_reset__ ]; then
+  echo "main-prepare: factory reset requested; rebooting"
+  exec /usr/lib/vamos/factory-reset
+fi
+
+# /data/tmp starts empty each time the program starts.
+rm -rf /data/tmp
+install -d -o "$USER" -g "$USER" /data/tmp /data/tmp/vscode-server
+
+# Keep remote editor servers on /data, not in the home directory.
+for name in .vscode-server .cursor-server .windsurf-server; do
+  ln -sfn /data/tmp/vscode-server "$HOME_DIR/$name"
+  chown -h "$USER:$USER" "$HOME_DIR/$name"
+done

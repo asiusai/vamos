@@ -105,7 +105,7 @@ def initialize() -> None:
   for stats in (SYS / "kernel/debug/ufshcd").glob("*/stats"):
     stats.chmod(stats.stat().st_mode | 0o444)
   # Boot resource policy keeps unrelated IRQs on CPUs 0-1. Route workload
-  # interrupts by action name in one pass; mainline Dragon uses different names from AGNOS.
+  # interrupts by action name in one pass; mainline Dragon uses its own interrupt names.
   affine_irqs({
     "msm_vidc": 2,
     "venus": 2,
@@ -118,7 +118,7 @@ def initialize() -> None:
   })
   # Camera DMA timestamps are sampled in the IRQ on CPU 6. Its deep idle
   # states take over 1 ms to exit, exceeding the camera timing budget.
-  # WFI remains available; openpilot offlines this core while idle.
+  # WFI remains available; a program can take this core offline while idle.
   (SYS / "devices/system/cpu/cpu6/power/pm_qos_resume_latency_us").write_text("100")
   set_gpu_clock()
   raise_thermal_limits()

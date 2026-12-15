@@ -1,6 +1,7 @@
 #!/bin/sh
 # Install the boot firmware that this image carries: U-Boot in XBL and the
-# DEVCFG change. Run once the boot is healthy, and only while offroad.
+# DEVCFG change. Run once the boot is healthy, and only while no program holds
+# the busy lock (/run/vamos/agent/busy).
 exec 2>&1
 
 service_dir="$(dirname "$0")"
@@ -31,7 +32,8 @@ while true; do
   case "$status" in
     0) finished ;;
     3)
-      # Deferred while onroad, busy, waiting for EL2 reboot, or an unknown firmware revision.
+      # Deferred: a program is busy, another writer holds the lock, an EL2 reboot
+      # is pending, or the firmware revision is unknown.
       case "$output" in
         *'"state": "unsupported"'*)
           echo "vamos-boot-firmware: this firmware revision is not supported; nothing was written"

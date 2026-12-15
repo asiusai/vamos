@@ -18,9 +18,9 @@ BACKGROUND = {"cpuset.cpus": "0-1", "cpu.weight": "6",
               "memory.max": str(512 * 1024 * 1024), "memory.swap.max": "0", "pids.max": "512"}
 SERVICE = {"memory.max": str(128 * 1024 * 1024), "memory.oom.group": "1", "pids.max": "128"}
 # Supervisors stay outside service groups. Recovery and explicitly enabled builds
-# must also survive a background service exhausting its budget. A kill of the
+# must also survive a background service exhausting its budget; the agent runs app terminal sessions and software installs. A kill of the
 # boot firmware writer in the middle of its write leaves a device that starts in EDL.
-UNLIMITED = {"openpilot", "github-runner", "agetty-ttyMSM0", "agetty-ttyAMA0",
+UNLIMITED = {"main", "vamos-agent", "github-runner", "agetty-ttyMSM0", "agetty-ttyAMA0",
              "vamos-boot-commit", "vamos-hypervisor-reboot", "vamos-boot-firmware"}
 TOOL = "/usr/bin/vamos-resources"
 IONICE = "ionice"
@@ -29,7 +29,7 @@ IONICE = "ionice"
 # every failure to the Python path, which records it for the boot health gate.
 # A subshell moves the service: a process that moves itself keeps the cgroup
 # lock while it changes to the two background CPUs. All services then wait in
-# a queue behind it, and so does the openpilot start.
+# a queue behind it, and so does the start of the program.
 WRAPPER = """#!/bin/sh
 # Written by vamos-resources prepare.
 same() {{ value=; read -r value < "$1" || [ -n "$value" ] || return 1; [ "$value" = "$2" ]; }}
@@ -69,8 +69,8 @@ def configure_groups() -> None:
   configure(background, BACKGROUND)
   enable(background)
   # Empty cpuset.cpus inherits all online CPUs, including cores brought back
-  # online after offroad power saving. Never snapshot the current online mask.
-  for name in ("workload", "interactive", "openpilot"):
+  # online after power saving. Never snapshot the current online mask.
+  for name in ("workload", "interactive", "main"):
     configure(CGROUP / name, {"cpuset.cpus": "", "cpu.weight": "100"})
 
 
@@ -166,9 +166,9 @@ def main(argv=None) -> int:
   service = commands.add_parser("service")
   service.add_argument("name")
   service.add_argument("command", nargs=argparse.REMAINDER)
-  commands.add_parser("openpilot").add_argument("command", nargs=argparse.REMAINDER)
+  commands.add_parser("main").add_argument("command", nargs=argparse.REMAINDER)
   args = parser.parse_args(argv)
-  if args.action in ("service", "openpilot") and not args.command:
+  if args.action in ("service", "main") and not args.command:
     parser.error("a command is required")
   try:
     if args.action == "initialize":
@@ -185,14 +185,14 @@ def main(argv=None) -> int:
         enter(CGROUP / "interactive", os.getppid())
     else:
       healthy()
-      group = CGROUP / "openpilot" if args.action == "openpilot" else service_group(args.name)
-      enter(group, os.getpid(), group.parent.name == "background", args.action == "openpilot")
+      group = CGROUP / "main" if args.action == "main" else service_group(args.name)
+      enter(group, os.getpid(), group.parent.name == "background", args.action == "main")
   except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
     failure(exc)
     # Keep recovery networking and serial access available after setup failure.
     # The boot health gate refuses trial activation while this error exists.
     if args.action not in ("service", "pam-session"):
       return 1
-  if args.action in ("service", "openpilot"):
+  if args.action in ("service", "main"):
     os.execvp(args.command[0], args.command)
   return 0

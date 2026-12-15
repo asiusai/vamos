@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Factory reset.
+#   factory-reset          Write the reset marker and reboot.
+#   factory-reset --early  Runit stage 1 only: erase /data while the marker exists.
+# The erase keeps only the OS state on /data. The device identity in /persist
+# stays. After the erase no program is installed.
+set -euo pipefail
+
+RESET_MARKER=/data/__system_reset__
+
+if [[ ! -f /ASIUS ]]; then
+  echo "factory-reset: this helper is only for Asius hardware" >&2
+  exit 1
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  exec sudo -n "$0" "$@"
+fi
+
+if [[ "${1:-}" != "--early" ]]; then
+  touch "$RESET_MARKER"
+  sync
+  exec reboot
+fi
+
+if [[ ! -e "$RESET_MARKER" ]] || ! mountpoint -q /data; then
+  echo "factory-reset: refusing erase without a reset marker on mounted userdata" >&2
+  exit 1
+fi
+
+data_source=$(readlink -f "$(findmnt -n -o SOURCE /data)")
+root_source=$(findmnt -n -o SOURCE / 2>/dev/null || true)
+[ ! -f /run/vamos-root-device ] || root_source=$(cat /run/vamos-root-device)
+root_disk=$(lsblk -n -o PKNAME "$root_source" 2>/dev/null | head -n 1)
+expected_data="/dev/${root_disk:-sda}5"
+if [[ ! "$data_source" =~ ^/dev/sd[a-z]+5$ ]] || [[ "$data_source" != "$expected_data" ]]; then
+  echo "factory-reset: refusing unexpected userdata source: $data_source (expected $expected_data)" >&2
+  exit 1
+fi
+
+# root-init has already moved the old image layers out of vamos-root.
+# Keep the layer of the running image and the A/B storage markers.
+# The marker goes last: after a power loss, the next boot erases again.
+find /data -mindepth 1 -maxdepth 1 \
+  ! -name vamos-root ! -name __system_reset__ \
+  ! -name .vamos-userdata ! -name .vamos-ab-ready \
+  -exec rm -rf -- {} +
+sync
+rm -rf -- "$RESET_MARKER"
+sync
+echo "factory-reset: user data erased"

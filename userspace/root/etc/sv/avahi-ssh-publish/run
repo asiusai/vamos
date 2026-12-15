@@ -1,2 +1,2 @@
 #!/bin/sh
-exec /usr/comma/avahi-publish-service.sh
+exec /usr/lib/vamos/avahi-publish-service.sh

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package the common factory disk and optional openpilot userdata delta."""
+"""Package the VamOS factory disk for the browser and CLI flashers."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ OBJECT_CACHE: dict[str, dict] = {}
 PRODUCT = "asius-v0"
 MANIFEST_VERSION = 3
 # Keep each browser allocation modest while avoiding thousands of individual
-# HTTP requests and Firehose program commands for a source-complete payload.
+# HTTP requests and Firehose program commands for a full factory disk.
 CHUNK_SIZE = 16 * 1024 * 1024
 DEFAULT_SECTOR_SIZE = 4096
 SUPPORTED_SECTOR_SIZES = (4096,)
@@ -44,41 +44,40 @@ def load_object_cache(manifest_path: Path) -> dict[str, dict]:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("manifest_version") != MANIFEST_VERSION:
       return {}
-    payloads = [manifest["base"], *manifest["optional_payloads"].values()]
+    operations = manifest["base"]["operations"]
   except (KeyError, OSError, TypeError, json.JSONDecodeError):
+    return {}
+  if not isinstance(operations, list):
     return {}
 
   cache = {}
   conflicts = set()
-  for payload in payloads:
-    if not isinstance(payload, dict) or not isinstance(payload.get("operations"), list):
-      return {}
-    for operation in payload["operations"]:
-      if not isinstance(operation, dict):
+  for operation in operations:
+    if not isinstance(operation, dict):
+      continue
+    if operation.get("operation") != "program":
+      continue
+    try:
+      url = operation["url"]
+      if not isinstance(url, str):
         continue
-      if operation.get("operation") != "program":
-        continue
-      try:
-        url = operation["url"]
-        if not isinstance(url, str):
-          continue
-        filename = url.rsplit("/", 1)[-1]
-        raw_hash = operation["sha256"]
-        metadata = {
-          "compressed_sha256": operation["compressed_sha256"],
-          "compressed_size": operation["compressed_size"],
-          "sha256": raw_hash,
-          "size": operation["size"],
-        }
-      except (KeyError, TypeError):
-        continue
-      if filename != f"chunk-{raw_hash}.img.xz":
-        continue
-      if filename in cache and cache[filename] != metadata:
-        cache.pop(filename)
-        conflicts.add(filename)
-      elif filename not in conflicts:
-        cache[filename] = metadata
+      filename = url.rsplit("/", 1)[-1]
+      raw_hash = operation["sha256"]
+      metadata = {
+        "compressed_sha256": operation["compressed_sha256"],
+        "compressed_size": operation["compressed_size"],
+        "sha256": raw_hash,
+        "size": operation["size"],
+      }
+    except (KeyError, TypeError):
+      continue
+    if filename != f"chunk-{raw_hash}.img.xz":
+      continue
+    if filename in cache and cache[filename] != metadata:
+      cache.pop(filename)
+      conflicts.add(filename)
+    elif filename not in conflicts:
+      cache[filename] = metadata
   return cache
 
 
@@ -176,45 +175,6 @@ def package_base_image(
   return operations, image_size
 
 
-def package_delta(
-  baseline: Path,
-  updated: Path,
-  target_offset: int,
-  base_url: str,
-  sector_size: int = DEFAULT_SECTOR_SIZE,
-) -> tuple[list[dict], int]:
-  """Package changed ranges needed to turn baseline into updated exactly."""
-  for image in (baseline, updated):
-    if not image.is_file():
-      raise FileNotFoundError(f"missing {image}; run ./vamos build disk first")
-  image_size = baseline.stat().st_size
-  if updated.stat().st_size != image_size:
-    raise ValueError("optional userdata images have different sizes")
-  if sector_size not in SUPPORTED_SECTOR_SIZES:
-    raise ValueError(f"unsupported factory sector size: {sector_size}")
-  if image_size == 0 or image_size % sector_size or target_offset % sector_size:
-    raise ValueError("optional userdata payload is not sector-aligned")
-
-  operations: list[dict] = []
-  relative_offset = 0
-  with baseline.open("rb", buffering=0) as before, updated.open("rb", buffering=0) as after:
-    while new := read_chunk(after):
-      old = before.read(len(new))
-      if len(old) != len(new):
-        raise ValueError("optional userdata baseline ended early")
-      if old != new:
-        offset = target_offset + relative_offset
-        if new.count(0) != len(new):
-          operations.append(program_operation(new, offset, base_url))
-        else:
-          operations.append({"offset": offset, "operation": "erase", "size": len(new)})
-      relative_offset += len(new)
-    if before.read(1):
-      raise ValueError("optional userdata update ended early")
-
-  return operations, image_size
-
-
 def load_layout(path: Path) -> dict:
   try:
     layout = json.loads(path.read_text(encoding="utf-8"))
@@ -231,11 +191,9 @@ def load_layout(path: Path) -> dict:
 def prune_unreferenced_objects(manifest: dict) -> None:
   """Keep rerun output upload-safe without discarding reusable objects early."""
   referenced = {manifest["programmer"]["url"].rsplit("/", 1)[-1]}
-  payloads = [manifest["base"], *manifest["optional_payloads"].values()]
-  for payload in payloads:
-    for operation in payload["operations"]:
-      if operation["operation"] == "program":
-        referenced.add(operation["url"].rsplit("/", 1)[-1])
+  for operation in manifest["base"]["operations"]:
+    if operation["operation"] == "program":
+      referenced.add(operation["url"].rsplit("/", 1)[-1])
   for pattern in ("chunk-*.img.xz", "programmer-*.bin"):
     for path in OUTPUT_DIR.glob(pattern):
       if path.name not in referenced:
@@ -251,8 +209,6 @@ def main() -> None:
   )
   parser.add_argument("--image", type=Path, default=BUILD_DIR / "dragon-ufs.img")
   parser.add_argument("--layout", type=Path, default=BUILD_DIR / "factory-layout-ufs.json")
-  parser.add_argument("--userdata", type=Path, default=BUILD_DIR / "userdata-ufs.img")
-  parser.add_argument("--openpilot-userdata", type=Path, help="Add an explicit workload image as an optional payload")
   parser.add_argument("--programmer", type=Path, default=PROGRAMMER)
   parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
   parser.add_argument(
@@ -269,17 +225,6 @@ def main() -> None:
   persist_layout = layout["partitions"]["persist"]
   persist = {"offset": persist_layout["start_sector"] * sector_size, "size": persist_layout["sectors"] * sector_size}
   operations, image_size = package_base_image(args.image, args.base_url, sector_size, persist)
-  optional_payloads = {}
-  if args.openpilot_userdata is not None:
-    userdata_offset = layout["partitions"]["userdata"]["start_sector"] * sector_size
-    workload_operations, userdata_size = package_delta(args.userdata, args.openpilot_userdata, userdata_offset, args.base_url, sector_size)
-    optional_payloads["openpilot"] = {
-      "description": "Asius openpilot source with model files. The device builds it on first startup.",
-      "label": "vamOS + openpilot",
-      "operations": workload_operations,
-      "result": {"size": userdata_size},
-      "target": "userdata",
-    }
   manifest = {
     "base": {
       "image": {"size": image_size},
@@ -288,7 +233,6 @@ def main() -> None:
     "persist": persist,
     "chunk_size": CHUNK_SIZE,
     "manifest_version": MANIFEST_VERSION,
-    "optional_payloads": optional_payloads,
     "product": PRODUCT,
     "programmer": package_programmer(args.programmer, args.base_url),
     "sector_size": sector_size,
@@ -298,8 +242,7 @@ def main() -> None:
   atomic_write(manifest_path, (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode())
   prune_unreferenced_objects(manifest)
   print(
-    f"Wrote {manifest_path}: {len(operations)} base operations, "
-    f"{len(optional_payloads)} optional payloads, {image_size} bytes"
+    f"Wrote {manifest_path}: {len(operations)} base operations, {image_size} bytes"
   )
 
 

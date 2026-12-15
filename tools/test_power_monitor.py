@@ -23,7 +23,7 @@ class PowerMonitorTests(unittest.TestCase):
     self.temporary = tempfile.TemporaryDirectory()
     self.addCleanup(self.temporary.cleanup)
     self.root = Path(self.temporary.name)
-    for sub in ("var/tmp", "data/params/d", "proc/net"):
+    for sub in ("var/tmp", "data", "run/vamos/agent", "proc/net"):
       (self.root / sub).mkdir(parents=True)
     self.marker = self.root / "poweroff.called"
     self.poweroff = self.root / "fake-poweroff"
@@ -38,15 +38,29 @@ class PowerMonitorTests(unittest.TestCase):
     self.addCleanup(lambda: (proc.kill(), proc.wait()) if proc.poll() is None else None)
     return proc
 
-  def test_idle_triggers_shutdown_with_safe_param_permissions(self):
+  def test_idle_triggers_shutdown_with_safe_log_permissions(self):
     proc = self.run_monitor(threshold="0.3", interval="1")
     proc.wait(timeout=5)
     self.assertEqual(proc.returncode, 0)
     self.assertTrue(self.marker.exists())
-    param = self.root / "data/params/d/LastAgnosPowerMonitorShutdown"
-    self.assertTrue(param.is_file())
-    self.assertEqual(param.stat().st_mode & 0o777, 0o644)
-    self.assertIn("SHUTDOWN", param.read_text())
+    log = self.root / "data/vamos-power-monitor.log"
+    self.assertTrue(log.is_file())
+    self.assertEqual(log.stat().st_mode & 0o777, 0o644)
+    self.assertIn("SHUTDOWN", log.read_text())
+
+  def test_busy_lock_prevents_shutdown(self):
+    (self.root / "run/vamos/agent/busy").write_text("engaged")
+    proc = self.run_monitor(threshold="0.3", interval="1")
+    time.sleep(1.5)
+    self.assertIsNone(proc.poll())
+    self.assertFalse(self.marker.exists())
+
+  def test_program_heartbeat_prevents_shutdown(self):
+    (self.root / "var/tmp/power_watchdog").write_text(f"{time.monotonic() + 60:.3f}")
+    proc = self.run_monitor(threshold="0.3", interval="1")
+    time.sleep(1.5)
+    self.assertIsNone(proc.poll())
+    self.assertFalse(self.marker.exists())
 
   def test_active_ssh_prevents_shutdown(self):
     # Local port 0x0016 (22) in state 01 (ESTABLISHED)
