@@ -1,6 +1,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,14 @@ static int parse_uint(const char *value, unsigned int fallback) {
   char *end = NULL;
   unsigned long parsed = strtoul(value, &end, 10);
   return (end != value && *end == '\0' && parsed <= 100000U) ? (int)parsed : (int)fallback;
+}
+
+static bool exceeds_threshold(unsigned long long total, unsigned long long avail, unsigned int threshold) {
+  if (total == 0ULL || avail >= total) {
+    return false;
+  }
+  unsigned long long used = total - avail;
+  return (unsigned __int128)used * 100U > (unsigned __int128)threshold * total;
 }
 
 static void truncate_regular_logs(const char *path) {
@@ -55,12 +64,9 @@ int main(int argc, char **argv) {
   const struct timespec delay = {.tv_sec = interval, .tv_nsec = 0};
   while (1) {
     struct statvfs usage;
-    if (statvfs(path, &usage) == 0 && usage.f_blocks != 0) {
-      unsigned long long used = usage.f_blocks - usage.f_bavail;
-      if (used * 100ULL > (unsigned long long)threshold * usage.f_blocks) {
-        fprintf(stderr, "vamos-varwatch: %s exceeded %u%%; truncating top-level logs\n", path, threshold);
-        truncate_regular_logs(path);
-      }
+    if (statvfs(path, &usage) == 0 && exceeds_threshold(usage.f_blocks, usage.f_bavail, threshold)) {
+      fprintf(stderr, "vamos-varwatch: %s exceeded %u%%; truncating top-level logs\n", path, threshold);
+      truncate_regular_logs(path);
     }
     nanosleep(&delay, NULL);
   }

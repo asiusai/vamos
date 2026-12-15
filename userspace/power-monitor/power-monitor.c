@@ -116,6 +116,10 @@ static double max2(double a, double b) {
   return a > b ? a : b;
 }
 
+static bool valid_config(double threshold, unsigned int interval) {
+  return isfinite(threshold) && threshold > 0.0 && interval > 0U;
+}
+
 int main(int argc, char **argv) {
   double threshold = 3600.0;
   unsigned int interval = 60;
@@ -140,7 +144,7 @@ int main(int argc, char **argv) {
       return 2;
     }
   }
-  if (threshold <= 0.0 || interval == 0) {
+  if (!valid_config(threshold, interval)) {
     fprintf(stderr, "vamos-power-monitor: invalid threshold or interval\n");
     return 2;
   }
