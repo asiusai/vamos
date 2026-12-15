@@ -6,7 +6,7 @@ import signal
 import sys
 import threading
 
-from vamos.agent import bluetoothd, leds, relay, relayd
+from vamos.agent import bluetoothd, leds, relay, relayd, speech
 from vamos.agent.device_name import get_device_name, sync_device_hostname
 from vamos.agent.log import cloudlog
 from vamos.agent.program import program
@@ -43,6 +43,7 @@ def main() -> int:
     _thread(program.serve, stop, name="program"),
     _thread(relayd.run, name="relay"),
     _thread(leds.run, stop, name="leds"),
+    _thread(speech.run, stop, name="speech"),
   ]
 
   async def bluetooth() -> None:

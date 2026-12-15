@@ -180,6 +180,10 @@ class Program:
       state.update(connection.state)
     return state
 
+  def speaks_pairing(self) -> bool:
+    """A program that subscribes to `pairing-speech` owns the speaker and speaks pairing itself."""
+    return any("pairing-speech" in c.events for c in self.active())
+
   def busy(self) -> str | None:
     return next((c.busy for c in self.active() if c.busy is not None), None)
 

@@ -39,7 +39,7 @@ Program to agent:
 | `{"type":"send","to":"<app public key>","body":{…}}` | Send a payload to one connected app. |
 | `{"type":"busy","busy":true,"reason":"engaged"}` | Busy lock. While set, the agent refuses pairing, OS update install, reboot, factory reset, uninstall, terminal sessions, and SSH changes. Closing the connection clears it. |
 | `{"type":"leds","colors":[[r,g,b], …]}` | Take the 8 RGB LEDs (LED 1 first): values 0-255, written as given. `{"type":"leds","colors":null}` releases them. System states (pairing, OS update, error) override the program. |
-| `{"type":"subscribe","events":["button"]}` | Receive button events. |
+| `{"type":"subscribe","events":["button", "pairing-speech"]}` | `button`: receive button events. `pairing-speech`: the program speaks the pairing outcomes and the comparison code itself (it owns the speaker); the agent stays quiet. Without it the agent plays them with `aplay`. Clips: `/usr/share/vamos/sounds/pairing/pairing_<key>.wav` (keys `0`-`9`, `compare`, `confirm_button`, `started`, `success`, `failed`, `busy`). The speaker has one playback stream: do not play while a program owns it. |
 
 Agent to program:
 

@@ -16,7 +16,7 @@ os.environ["VAMOS_DATA"] = str(ROOT / "data")
 os.environ["VAMOS_AGENT_RUN"] = str(ROOT / "run")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "userspace/root/usr/lib"))
 
-from vamos.agent import leds, methods, software  # noqa: E402
+from vamos.agent import leds, methods, software, speech  # noqa: E402
 from vamos.agent.program import Program  # noqa: E402
 
 
@@ -156,6 +156,43 @@ class RouteTest(unittest.TestCase):
                                            "params": {"params_to_update": {"SshEnabled": True, "DeviceName": "x"}}})
     self.assertEqual(reply["result"], {"SshEnabled": "ok", "DeviceName": "error: blocked"})
     self.assertTrue(methods.Params().get_bool("SshEnabled"))
+
+
+class SpeechTest(unittest.TestCase):
+  SOUNDS = Path(__file__).resolve().parents[1] / "userspace/root/usr/share/vamos/sounds/pairing"
+
+  def test_catalog_has_every_clip(self):
+    for name in [*"0123456789", "compare", "confirm_button", "started", "success", "failed", "busy"]:
+      self.assertTrue((self.SOUNDS / f"pairing_{name}.wav").is_file(), name)
+
+  def test_comparison_clip(self):
+    self.assertEqual(speech.comparison("012345"), ["compare", "0", "1", "2", "3", "4", "5", "confirm_button"])
+    self.assertIsNone(speech.comparison("12345"))
+    out = ROOT / "speech-test.wav"
+    speech.write_clip(["compare", "0", "confirm_button"], out, self.SOUNDS)
+    import wave
+    with wave.open(str(out)) as audio:
+      self.assertEqual((audio.getnchannels(), audio.getframerate()), (1, 48000))
+      parts = sum(wave.open(str(self.SOUNDS / f"pairing_{n}.wav")).getnframes() for n in ("compare", "0", "confirm_button"))
+      self.assertEqual(audio.getnframes(), parts)
+
+  def test_plays_announcement_once_and_defers_to_program(self):
+    player = speech.Speech(self.SOUNDS)
+    played = []
+    player.play = lambda names: played.append(names)
+    announcement = {"id": "a", "outcome": "started"}
+    with mock.patch.object(speech, "read_confirmation", return_value=None), mock.patch.object(speech, "read_announcement", return_value=announcement):
+      with mock.patch.object(speech.program, "speaks_pairing", return_value=True):
+        player.update(1.)
+      self.assertEqual(played, [])
+      with mock.patch.object(speech.program, "speaks_pairing", return_value=False):
+        player.update(1.)
+        player.update(1.1)
+    self.assertEqual(played, [["started"]])
+    with mock.patch.object(speech, "read_confirmation", return_value={"id": "c", "digits": "123456"}), \
+         mock.patch.object(speech, "read_announcement", return_value=None), mock.patch.object(speech.program, "speaks_pairing", return_value=False):
+      player.update(2.)
+    self.assertEqual(played[-1], ["compare", "1", "2", "3", "4", "5", "6", "confirm_button"])
 
 
 class RegistrationTest(unittest.TestCase):
