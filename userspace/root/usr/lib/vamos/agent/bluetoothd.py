@@ -102,8 +102,11 @@ class PartialMessage:
 
 
 class FrameAssembler:
+  """Reassembles messages per connection. The app may interleave the frames of concurrent messages."""
+  MAX_PARTIAL_PER_PEER = 8
+
   def __init__(self):
-    self.partial: dict[str, PartialMessage] = {}
+    self.partial: dict[tuple[str, int], PartialMessage] = {}
 
   def feed(self, peer: str, frame: bytes) -> bytes | None:
     now = time.monotonic()
@@ -118,32 +121,35 @@ class FrameAssembler:
     if flags & ~(FRAME_START | FRAME_END):
       raise FrameError("unsupported frame flags")
 
+    key = (peer, message_id)
     if flags & FRAME_START:
       if sequence != 0:
         raise FrameError("first frame sequence must be zero")
-      partial = self.partial[peer] = PartialMessage(message_id, 0, bytearray(), now)
-    elif (partial := self.partial.get(peer)) is None:
+      if key not in self.partial and sum(1 for p, _ in self.partial if p == peer) >= self.MAX_PARTIAL_PER_PEER:
+        raise FrameError("too many messages in assembly")
+      partial = self.partial[key] = PartialMessage(message_id, 0, bytearray(), now)
+    elif (partial := self.partial.get(key)) is None:
       raise FrameError("continuation frame has no start")
 
-    if partial.message_id != message_id:
-      self.partial.pop(peer, None)
-      raise FrameError("message ID changed during assembly")
     if partial.next_sequence != sequence:
-      self.partial.pop(peer, None)
+      self.partial.pop(key, None)
       raise FrameError("frame sequence is not contiguous")
 
     partial.payload.extend(frame[FRAME_HEADER.size:])
     partial.next_sequence += 1
     partial.updated_at = now
     if len(partial.payload) > MAX_BYTES:
-      self.partial.pop(peer, None)
+      self.partial.pop(key, None)
       raise FrameError("message is too large")
 
     if not flags & FRAME_END:
       return None
 
-    self.partial.pop(peer, None)
+    self.partial.pop(key, None)
     return bytes(partial.payload)
+
+  def forget(self, peer: str) -> None:
+    self.partial = {key: value for key, value in self.partial.items() if key[0] != peer}
 
 
 def variant_value(value: Any) -> Any:
@@ -393,7 +399,7 @@ class BlePeerEngine:
 
   def disconnect(self, device: str) -> None:
     self.sessions.pop(device, None)
-    self.assembler.partial.pop(device, None)
+    self.assembler.forget(device)
     for peer, path in list(self.peer_devices.items()):
       if path == device:
         self.peer_devices.pop(peer, None)

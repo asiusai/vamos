@@ -158,6 +158,24 @@ class RouteTest(unittest.TestCase):
     self.assertTrue(methods.Params().get_bool("SshEnabled"))
 
 
+class FramingTest(unittest.TestCase):
+  def test_interleaved_messages_reassemble(self):
+    from vamos.agent.bluetoothd import FrameAssembler, FrameError, encode_frames
+    first, second = encode_frames(b"a" * 400, 180), encode_frames(b"b" * 300, 180)
+    assembler, done = FrameAssembler(), []
+    for frame in [first[0], second[0], first[1], second[1], first[2]]:
+      result = assembler.feed("dev", frame)
+      if result is not None:
+        done.append(result)
+    self.assertEqual(done, [b"b" * 300, b"a" * 400])
+    with self.assertRaises(FrameError):
+      assembler.feed("dev", second[1])  # A finished message has no open assembly.
+    assembler.feed("other", first[0])
+    assembler.forget("other")
+    with self.assertRaises(FrameError):
+      assembler.feed("other", first[1])
+
+
 class SpeechTest(unittest.TestCase):
   SOUNDS = Path(__file__).resolve().parents[1] / "userspace/root/usr/share/vamos/sounds/pairing"
 
