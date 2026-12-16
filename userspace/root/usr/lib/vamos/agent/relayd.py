@@ -226,7 +226,7 @@ def run() -> None:
       if conn_start is None:
         conn_start = time.monotonic()
 
-      ws_uri = relay_url(relay_host) + "/v1/room/" + dongle_id + "/" + dongle_id
+      ws_uri = relay_url(relay_host) + "/v1/devices/" + dongle_id + "/relay/" + dongle_id
       log.event("relayd.main.connecting_ws", ws_uri=ws_uri, retries=conn_retries)
       tls = ssl.create_default_context()
       ws = create_connection(ws_uri, enable_multithread=True, timeout=30.0, sslopt={"context": tls})
