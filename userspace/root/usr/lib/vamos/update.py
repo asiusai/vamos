@@ -9,6 +9,7 @@ import json
 import lzma
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -24,7 +25,6 @@ from typing import BinaryIO, Callable, Iterator, Sequence
 UPDATER_VERSION = 3
 MANIFEST_VERSION = 1
 PRODUCT = "asius-v0"
-LEGACY_PRODUCTS = {"radxa-dragon-q6a"}
 
 
 def _supported_system_disk(path: Path) -> bool:
@@ -101,6 +101,7 @@ WATCHDOG_DEVICE = Path("/dev/watchdog0")
 WATCHDOG_READY_MARKER = Path("/run/vamos-watchdog-ready")
 WATCHDOG_DISARMED_MARKER = Path("/run/vamos-watchdog-disarmed")
 UPDATE_PUBLIC_KEY = Path("/usr/share/vamos/update-public.pem")
+HPATCHZ = Path("/usr/bin/hpatchz")
 EXPAND_BACKUP = Path("/run/vamos-partition-table-before-expand.sfdisk")
 
 ESP_SIZE = 256 * 1024 * 1024
@@ -142,12 +143,25 @@ class UpdateError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class DeltaSpec:
+  """An xz-compressed HDiffPatch diff from one exact image to the manifest image."""
+  source: str
+  from_sha256: str
+  from_size: int
+  size: int
+  sha256: str
+  compressed_size: int
+  compressed_sha256: str
+
+
+@dataclass(frozen=True)
 class ImageSpec:
   name: str
   source: str
   size: int
   sha256: str
   compression: str
+  deltas: tuple[DeltaSpec, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -305,14 +319,48 @@ def _resolve_source(base: str, value: str) -> str:
   return urllib.parse.urljoin(base, value)
 
 
+def _sha256_value(value: object, what: str) -> str:
+  text = str(value).lower()
+  if not re.fullmatch(r"[0-9a-f]{64}", text):
+    raise UpdateError(f"{what} has an invalid SHA-256")
+  return text
+
+
+def _parse_delta(raw: object, base: str, name: str) -> DeltaSpec:
+  if not isinstance(raw, dict):
+    raise UpdateError(f"{name} delta entries must be JSON objects")
+  try:
+    source = str(raw["url"])
+    from_size = int(raw["from_size"])
+    size = int(raw["size"])
+    compressed_size = int(raw["compressed_size"])
+    compression = str(raw["compression"])
+  except (KeyError, TypeError, ValueError) as exc:
+    raise UpdateError(f"invalid {name} delta: {raw!r}") from exc
+  limit = ESP_SIZE if name == "esp" else SYSTEM_SIZE
+  if compression != "xz":
+    raise UpdateError(f"{name} delta has unsupported compression {compression!r}")
+  if not (0 < from_size <= limit and 0 < size <= limit and 0 < compressed_size <= limit):
+    raise UpdateError(f"{name} delta has unsafe sizes")
+  return DeltaSpec(
+    _resolve_source(base, source),
+    _sha256_value(raw.get("from_sha256"), f"{name} delta source"),
+    from_size,
+    size,
+    _sha256_value(raw.get("sha256"), f"{name} delta"),
+    compressed_size,
+    _sha256_value(raw.get("compressed_sha256"), f"{name} compressed delta"),
+  )
+
+
 def _parse_image(raw: object, base: str) -> ImageSpec:
   if not isinstance(raw, dict):
     raise UpdateError("manifest partition entries must be JSON objects")
   try:
     name = str(raw["name"])
-    source = str(raw.get("url") or raw.get("path"))
+    source = str(raw["url"])
     size = int(raw["size"])
-    sha256 = str(raw.get("sha256") or raw.get("hash_raw") or raw["hash"]).lower()
+    sha256 = str(raw["sha256"]).lower()
   except (KeyError, TypeError, ValueError) as exc:
     raise UpdateError(f"invalid manifest partition: {raw!r}") from exc
 
@@ -325,33 +373,29 @@ def _parse_image(raw: object, base: str) -> ImageSpec:
     raise UpdateError(f"{name} image has an invalid SHA-256")
   if compression not in ("none", "xz"):
     raise UpdateError(f"{name} image has unsupported compression {compression!r}")
-  if not source or source == "None":
+  if not source:
     raise UpdateError(f"{name} image has no source")
-  return ImageSpec(name, _resolve_source(base, source), size, sha256, compression)
+  raw_deltas = raw.get("deltas", [])
+  if not isinstance(raw_deltas, list):
+    raise UpdateError(f"{name} deltas must be a list")
+  deltas = tuple(_parse_delta(delta, base, name) for delta in raw_deltas)
+  return ImageSpec(name, _resolve_source(base, source), size, sha256, compression, deltas)
 
 
 def load_manifest(source: str, *, allow_unsigned: bool = False) -> Manifest:
   raw, base = _read_json_source(source, allow_unsigned=allow_unsigned)
-  if isinstance(raw, list):
-    # Accept a plain partition list for local tooling compatibility.
-    partitions = raw
-    version = "unspecified"
-    manifest_version = 1
-    product = PRODUCT
-  elif isinstance(raw, dict):
-    partitions = raw.get("partitions")
-    version = str(raw.get("version", "unspecified"))
-    manifest_version = raw.get("manifest_version")
-    product = raw.get("product")
-    minimum_updater = int(raw.get("minimum_updater_version", 1))
-    if minimum_updater > UPDATER_VERSION:
-      raise UpdateError(f"manifest requires updater version {minimum_updater}")
-  else:
-    raise UpdateError("manifest must be an object or a partition list")
-
+  if not isinstance(raw, dict):
+    raise UpdateError("manifest must be a JSON object")
+  partitions = raw.get("partitions")
+  version = str(raw.get("version", "unspecified"))
+  manifest_version = raw.get("manifest_version")
+  product = raw.get("product")
+  minimum_updater = int(raw.get("minimum_updater_version", 1))
+  if minimum_updater > UPDATER_VERSION:
+    raise UpdateError(f"manifest requires updater version {minimum_updater}")
   if manifest_version != MANIFEST_VERSION:
     raise UpdateError(f"unsupported manifest version {manifest_version!r}")
-  if product != PRODUCT and product not in LEGACY_PRODUCTS:
+  if product != PRODUCT:
     raise UpdateError(f"manifest is for {product!r}, expected {PRODUCT!r}")
   if not isinstance(partitions, list):
     raise UpdateError("manifest has no partitions list")
@@ -364,35 +408,35 @@ def load_manifest(source: str, *, allow_unsigned: bool = False) -> Manifest:
 
 
 @contextlib.contextmanager
-def open_image(spec: ImageSpec) -> Iterator[BinaryIO]:
+def open_source(source: str) -> Iterator[BinaryIO]:
   import urllib.request
-  parsed = urllib.parse.urlparse(spec.source)
+  parsed = urllib.parse.urlparse(source)
   raw: BinaryIO
-  response = None
   if parsed.scheme == "http":
     raise UpdateError("remote update images must use https://")
   if parsed.scheme == "https":
-    request = urllib.request.Request(spec.source, headers={"Accept-Encoding": "identity", "User-Agent": "vamos-update/1"})
-    response = urllib.request.urlopen(request, timeout=60)
-    raw = response
+    request = urllib.request.Request(source, headers={"Accept-Encoding": "identity", "User-Agent": "vamos-update/1"})
+    raw = urllib.request.urlopen(request, timeout=60)
   elif parsed.scheme == "file":
     raw = open(urllib.request.url2pathname(parsed.path), "rb", buffering=0)
   elif not parsed.scheme:
-    raw = open(spec.source, "rb", buffering=0)
+    raw = open(source, "rb", buffering=0)
   else:
     raise UpdateError(f"unsupported image URL scheme {parsed.scheme!r}")
-
   try:
+    yield raw
+  finally:
+    raw.close()
+
+
+@contextlib.contextmanager
+def open_image(spec: ImageSpec) -> Iterator[BinaryIO]:
+  with open_source(spec.source) as raw:
     if spec.compression == "xz":
       with lzma.LZMAFile(raw, "rb") as decompressed:
         yield decompressed
     else:
       yield raw
-  finally:
-    if response is not None:
-      response.close()
-    else:
-      raw.close()
 
 
 def inspect_local_image(path: Path, name: str) -> ImageSpec:
@@ -473,7 +517,7 @@ def partition_label(path: Path) -> str:
 
 def write_image(spec: ImageSpec, destination: Path,
                 progress_callback: Callable[[str, int], None] | None = None) -> None:
-  actual_size = block_size(destination)
+  actual_size = block_size(destination) if destination.is_block_device() else destination.stat().st_size
   if actual_size < spec.size:
     raise UpdateError(f"{destination} is {actual_size} bytes, smaller than {spec.size}")
 
@@ -512,13 +556,124 @@ def write_image(spec: ImageSpec, destination: Path,
     raise UpdateError(f"{spec.name} on-device SHA-256 mismatch")
 
 
+def find_delta(spec: ImageSpec, active: Path) -> DeltaSpec | None:
+  """Return the delta whose source image is exactly the start of the active partition."""
+  if not spec.deltas or not HPATCHZ.is_file():
+    return None
+  available = block_size(active) if active.is_block_device() else active.stat().st_size
+  hashes: dict[int, str] = {}
+  for delta in spec.deltas:
+    if delta.from_size > available:
+      continue
+    if delta.from_size not in hashes:
+      hashes[delta.from_size] = sha256_file(active, delta.from_size)
+    if hashes[delta.from_size] == delta.from_sha256:
+      return delta
+  return None
+
+
+def download_delta(delta: DeltaSpec, destination: Path, progress_callback: Callable[[int], None] | None = None) -> None:
+  compressed_digest = hashlib.sha256()
+  digest = hashlib.sha256()
+  compressed = 0
+  written = 0
+  last_progress = -1
+  decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
+  with open_source(delta.source) as source, destination.open("wb") as output:
+    while chunk := source.read(IO_CHUNK_SIZE):
+      compressed += len(chunk)
+      if compressed > delta.compressed_size:
+        raise UpdateError("delta download is larger than declared")
+      compressed_digest.update(chunk)
+      data = decompressor.decompress(chunk)
+      written += len(data)
+      if written > delta.size:
+        raise UpdateError("delta expands beyond its declared size")
+      digest.update(data)
+      output.write(data)
+      progress = int(compressed * 100 / delta.compressed_size)
+      if progress_callback is not None and progress >= last_progress + 5:
+        progress_callback(progress)
+        last_progress = progress
+    output.flush()
+    os.fsync(output.fileno())
+  if compressed != delta.compressed_size or compressed_digest.hexdigest() != delta.compressed_sha256:
+    raise UpdateError("compressed delta SHA-256 mismatch")
+  if not decompressor.eof or written != delta.size or digest.hexdigest() != delta.sha256:
+    raise UpdateError("delta SHA-256 mismatch")
+
+
+@contextlib.contextmanager
+def exact_size_view(path: Path, size: int) -> Iterator[Path]:
+  """hpatchz checks the old file size: show only the source image part of a partition."""
+  if not path.is_block_device():
+    if path.stat().st_size != size:
+      raise UpdateError(f"{path} is not exactly {size} bytes")
+    yield path
+    return
+  loop = run(["losetup", "--find", "--show", "--read-only", "--sizelimit", str(size), str(path)]).stdout.strip()
+  try:
+    yield Path(loop)
+  finally:
+    run(["losetup", "--detach", loop], check=False)
+
+
+def apply_delta(spec: ImageSpec, delta: DeltaSpec, active: Path, destination: Path,
+                progress_callback: Callable[[str, int], None] | None = None) -> None:
+  actual_size = block_size(destination) if destination.is_block_device() else destination.stat().st_size
+  if actual_size < spec.size:
+    raise UpdateError(f"{destination} is {actual_size} bytes, smaller than {spec.size}")
+  STATE_DIR.mkdir(parents=True, exist_ok=True)
+  if shutil.disk_usage(STATE_DIR).free < delta.size + 256 * 1024 * 1024:
+    raise UpdateError("not enough space on /data for the delta")
+  diff = STATE_DIR / f"{spec.name}.hdiff"
+  log(f"downloading {spec.name} delta ({delta.compressed_size} bytes)")
+  try:
+    download_delta(delta, diff, None if progress_callback is None else lambda p: progress_callback("writing", p * 80 // 100))
+    if progress_callback is not None:
+      progress_callback("writing", 80)
+    log(f"patching {spec.name} into {destination}")
+    with exact_size_view(active, delta.from_size) as old:
+      result = run([str(HPATCHZ), "-s-4m", "-f", str(old), str(diff), str(destination)], check=False)
+    if result.returncode != 0:
+      raise UpdateError(f"hpatchz failed ({result.returncode}): {result.stdout.strip()[-400:]}")
+    with destination.open("r+b", buffering=0) as output:
+      os.fsync(output.fileno())
+  finally:
+    diff.unlink(missing_ok=True)
+  log(f"verifying {spec.name} from disk")
+  actual_hash = sha256_file(
+    destination,
+    spec.size,
+    None if progress_callback is None else lambda progress: progress_callback("verifying", progress),
+  )
+  if actual_hash != spec.sha256:
+    raise UpdateError(f"{spec.name} on-device SHA-256 mismatch after delta")
+
+
+def install_image(spec: ImageSpec, active: Path, destination: Path,
+                  progress_callback: Callable[[str, int], None] | None = None) -> str:
+  """Write one image: an exact-source delta when possible, otherwise the full image."""
+  try:
+    delta = find_delta(spec, active)
+  except (OSError, UpdateError) as exc:
+    log(f"{spec.name}: cannot check the active image for a delta ({exc})")
+    delta = None
+  if delta is not None:
+    try:
+      apply_delta(spec, delta, active, destination, progress_callback)
+      return "delta"
+    except Exception as exc:
+      log(f"{spec.name}: delta failed, writing the full image ({exc})")
+  write_image(spec, destination, progress_callback=progress_callback)
+  return "full"
+
+
 @contextlib.contextmanager
 def mounted_read_only(device: Path) -> Iterator[Path]:
   with tempfile.TemporaryDirectory(prefix="vamos-verify-") as mount_dir:
     mount_path = Path(mount_dir)
-    filesystem = run(["blkid", "-p", "-s", "TYPE", "-o", "value", str(device)]).stdout.strip()
-    options = "ro,noload" if filesystem == "ext4" else "ro"
-    run(["mount", "-o", options, str(device), str(mount_path)])
+    run(["mount", "-t", "erofs", "-o", "ro", str(device), str(mount_path)])
     try:
       yield mount_path
     finally:
@@ -527,11 +682,7 @@ def mounted_read_only(device: Path) -> Iterator[Path]:
 
 def verify_system_contents(device: Path, expected_version: str) -> str:
   filesystem = run(["blkid", "-p", "-s", "TYPE", "-o", "value", str(device)]).stdout.strip()
-  if filesystem == "ext4":
-    check = run(["e2fsck", "-fn", str(device)], check=False)
-    if check.returncode != 0:
-      raise UpdateError(f"system image filesystem check failed:\n{check.stdout.strip()}")
-  elif filesystem != "erofs":
+  if filesystem != "erofs":
     raise UpdateError(f"unsupported system filesystem: {filesystem}")
   with mounted_read_only(device) as root:
     required = (
@@ -553,7 +704,7 @@ def verify_system_contents(device: Path, expected_version: str) -> str:
       raise UpdateError("system image runit stage 1 is not executable")
     if not os.access(root / "etc/sv/main/run", os.X_OK):
       raise UpdateError("system image launcher is not executable")
-    if filesystem == "erofs" and not os.access(root / "usr/lib/vamos/root-init", os.X_OK):
+    if not os.access(root / "usr/lib/vamos/root-init", os.X_OK):
       raise UpdateError("EROFS image lacks executable writable-root initialization")
     actual_version = (root / "VERSION").read_text(encoding="utf-8").strip()
     if expected_version not in ("", "unspecified") and actual_version != expected_version:
@@ -1027,7 +1178,9 @@ def install(manifest: Manifest, *, reboot: bool = False, activate: bool = True) 
         })
         save_state(state)
 
-      write_image(spec, partition_path(target, name), progress_callback=report_progress)
+      state.setdefault("methods", {})[name] = install_image(
+        spec, partition_path(active, name), partition_path(target, name), progress_callback=report_progress)
+      save_state(state)
       completed_work += 2 * spec.size
 
     state.update({"phase": "installing-selector", "progress": 98})

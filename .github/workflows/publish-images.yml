@@ -176,9 +176,12 @@ jobs:
 
       - name: package content-addressed update
         run: |
+          # Devices on the live release download a delta; all others take the full images.
+          tools/build/hdiffpatch.sh build/hdiffpatch hdiffz
           python3 tools/build/package_ota.py \
             --version "$VAMOS_VERSION" \
-            --base-url "${VAMOS_PUBLIC_URL%/}/vamos/objects"
+            --base-url "${VAMOS_PUBLIC_URL%/}/vamos/objects" \
+            --delta-from "${VAMOS_PUBLIC_URL%/}/vamos/vamos.json"
           PYTHONPATH=userspace/root/usr/lib python3 -c \
             'from vamos.update import load_manifest; load_manifest("build/ota/vamos.json", allow_unsigned=True)'
 
@@ -223,7 +226,7 @@ jobs:
       # tools/build/r2_put.sh retries transient R2 errors and checks the stored size.
       - name: upload immutable R2 images
         run: |
-          for image in build/ota/*.img build/ota/*.img.xz; do
+          for image in build/ota/*.img build/ota/*.img.xz build/ota/*.hdiff.xz; do
             [ -f "$image" ] || continue
             tools/build/r2_put.sh "$image" "vamos/objects/$(basename "$image")" \
               "public,max-age=31536000,immutable" application/octet-stream

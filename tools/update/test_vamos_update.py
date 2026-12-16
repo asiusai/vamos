@@ -61,7 +61,7 @@ class ManifestTest(unittest.TestCase):
       with self.assertRaises(update.UpdateError):
         update.load_manifest(str(path), allow_unsigned=True)
 
-  def test_accepts_legacy_dragon_product(self) -> None:
+  def test_rejects_legacy_dragon_product(self) -> None:
     with tempfile.TemporaryDirectory() as temporary:
       path = Path(temporary) / "legacy.json"
       path.write_text(json.dumps({
@@ -75,8 +75,8 @@ class ManifestTest(unittest.TestCase):
         ],
       }))
       with mock.patch.object(update, "ESP_SIZE", 32), mock.patch.object(update, "SYSTEM_SIZE", 64):
-        manifest = update.load_manifest(str(path), allow_unsigned=True)
-      self.assertEqual(manifest.version, "legacy-test")
+        with self.assertRaises(update.UpdateError):
+          update.load_manifest(str(path), allow_unsigned=True)
 
   def test_local_directory_with_raw_and_xz_images(self) -> None:
     with tempfile.TemporaryDirectory() as temporary:
@@ -109,7 +109,7 @@ class ManifestTest(unittest.TestCase):
         with self.assertRaises(update.UpdateError):
           update.inspect_local_image(path, "system")
 
-  def test_erofs_mount_does_not_use_ext4_recovery_options(self) -> None:
+  def test_system_mount_is_read_only_erofs(self) -> None:
     commands = []
 
     def run(command, **kwargs):
@@ -120,7 +120,7 @@ class ManifestTest(unittest.TestCase):
       with update.mounted_read_only(Path("/dev/test")):
         pass
     mount = next(command for command in commands if command[0] == "mount")
-    self.assertEqual(mount[1:4], ["-o", "ro", "/dev/test"])
+    self.assertEqual(mount[1:6], ["-t", "erofs", "-o", "ro", "/dev/test"])
 
   def test_local_manifest_reuses_host_hashes(self) -> None:
     with tempfile.TemporaryDirectory() as temporary:

@@ -14,7 +14,7 @@ factory reset, and the release checklist.
 ./vamos build kernel       # build Image and Dragon device tree
 ./vamos build system       # build the compressed EROFS system.img
 ./vamos build esp          # build the 256 MiB boot ESP
-./vamos build ota          # build ESP and package a full OTA release
+./vamos build ota          # build ESP and package an OTA release
 ./vamos build disk         # build the factory disk with blank userdata
 ./vamos build disk --storage ufs  # build the 4 KiB-sector UFS factory disk
 ./vamos devices            # list connected Dragons and USB speeds
@@ -410,6 +410,12 @@ sudo vamos-update verify
 sudo vamos-update activate --reboot
 ```
 
+Each image entry can list deltas: xz-compressed HDiffPatch diffs from an earlier image.
+The updater uses a delta only when the active slot starts with the exact source image (SHA-256 of `from_size` bytes).
+It downloads the diff to `/data/vamos-update`, applies it with `hpatchz` from the active slot to the inactive slot,
+and verifies the result. A missing, failed, or corrupt delta falls back to the full image.
+`state.json` records the method per image (`methods`).
+
 All manifests require an adjacent 3309-byte ML-DSA-65 signature at
 `<manifest>.sig` by default, and remote URLs must use HTTPS. Unsigned local
 manifests require `--allow-unsigned` for physical recovery.
@@ -438,6 +444,8 @@ Increment `userspace/root/VERSION` before each new release. Existing version tag
 It builds the kernel, system image, and ESP on ARM64.
 Full VamOS releases publish one factory image with blank userdata.
 Git and LFS integrity checks reject incomplete VamOS checkouts. Factory images retain signed manifests and content checksums.
+It adds deltas from the live release (`--delta-from`, pinned HDiffPatch from `tools/build/hdiffpatch.sh`).
+A delta larger than 70 % of the full image is not published.
 It signs the OTA manifest and any factory manifest, then uploads objects to R2.
 Factory manifests use `vamos/releases/<VERSION>/flash-ufs.json`. The signed `vamos.json` and
 `vamos.json.sig` are retained both as a 90-day workflow artifact and as durable
