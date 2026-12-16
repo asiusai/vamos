@@ -24,7 +24,11 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 
-exec /usr/bin/tailscaled \
+# The image carries only the pin: download the verified binaries on first use and
+# check them again before each start. A failed download exits; runit retries.
+/usr/bin/vamos-tailscale ensure || { sleep 30; exit 1; }
+
+exec "$STATE_DIR/bin/tailscaled" \
   --state="$STATE_DIR/tailscaled.state" \
   --statedir="$STATE_DIR" \
   --socket="$SOCKET_DIR/tailscaled.sock" \
