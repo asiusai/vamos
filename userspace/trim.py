@@ -18,7 +18,7 @@ def trim(root: Path, strip: str) -> None:
         shutil.rmtree(path)
 
   # Strip debug info from all ELF shared libraries in the Python environment
-  # (av, casadi, PIL, Crypto, capnp, zstandard, etc. ship DWARF debug info).
+  # (casadi, PIL, Crypto, capnp, zstandard, etc. ship DWARF debug info).
   # Use LLVM strip so patched layouts stay intact; skip symlinks and linker scripts.
   elf_libs = []
   for path in sorted(site.rglob("*.so*")):

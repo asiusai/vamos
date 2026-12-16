@@ -19,8 +19,7 @@ dependencies = [
   # WebRTC device streaming
   "libdatachannel-py==2026.1.0.dev2",
 
-  # Camera and encoder diagnostics and JPEG image tools for programs
-  "av==13.1.0",
+  # Image tools for programs
   "Pillow==13.0.0",
 
   # Common robotics libraries and build tools for programs. Keep these pinned
