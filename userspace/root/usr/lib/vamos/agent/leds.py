@@ -26,6 +26,7 @@ STARTUP_GRACE = 30.
 CAM_LED_RETRY_INTERVAL = 5.
 CAM_LED_SYSFS_ROOT = Path("/sys/class/leds")
 CAM_LED_CHANNELS = tuple((color, package) for package in range(4) for color in ("red", "green", "blue"))
+ROBOTICS_ENCLOSURE_MARKER = Path("/persist/asius/robotics-enclosure")
 SYSTEM_BRIGHTNESS = 64
 EV_KEY = 0x01
 KEY_PROG1 = 148
@@ -52,6 +53,15 @@ def camera_channels(colors: list[list[float]]) -> dict[int, list[float]]:
   """8 LED colors (LED 1 first) to the channels of the two camera boards."""
   channels = [channel for color in reversed(colors) for channel in color]
   return {2: channels[:12], 3: channels[12:]}
+
+
+def front_channels(channels: dict[int, list[float]]) -> list[float] | None:
+  """CAM1 front packages on the robotics enclosure: each shows the mean of two adjacent rear packages.
+  The physical order starts at CAM3 package 3, then runs back through CAM2."""
+  if 2 not in channels or 3 not in channels:
+    return None
+  rear = channels[2] + channels[3]
+  return [(rear[3 * p + c] + rear[3 * (p - 1) + c]) / 2 for p in (7, 5, 3, 1) for c in range(3)]
 
 
 def uniform(color: Color, brightness: int = SYSTEM_BRIGHTNESS) -> dict[int, list[float]]:
@@ -98,6 +108,9 @@ class CameraLedBoard:
 class CameraLeds:
   def __init__(self) -> None:
     self.boards = [CameraLedBoard(camera_num=2), CameraLedBoard(camera_num=3)]
+    # The robotics enclosure has four front RGB packages on CAM1. The marker is read at agent start.
+    if ROBOTICS_ENCLOSURE_MARKER.is_file():
+      self.boards.append(CameraLedBoard(camera_num=1))
     self.last: dict[int, list[float]] | None = None
     self.last_sent = 0.
 
@@ -107,7 +120,7 @@ class CameraLeds:
       return
     success = False
     for board in self.boards:
-      values = channels.get(board.camera_num)
+      values = front_channels(channels) if board.camera_num == 1 else channels.get(board.camera_num)
       if values is None or now < board.next_retry:
         continue
       if not board.initialized and not board.available():
