@@ -466,6 +466,11 @@ class RegistrationTest(unittest.TestCase):
                         "path": f"/v1/devices/{key.identity()}/registration", "bodyHash": b64(hashlib.sha256(result["body"].encode()).digest())})
       old = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 2, "method": "getServiceRegistration", "params": {"terms": "2026-10-22"}})
       self.assertIn("terms changed", old["error"]["message"])
+      with tempfile.NamedTemporaryFile("w", suffix=".cert") as certificate, mock.patch("vamos.agent.methods.FACTORY_CERTIFICATE", Path(certificate.name)):
+        certificate.write("payload.signature\n")
+        certificate.flush()
+        reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 3, "method": "getServiceRegistration", "params": {"terms": methods.SERVICE_TERMS}})
+        self.assertEqual(json.loads(reply["result"]["body"]), {"terms": methods.SERVICE_TERMS, "factoryCertificate": "payload.signature"})
 
 
 class SoftwareTest(unittest.TestCase):

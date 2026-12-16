@@ -95,7 +95,7 @@ Agent methods:
 | `installSoftware(url, branch?)` / `uninstallSoftware` | `<software.json>` / `{"removed": path \| null}`. See install flow. |
 | `getSoftwareBranches(url)` | `{"url", "default", "branches"}`: the branches of a repository (`git ls-remote`, default branch first, at most 500). `url` is an https Git URL or `owner/repository` (GitHub). |
 | `factoryReset` | `null`. Wipes `/data` on the next boot. |
-| `getServiceRegistration(terms)` | `{"authorization","body"}`: the signed `POST /v1/devices/<this device>/registration` request. `body` is the exact JSON to send (`{"terms"}`; the Asius terms version is `2026-12-15`). The app adds the verification token. |
+| `getServiceRegistration(terms)` | `{"authorization","body"}`: the signed `POST /v1/devices/<this device>/registration` request. `body` is the exact JSON to send: `{"terms","factoryCertificate"}` (terms version `2026-12-15`; the certificate from `/persist/device-certificate`, left out when missing). The app adds the verification token. |
 | `setServiceHosts(api, storage)` | `{"api", "storage"}`. The agent sets `ApiHost`/`ApiEnabled` and sends `setServiceHosts(storage)` to the program (when it provides the method). `storage` is the program's reply, or `null`. |
 
 All other methods go to the program that registered them, unchanged (for example `getVersion`, `getParams(names)`, `saveParams(params)`). Without one, the agent returns error `-32601`.

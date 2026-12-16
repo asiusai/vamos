@@ -33,6 +33,7 @@ BOOT_ID_FILE = Path("/proc/sys/kernel/random/boot_id")
 RESET_MARKER = Path("/data/__system_reset__")
 # Version of the Asius Terms of Service that registration accepts. The API and the app use the same value.
 SERVICE_TERMS = "2026-12-15"
+FACTORY_CERTIFICATE = Path("/persist/device-certificate")
 LIVE_STATE_INTERVAL_S = 0.2
 # Settings the app reads with getSettings and the live state. The other keys are internal.
 READABLE_SETTINGS = ("ApiEnabled", "ApiHost", "AppTerminalEnabled", "DeviceName", "GithubSshKeys", "GithubUsername", "PhysicalPasswordLogin", "SshEnabled")
@@ -168,10 +169,18 @@ def setGithubUsername(username: str) -> dict[str, str | None]:
 @dispatcher.add_method(terms=_string)
 def getServiceRegistration(terms: str) -> dict[str, str]:
   """The signed registration request of this device: the app sends `body` with `authorization` to the API.
-  The body names only the Asius terms."""
+  The body names the Asius terms and carries the factory certificate."""
   if terms != SERVICE_TERMS:
     raise ValueError("Service terms changed. Update the app and the device.")
-  body = json.dumps({"terms": terms}, separators=(",", ":"))
+  registration: dict[str, str] = {"terms": terms}
+  try:
+    # The factory signature of this device key (vamos-identity). Devices without one register without it.
+    certificate = FACTORY_CERTIFICATE.read_text().strip()
+    if certificate:
+      registration["factoryCertificate"] = certificate
+  except OSError:
+    pass
+  body = json.dumps(registration, separators=(",", ":"))
   path = f"/v1/devices/{get_device_identity()}/registration"
   digest = b64(hashlib.sha256(body.encode()).digest())
   return {"authorization": keys.authorization(api_origin(), "POST", path, digest), "body": body}
