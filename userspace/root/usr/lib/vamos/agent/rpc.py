@@ -7,15 +7,36 @@ from typing import Any
 # a minimal implementation of json-rpc 2.0 https://www.jsonrpc.org/specification
 
 JSONRPC_VERSION = "2.0"
+JsonDict = dict[str, Any]
 
-# JSON-RPC 2.0 reserved / application error codes
+# JSON-RPC 2.0 error codes. The app matches on codes, never on messages. Registry: docs/agent.md.
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
-METHOD_NOT_FOUND = -32601
+METHOD_NOT_FOUND = -32601  # also: no program provides the method
 INVALID_PARAMS = -32602
-SERVER_ERROR = -32000
+SERVER_ERROR = -32000  # the method failed; the message is for people
+BUSY = -32001  # busy lock; data {"reason"}
+NOT_AUTHORIZED = -32002  # the app is not paired with the device
+PAIRING_MODE_OFF = -32003  # Bluetooth pairing needs pairing mode (hold the button)
+PAIRING_NOT_CONFIRMED = -32004  # Bluetooth is bonded, but the pairing was not confirmed on the device: forget the bond and pair again
 
-JsonDict = dict[str, Any]
+
+class RpcError(Exception):
+  """A failure with a stable JSON-RPC error code and optional structured data."""
+
+  def __init__(self, code: int, message: str, data: Any = None):
+    super().__init__(message)
+    self.rpc_code, self.rpc_data = code, data
+
+
+def error_object(error: BaseException, default: int = SERVER_ERROR) -> JsonDict:
+  code = getattr(error, "rpc_code", default)
+  value: JsonDict = {"code": code if isinstance(code, int) else default, "message": str(error)}
+  data = getattr(error, "rpc_data", None)
+  if data is not None:
+    value["data"] = data
+  return value
+
 MethodMap = Mapping[str, Callable[..., Any]]
 Validator = Callable[[Any], bool]
 
@@ -99,6 +120,10 @@ def dumps_error(request_id: Any, message: str, code: int = SERVER_ERROR) -> str:
   })
 
 
+def dumps_exception(request_id: Any, error: BaseException) -> str:
+  return json.dumps({"jsonrpc": JSONRPC_VERSION, "id": request_id, "error": error_object(error)})
+
+
 def loads(raw: str | bytes) -> JsonDict:
   if isinstance(raw, bytes):
     raw = raw.decode()
@@ -152,5 +177,4 @@ def handle(raw: str | bytes | JsonDict, methods: MethodMap | None = None) -> str
   except TypeError as e:
     return dumps_error(req_id, str(e), INVALID_PARAMS)
   except Exception as e:
-    code = getattr(e, "rpc_code", SERVER_ERROR)
-    return dumps_error(req_id, str(e), code if isinstance(code, int) else SERVER_ERROR)
+    return dumps_exception(req_id, e)

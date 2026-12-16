@@ -150,4 +150,4 @@ def uninstall() -> dict[str, Any]:
   _set_install(state="idle")
   _sv("up")
   log.event("agent.software.uninstalled", path=removed)
-  return {"success": 1, "removed": removed}
+  return {"removed": removed}

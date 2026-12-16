@@ -16,6 +16,8 @@ from xml.etree import ElementTree
 
 SUPPORTED_SECTOR_SIZES = (4096,)
 CACHE_VERSION = 2
+# Flash manifest version. Writer: tools/build/package_flash.py MANIFEST_VERSION. Registry: docs/agent.md.
+MANIFEST_VERSION = 3
 CACHE_MARKER = ".prepared.json"
 
 
@@ -32,7 +34,7 @@ def factory_operations(manifest: dict) -> list[dict]:
   sector_size = manifest.get("sector_size")
   if sector_size not in SUPPORTED_SECTOR_SIZES:
     raise ValueError("unsupported local flash sector size")
-  if manifest.get("manifest_version") != 3:
+  if manifest.get("manifest_version") != MANIFEST_VERSION:
     raise ValueError("unsupported local flash manifest; rebuild with persist support")
   operations = manifest["base"]["operations"]
   persist = manifest["persist"]

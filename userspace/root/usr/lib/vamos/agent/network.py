@@ -12,7 +12,6 @@ from typing import Any, cast
 from vamos.agent.device_name import device_hostname, get_device_name
 from vamos.agent.dispatch import _string, dispatcher
 from vamos.agent.log import log
-from vamos.agent.program import program
 from vamos.agent.rpc import boolean, one_of
 
 VAMOS_WIFI_COMMAND = Path("/usr/bin/vamos-wifi")
@@ -241,11 +240,12 @@ def _network_operation_snapshot() -> dict[str, str | float]:
     return _network_operation.copy()
 
 
-def _start_network_operation(action: str, ssid: str, callback: Callable[[], None]) -> dict[str, int | str]:
+def _start_network_operation(action: str, ssid: str, callback: Callable[[], None]) -> None:
+  """Start a network change in the background. getNetworkState().operation reports its result."""
   global _network_operation
   with _network_operation_lock:
     if _network_operation["state"] == "running":
-      return {"success": 0, "error": f"network {_network_operation['action']} already in progress"}
+      raise RuntimeError(f"Network {_network_operation['action']} is already in progress")
     _network_operation = {"action": action, "ssid": ssid, "state": "running", "error": "", "updatedAt": time.time()}  # noqa: TID251
 
   def worker() -> None:
@@ -264,7 +264,6 @@ def _start_network_operation(action: str, ssid: str, callback: Callable[[], None
       _network_operation = {"action": action, "ssid": ssid, "state": state, "error": error, "updatedAt": time.time()}  # noqa: TID251
 
   threading.Thread(target=worker, daemon=True, name=f"network-{action}").start()
-  return {"success": 1}
 
 
 def _active_wifi_connection() -> str:
@@ -301,9 +300,8 @@ def _nmcli_wifi_networks() -> list[dict[str, str | int | bool]]:
     network = {
       "ssid": ssid,
       "strength": int(signal or 0),
-      "securityType": 0 if not security else 1,
+      "secured": bool(security),
       "saved": ssid in saved,
-      "tethering": False,
       "connected": active == "yes",
       "connecting": operation["state"] == "running" and operation["action"] == "connect" and operation["ssid"] == ssid,
       "passwordRequired": bool(security) and ssid not in saved,
@@ -314,64 +312,56 @@ def _nmcli_wifi_networks() -> list[dict[str, str | int | bool]]:
   return sorted(networks_by_ssid.values(), key=lambda n: (not bool(n["connected"]), not bool(n["saved"]), -int(n["strength"]), str(n["ssid"]).lower()))
 
 
-def _nmcli_wifi_state(networks: list[dict[str, str | int | bool]]) -> dict[str, str | int | None]:
+def _nmcli_wifi_state(networks: list[dict[str, str | int | bool]]) -> dict[str, str | None]:
   output = _nmcli(["-t", "--escape", "yes", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"])
   for line in output.splitlines():
     fields = _nmcli_fields(line)
     # VamOS can expose a separate AP while wlan0 remains the upstream station.
     if len(fields) >= 4 and fields[0] == "wlan0" and fields[1] == "wifi":
-      status = 2 if fields[2].startswith("connected") else 1 if fields[2] == "connecting" else 0
-      connection = (fields[3].removeprefix("vamos connection ") or None) if status else None
+      status = "connected" if fields[2].startswith("connected") else "connecting" if fields[2] == "connecting" else "disconnected"
+      connection = (fields[3].removeprefix("vamos connection ") or None) if status != "disconnected" else None
       if isinstance(connection, str) and connection.lower() in ("--", "none"):
         connection = None
-      if status == 2:
+      if status == "connected":
         connection = next((str(network["ssid"]) for network in networks if network["connected"]), connection)
       return {"ssid": connection, "status": status}
-  return {"ssid": None, "status": 0}
+  return {"ssid": None, "status": "disconnected"}
 
 
-def _connection_metered() -> int:
+METERED = {"default": "unknown", "metered": "yes", "unmetered": "no"}
+
+
+def _connection_metered() -> str:
+  """The metered setting of the active Wi-Fi connection: "metered", "unmetered", or "default" (NetworkManager decides)."""
   connection = _active_wifi_connection()
   if not connection:
-    return 0
+    return "default"
   value = _nmcli(["-t", "--escape", "yes", "-g", "connection.metered", "connection", "show", connection]).strip().lower()
-  return {"yes": 1, "no": 2}.get(value, 0)
+  return {"yes": "metered", "no": "unmetered"}.get(value, "default")
 
 
-def _network_capabilities() -> dict[str, bool]:
-  return {"hotspot": False, "cellular": False, "localVideo": program.provides("startLocalVideo")}
-
-
-def _network_type(wifi_state: dict, ethernet_interface: str) -> int:
-  # Values of the NetworkType enum that the app knows: none 0, wifi 1, ethernet 6.
-  if wifi_state.get("status") == 2:
-    return 1
-  return 6 if ethernet_interface else 0
+def _network_type(wifi_state: dict, ethernet_interface: str) -> str:
+  if wifi_state.get("status") == "connected":
+    return "wifi"
+  return "ethernet" if ethernet_interface else "none"
 
 
 @dispatcher.add_method
 def getNetworkState() -> dict:
-  capabilities = _network_capabilities()
   local_ips = [ip for ip in _local_ips() if ip["interface"] != "lo"]
   wifi_ip = next((ip["address"] for ip in local_ips if ip["interface"] == "wlan0"), "")
   networks = _nmcli_wifi_networks()
   wifi_state = _nmcli_wifi_state(networks)
   ethernet_interface = _active_ethernet_interface()
   local_ip = wifi_ip or next((ip["address"] for ip in local_ips if ip["interface"] == ethernet_interface), "")
-  metered = _connection_metered()
   return {
-    "capabilities": capabilities,
     "networkType": _network_type(wifi_state, ethernet_interface),
-    "networkMetered": metered == 1,
+    "metered": _connection_metered(),
     "wifi": wifi_state,
     "networks": networks,
     "operation": _network_operation_snapshot(),
     "localIp": local_ip,
     "localIps": local_ips,
-    "currentNetworkMetered": metered,
-    "tetheringActive": False,
-    "tetheringSsid": "",
-    "tetheringPassword": "",
   }
 
 
@@ -383,12 +373,9 @@ def refreshNetworks() -> dict:
 
 
 @dispatcher.add_method(ssid=_string, password=_string, hidden=boolean)
-def connectNetwork(ssid: str, password: str = "", hidden: bool = False) -> dict[str, int | str]:
-  try:
-    _validate_ssid(ssid)
-    _validate_wifi_password(password)
-  except ValueError as e:
-    return {"success": 0, "error": str(e)}
+def connectNetwork(ssid: str, password: str = "", hidden: bool = False) -> None:
+  _validate_ssid(ssid)
+  _validate_wifi_password(password)
 
   def connect() -> None:
     if not password:
@@ -399,54 +386,40 @@ def connectNetwork(ssid: str, password: str = "", hidden: bool = False) -> dict[
 
     _activate_new_wifi_connection(ssid, password, hidden)
 
-  return _start_network_operation("connect", ssid, connect)
+  _start_network_operation("connect", ssid, connect)
 
 
 @dispatcher.add_method(ssid=_string)
-def disconnectNetwork(ssid: str = "") -> dict[str, int | str]:
+def disconnectNetwork(ssid: str = "") -> None:
   active_ssid = str(_nmcli_wifi_state(_nmcli_wifi_networks())["ssid"] or "")
   if ssid and active_ssid != ssid:
-    return {"success": 0, "error": f"{ssid} is not connected"}
+    raise ValueError(f"{ssid} is not connected")
   if not active_ssid:
-    return {"success": 1}
+    return
 
   def disconnect() -> None:
     if not _vamos_wifi(["disconnect"]):
       _nmcli(["device", "disconnect", "wlan0"])
 
-  return _start_network_operation("disconnect", active_ssid, disconnect)
+  _start_network_operation("disconnect", active_ssid, disconnect)
 
 
 @dispatcher.add_method(ssid=_string)
-def forgetNetwork(ssid: str) -> dict[str, int | str]:
-  try:
-    _validate_ssid(ssid)
-  except ValueError as e:
-    return {"success": 0, "error": str(e)}
+def forgetNetwork(ssid: str) -> None:
+  _validate_ssid(ssid)
 
   def forget() -> None:
     if not _vamos_wifi(["forget", ssid]):
       _delete_wifi_connections(ssid)
 
-  return _start_network_operation("forget", ssid, forget)
+  _start_network_operation("forget", ssid, forget)
 
 
-@dispatcher.add_method(enabled=boolean)
-def setTethering(enabled: bool) -> dict[str, int | str]:
-  return {"success": 0, "error": "Hotspot is not supported on this device"}
-
-
-@dispatcher.add_method(password=_string)
-def setTetheringPassword(password: str) -> dict[str, int | str]:
-  return {"success": 0, "error": "Hotspot is not supported on this device"}
-
-
-@dispatcher.add_method(metered=one_of("default", "metered", "unmetered", 0, 1, 2))
-def setCurrentNetworkMetered(metered: int | str) -> dict[str, int]:
+@dispatcher.add_method(metered=one_of(*METERED))
+def setNetworkMetered(metered: str) -> None:
+  """Set the metered flag of the active Wi-Fi connection."""
   connection = _active_wifi_connection()
   if not connection:
-    return {"success": 0}
-  value = {"default": "unknown", "metered": "yes", "unmetered": "no", 0: "unknown", 1: "yes", 2: "no"}.get(metered, "unknown")
-  _nmcli(["connection", "modify", connection, "connection.metered", value])
-  return {"success": 1}
+    raise RuntimeError("No Wi-Fi network is connected")
+  _nmcli(["connection", "modify", connection, "connection.metered", METERED[metered]])
 

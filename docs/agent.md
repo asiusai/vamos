@@ -24,7 +24,8 @@ Directory `/data/vamos/`, owned by `vamos`, mode `0700`.
 | `/data/vamos/software.json` | `{ "url", "branch", "path", "installedAt" }` of the installed program, or absent. |
 
 Settings keys: `DeviceName`, `GithubUsername`, `GithubSshKeys`, `SshEnabled`, `PhysicalPasswordLogin`, `AppTerminalEnabled`, `BluetoothPairingUntil`, `ApiHost`, `ApiEnabled`.
-Programs may read `ApiHost` and `ApiEnabled` (defaults `https://api.asius.ai` and `1` when the file is missing). Only the agent writes settings.
+Programs may read `ApiHost` and `ApiEnabled` (defaults `https://api.asius.ai` and `1` when the file is missing). Only the agent writes settings. The agent owns `ApiHost` and `ApiEnabled`; a program keeps no copy.
+VamOS settings and program parameters are separate: apps use `getSettings`/`setSettings` for settings and `getParams`/`saveParams` (program methods) for program parameters.
 
 ## Program socket
 
@@ -51,32 +52,74 @@ Agent to program:
 
 ## App methods
 
+Rules for every method: a success returns a plain result (`null` for actions without data). A failure is a JSON-RPC error with a code from the table below; it never is a result object. Keys are camelCase. Enumerations are strings.
+
 Agent methods:
 
-| Method | Notes |
+| Method | Result |
 | --- | --- |
-| `echo`, `getCapabilities` | `getCapabilities` → `{"os":{"version"}, "program":{"name","version","methods"} \| null, "software":<software.json> \| null}` |
-| `getDeviceName`, `setDeviceName` | |
-| `getAuthorizedPeers`, `removeAuthorizedPeer`, `getPairingUrl` | |
-| `setGithubUsername`, `getTailscaleState`, `configureTailscale` | |
-| `getNetworkState`, `refreshNetworks`, `connectNetwork`, `disconnectNetwork`, `forgetNetwork`, `setTethering`, `setTetheringPassword`, `setCurrentNetworkMetered` | |
-| `getTimeChallenge`, `syncTime` | |
-| `checkOsUpdate`, `installOsUpdate` | `vamos-update` |
-| `getSoftware`, `installSoftware(url, branch?)`, `uninstallSoftware` | See install flow |
+| `echo(s)` | `s` |
+| `getCapabilities` | `{"os":{"version","methods":[…]}, "program":{"name","version","methods"} \| null, "software":<software.json> \| null}`. `os.methods` lists the agent methods. |
+| `getDeviceName` / `setDeviceName(name)` | name / `{"name"}` |
+| `getSettings(names?)` | `{<key>: value}`. Readable keys: `ApiEnabled`, `ApiHost`, `AppTerminalEnabled`, `DeviceName`, `GithubSshKeys`, `GithubUsername`, `PhysicalPasswordLogin`, `SshEnabled`. Without `names`: all of them. |
+| `setSettings(settings)` | `{<key>: new value}`. Writable keys: `SshEnabled`, `PhysicalPasswordLogin`, `ApiEnabled`. `null` restores the default. All keys or none: an unknown key fails with `-32602`, a wrong type with `-32000`. `SshEnabled` and `PhysicalPasswordLogin` need an idle device. |
+| `getAuthorizedPeers` / `removeAuthorizedPeer(publicKey)` / `getPairingUrl` | `{"peers":[{"publicKey","label","createdAt"}]}` / `{"removed": bool}` / URL |
+| `setGithubUsername(username)` | `{"username": name \| null}`. An empty name removes the keys. |
+| `getTailscaleState` / `configureTailscale(disconnect?)` | state / login URL or `null` |
+| `getNetworkState`, `refreshNetworks` | See network state below |
+| `connectNetwork(ssid, password?, hidden?)`, `disconnectNetwork(ssid?)`, `forgetNetwork(ssid)` | `null`. The change runs in the background; `operation` in the network state reports it. |
+| `setNetworkMetered(metered)` | `null`. `metered`: `"metered"`, `"unmetered"`, or `"default"` (NetworkManager decides). Applies to the active Wi-Fi connection. |
+| `getTimeChallenge`, `syncTime(challenge, unixTimeMs)` | |
+| `checkOsUpdate` | `{"current": <VamOS version>, "available": {"version"} \| null, "state": <OS update state> \| null}`. Reads the signed release manifest. |
+| `installOsUpdate` | `null`. Starts `vamos-update install … --reboot`. |
+| `getSoftware` | `{"installed": <software.json> \| null, "install": <install state>}` |
+| `installSoftware(url, branch?)` / `uninstallSoftware` | `<software.json>` / `{"removed": path \| null}`. See install flow. |
 | `getSoftwareBranches(url)` | `{"url", "default", "branches"}`: the branches of a repository (`git ls-remote`, default branch first, at most 500). `url` is an https Git URL or `owner/repository` (GitHub). |
-| `factoryReset` | Wipes `/data` on the next boot |
-| `getVersion` | `{"os": <VamOS version>}` plus the program's `getVersion` result |
+| `factoryReset` | `null`. Wipes `/data` on the next boot. |
 | `getServiceRegistration(challenge, terms)` | Signed device proof for Asius service registration: device key, challenge, Asius terms version (`2026-12-15`), hardware serial |
-| `setServiceHosts(api, storage)` | The agent sets `ApiHost`/`ApiEnabled`, then forwards to the program (storage host) |
-| `getParams(names)`, `saveParams(params_to_update)` | The agent serves the VamOS settings keys above and forwards the other keys to the program (when it registered the method). Results are merged. |
+| `setServiceHosts(api, storage)` | `{"api", "storage"}`. The agent sets `ApiHost`/`ApiEnabled` and sends `setServiceHosts(storage)` to the program (when it provides the method). `storage` is the program's reply, or `null`. |
 
-All other methods go to the program that registered them. Without one, the agent returns error `-32601` "Method not available: no program provides it".
+All other methods go to the program that registered them, unchanged (for example `getVersion`, `getParams(names)`, `saveParams(params)`). Without one, the agent returns error `-32601`.
 
-Busy errors use code `-32001` and message `Device is busy: <reason>`.
+OS update state (`checkOsUpdate.state` and live state `osUpdate`): `{"state", "phase", "progress", "version", "error"}` from `vamos-update`. `state` is `writing`, `verified`, `ready`, or `failed`.
+
+Network state: `{"networkType": "wifi"|"ethernet"|"none", "metered": "metered"|"unmetered"|"default", "wifi": {"ssid", "status": "connected"|"connecting"|"disconnected"}, "networks": [{"ssid", "strength", "secured", "saved", "connected", "connecting", "passwordRequired"}], "operation": {"action", "ssid", "state": "idle"|"running"|"succeeded"|"failed", "error", "updatedAt"}, "localIp", "localIps": [{"interface", "address"}]}`.
+
+## Errors
+
+JSON-RPC error codes. Apps match on the code, never on the message. Messages are for people and can change.
+
+| Code | Meaning | `data` |
+| --- | --- | --- |
+| `-32700` | Parse error | |
+| `-32600` | Invalid request | |
+| `-32601` | Method not available: no agent method, and no program provides it | |
+| `-32602` | Invalid params | |
+| `-32000` | The method failed. Show the message. | |
+| `-32001` | Busy lock is set | `{"reason"}` (for example `engaged`) |
+| `-32002` | The app is not paired with the device | |
+| `-32003` | Bluetooth pairing needs pairing mode (hold the button for 3 s) | |
+| `-32004` | Bluetooth is bonded, but the device did not confirm the pairing. Forget the device in the phone's Bluetooth settings and pair again. | |
+
+Program errors pass through with their `code`, `message`, and `data`. Bluetooth pairing failures (`ble-pair-request`) arrive as `{"type":"ble-error","id","error":{"code","message","data"?}}`.
+
+## Protocol registry
+
+The current versions are final for 1.0. Each codebase has one named constant per protocol.
+
+| Protocol | Version | Owner (VamOS) | Other implementations |
+| --- | --- | --- | --- |
+| App session (`v` in session messages) | 7 | `agent/session.py` `SESSION_PROTOCOL` | app `src/device/session.ts`, Android/iOS session, openpilot `system/asius/session.py` |
+| Bluetooth wire (frame header, status characteristic, plain `hello`) | 1 | `agent/bluetooth_wire.py` `BLUETOOTH_PROTOCOL` | app `src/bluetooth-wire.ts`, Android/iOS `BleLink` |
+| Live-state status stream (`v` in status packets) | 1 | `agent/status_stream.py` `STATUS_PROTOCOL` | app `src/device/status.ts`, Android/iOS status |
+| Storage (route data, key grants) | 2 | openpilot `system/loggerd/storage_api.py` `PROTOCOL_VERSION` | `api/storage`, app `src/storage` |
+| Flash manifest | 3 | `tools/build/package_flash.py` `MANIFEST_VERSION` | `tools/flash/prepare_rawprogram.py`, `flash/src/lib/manifest.ts` |
+
+The device type in Bluetooth `hello` and `pair-response` (`deviceType`) is `asius-` plus the output of `device-type` (for example `asius-v0`). Apps accept every `asius-` type.
 
 ## Live state
 
-The agent publishes one snapshot per subscriber interval (0.2 s). Agent keys: `bootId`, `ts`, `deviceName`, `os` (`{"version"}`), `osUpdate` (`vamos-update` state or null), `software` (installed software record or null), `softwareInstall` (`{"state":"idle"|"installing"|"installed"|"failed", "url", "branch", "error"}`), `program` (`{"name","version"}` or null), `busy` (reason or null). The program's `state` keys come first; agent keys win. The agent adds the VamOS settings `SshEnabled`, `PhysicalPasswordLogin`, and `AppTerminalEnabled` to the program's `params` object (or creates it). The openpilot program sends its updater state as `softwareUpdate`.
+The agent publishes one snapshot per subscriber interval (0.2 s). Agent keys: `bootId`, `ts`, `deviceName`, `os` (`{"version"}`), `osUpdate` (OS update state or null), `settings` (`SshEnabled`, `PhysicalPasswordLogin`, `AppTerminalEnabled`, `ApiEnabled`, `ApiHost`), `software` (installed software record or null), `softwareInstall` (`{"state":"idle"|"installing"|"installed"|"failed", "url", "branch", "error"}`), `program` (`{"name","version"}` or null), `busy` (reason or null). The program's `state` keys come first; agent keys win. The agent does not change the program's keys (for example its `params`). The openpilot program sends its updater state as `softwareUpdate`.
 
 ## Install flow
 

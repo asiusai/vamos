@@ -1,10 +1,13 @@
-"""Compact Bluetooth transport for authenticated v7 session objects."""
+"""Compact Bluetooth transport for authenticated session objects."""
 import json
 import struct
 
 from vamos.agent.identity import identity_to_bytes
 from vamos.agent.pqc import base58_encode
-from vamos.agent.session import b64, unb64
+from vamos.agent.session import SESSION_PROTOCOL, b64, unb64
+
+# Bluetooth wire protocol version: frame header, status characteristic, and plain hello. Registry: docs/agent.md.
+BLUETOOTH_PROTOCOL = 1
 
 MAGIC = 0xa7
 MAX_BYTES = 256 * 1024
@@ -18,14 +21,14 @@ def require(condition):
 
 def encode_message(text: str) -> bytes:
   outer = json.loads(text)
-  if outer.get('type') == 'hello' and outer.get('v') == 1:
+  if outer.get('type') == 'hello' and outer.get('v') == BLUETOOTH_PROTOCOL:
     packet = text.encode()
     require(len(packet) <= MAX_BYTES)
     return packet
   require(outer.get('type') == 'peer')
   value = json.loads(outer['payload'])
   kind = TYPES.index(value['type'])
-  require(value['v'] == 7 and value['transport'] == 'bluetooth')
+  require(value['v'] == SESSION_PROTOCOL and value['transport'] == 'bluetooth')
   require(value['from'] == outer['from'] and value['to'] == outer['to'])
   parts = [bytes((MAGIC, kind + 1)), identity_to_bytes(value['from']), identity_to_bytes(value['to'])]
 
@@ -56,7 +59,7 @@ def decode_message(packet: bytes) -> str:
   if packet[0] != MAGIC:
     text = packet.decode()
     value = json.loads(text)
-    require(value.get('type') == 'hello' and value.get('v') == 1)
+    require(value.get('type') == 'hello' and value.get('v') == BLUETOOTH_PROTOCOL)
     return text
   require(len(packet) >= 2 and 1 <= packet[1] <= len(TYPES))
   kind = packet[1] - 1
@@ -70,7 +73,7 @@ def decode_message(packet: bytes) -> str:
     return data
 
   sender, recipient = (base58_encode(int.from_bytes(take(32), 'big')).rjust(44, '1') for _ in range(2))
-  value = {'v': 7, 'type': TYPES[kind], 'from': sender, 'to': recipient, 'transport': 'bluetooth'}
+  value = {'v': SESSION_PROTOCOL, 'type': TYPES[kind], 'from': sender, 'to': recipient, 'transport': 'bluetooth'}
 
   def read(field, size):
     value[field] = b64(take(size))

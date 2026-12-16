@@ -20,7 +20,7 @@ from vamos.agent.identity import get_device_identity
 from vamos.agent.log import log
 from vamos.agent.program import ProgramError, program
 from vamos.agent.relayd import forget_app, load_authorized_apps, pairing_url, sign_jwt
-from vamos.agent.rpc import dict_of, either, handle, list_of, one_of, regex
+from vamos.agent.rpc import INVALID_PARAMS, METHOD_NOT_FOUND, dict_of, either, error_object, handle, list_of, one_of, regex
 from vamos.agent.settings import KEYS, Settings
 
 OS_VERSION_FILE = Path("/VERSION")
@@ -32,11 +32,15 @@ SERIAL_FILE = Path("/sys/devices/soc0/serial_number")
 # Version of the Asius Terms of Service that registration accepts. The API and the app use the same value.
 SERVICE_TERMS = "2026-12-15"
 LIVE_STATE_INTERVAL_S = 0.2
-# Settings the app may change with saveParams. Other agent settings have their own methods.
+# Settings the app reads with getSettings and the live state. The other keys are internal.
+READABLE_SETTINGS = ("ApiEnabled", "ApiHost", "AppTerminalEnabled", "DeviceName", "GithubSshKeys", "GithubUsername", "PhysicalPasswordLogin", "SshEnabled")
+# Settings the app may change with setSettings. Other settings have their own methods (setDeviceName, setGithubUsername, setServiceHosts).
 WRITABLE_SETTINGS = {"SshEnabled", "PhysicalPasswordLogin", "ApiEnabled"}
-LIVE_SETTINGS = ("SshEnabled", "PhysicalPasswordLogin", "AppTerminalEnabled")
+# Settings that change device access: the busy lock blocks them.
+ACCESS_SETTINGS = {"SshEnabled", "PhysicalPasswordLogin"}
+LIVE_SETTINGS = ("SshEnabled", "PhysicalPasswordLogin", "AppTerminalEnabled", "ApiEnabled", "ApiHost")
 # Methods that can take long. Transports run them outside their receive loop.
-BLOCKING_METHODS = {"installSoftware", "getSoftwareBranches", "uninstallSoftware", "connectNetwork", "configureTailscale", "setGithubUsername", "factoryReset",
+BLOCKING_METHODS = {"installSoftware", "checkOsUpdate", "getSoftwareBranches", "uninstallSoftware", "connectNetwork", "configureTailscale", "setGithubUsername", "factoryReset",
                     "installOsUpdate", "refreshNetworks"}
 
 clock_challenges = ClockChallenges()
@@ -57,11 +61,21 @@ def boot_id() -> str:
 
 
 def os_update_state() -> dict[str, Any] | None:
+  """The vamos-update install state: {state, phase, progress, version, error}, or None before the first install."""
   try:
     value = json.loads(OS_UPDATE_STATE_FILE.read_text(encoding="utf-8"))
-    return value if isinstance(value, dict) else None
   except (OSError, ValueError):
     return None
+  if not isinstance(value, dict) or not isinstance(value.get("state"), str):
+    return None
+  progress = value.get("progress")
+  return {
+    "state": value["state"],
+    "phase": str(value["phase"]) if isinstance(value.get("phase"), str) else None,
+    "progress": progress if isinstance(progress, (int, float)) and not isinstance(progress, bool) else None,
+    "version": str(value["version"]) if isinstance(value.get("version"), str) else None,
+    "error": str(value["error"])[-4096:] if value.get("error") else None,
+  }
 
 
 # Agent methods
@@ -71,7 +85,7 @@ dispatcher.add_method(lambda s: s, method_name="echo", s=_json_value)
 
 @dispatcher.add_method
 def getCapabilities() -> dict[str, Any]:
-  return {"os": {"version": os_version()}, "program": program.info(), "software": software.installed()}
+  return {"os": {"version": os_version(), "methods": agent_methods()}, "program": program.info(), "software": software.installed()}
 
 
 @dispatcher.add_method
@@ -130,14 +144,14 @@ def getPairingUrl() -> str:
 
 
 @dispatcher.add_method(username=regex(r'\s*(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?)?\s*'))
-def setGithubUsername(username: str) -> dict[str, str]:
+def setGithubUsername(username: str) -> dict[str, str | None]:
   program.require_idle()
   params = Settings()
   username = username.strip()
   if not username:
     params.remove("GithubUsername")
     params.remove("GithubSshKeys")
-    return {"GithubUsername": "ok: removed", "GithubSshKeys": "ok: removed"}
+    return {"username": None}
   response = requests.get(f"https://github.com/{username}.keys", timeout=15)
   response.raise_for_status()
   keys = response.text.strip()
@@ -146,7 +160,7 @@ def setGithubUsername(username: str) -> dict[str, str]:
   program.require_idle()
   params.put("GithubUsername", username)
   params.put("GithubSshKeys", keys)
-  return {"GithubUsername": "ok", "GithubSshKeys": "ok"}
+  return {"username": username}
 
 
 @dispatcher.add_method(challenge=regex(r"[a-f0-9]{64}"), terms=_string)
@@ -166,89 +180,63 @@ def getServiceRegistration(challenge: str, terms: str) -> str:
 
 @dispatcher.add_method
 def checkOsUpdate() -> dict[str, Any]:
-  return {"version": os_version(), "update": os_update_state()}
+  """Read the signed release manifest. available is None when the device runs the released version."""
+  from vamos.update import load_manifest
+  current = os_version()
+  manifest = load_manifest(OS_UPDATE_MANIFEST)
+  return {"current": current, "available": {"version": manifest.version} if manifest.version != current else None, "state": os_update_state()}
 
 
 @dispatcher.add_method
-def installOsUpdate() -> dict[str, int]:
+def installOsUpdate() -> None:
   program.require_idle()
   subprocess.Popen(["sudo", "-n", "vamos-update", "install", OS_UPDATE_MANIFEST, "--reboot"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                    start_new_session=True)
-  return {"success": 1}
 
 
-def factory_reset() -> dict[str, int]:
+def factory_reset() -> None:
   program.require_idle()
   if Path("/run/vamos-trial-boot").exists():
     raise RuntimeError("Wait for the VamOS update to finish before resetting")
   subprocess.run(["sudo", "-n", "touch", str(RESET_MARKER)], check=True, timeout=10)
   subprocess.run(["sync"], check=False, timeout=30)
   subprocess.Popen(["sudo", "-n", "reboot"], start_new_session=True)
-  return {"success": 1}
 
 
 dispatcher.add_method(factory_reset, method_name="factoryReset")
 
 
-def _settings_values(names: list[str]) -> dict[str, Any]:
-  params = Settings()
-  return {name: params.get(name, return_default=True) for name in names if name in KEYS and name not in ("GithubSshKeys", "BluetoothPairingUntil")}
-
-
-# Methods that merge agent values with the program's values
-
-
-def _program_call(sender: str, transport: str, method: str, params: dict) -> Any:
-  if not program.provides(method):
-    return None
-  return program.call(sender, transport, method, params)
-
-
-def get_version(sender: str, transport: str) -> dict[str, Any]:
-  value = _program_call(sender, transport, "getVersion", {})
-  result = dict(value) if isinstance(value, dict) else {}
-  result["os"] = os_version()
-  return result
-
-
-def get_params(sender: str, transport: str, names: list[str]) -> dict[str, Any]:
-  if len(names) > 256:
-    raise ValueError("Expected a list of up to 256 parameter names")
-  own = [name for name in names if name in KEYS]
-  rest = [name for name in names if name not in KEYS]
-  result = _program_call(sender, transport, "getParams", {"names": rest}) if rest else None
-  merged = dict(result) if isinstance(result, dict) else {}
-  merged.update(_settings_values(own))
-  return merged
-
-
-def save_params(sender: str, transport: str, params_to_update: dict[str, Any]) -> dict[str, str]:
-  own = {key: value for key, value in params_to_update.items() if key in KEYS}
-  rest = {key: value for key, value in params_to_update.items() if key not in KEYS}
-  results: dict[str, str] = {}
-  if rest:
-    value = _program_call(sender, transport, "saveParams", {"params_to_update": rest})
-    results.update(value if isinstance(value, dict) else {key: "error: no program" for key in rest})
+@dispatcher.add_method(names=either(one_of(None), list_of(one_of(*READABLE_SETTINGS))))
+def getSettings(names: list[str] | None = None) -> dict[str, Any]:
+  """VamOS settings by name. Without names: all readable settings. Program values use getParams."""
   settings = Settings()
-  for key, value in own.items():
-    try:
-      if key not in WRITABLE_SETTINGS:
-        results[key] = "error: blocked"
-        continue
-      if key in ("SshEnabled", "PhysicalPasswordLogin"):
-        program.require_idle()
-      if value is None:
-        settings.remove(key)
-        results[key] = "ok: removed"
-      else:
-        settings.put(key, value)
-        results[key] = "ok"
-    except Exception as e:
-      results[key] = f"error: {e}"
-  return results
+  return {name: settings.get(name, return_default=True) for name in (READABLE_SETTINGS if names is None else dict.fromkeys(names))}
+
+
+@dispatcher.add_method(settings=dict_of(one_of(*WRITABLE_SETTINGS), _json_value))
+def setSettings(settings: dict[str, Any]) -> dict[str, Any]:
+  """Write all given settings or none. null removes a setting (back to its default). Returns the new values."""
+  if not settings:
+    raise ValueError("No settings given")
+  if ACCESS_SETTINGS & settings.keys():
+    program.require_idle()
+  store = Settings()
+  for key, value in settings.items():
+    if value is not None and not isinstance(value, KEYS[key][0]):
+      raise ValueError(f"{key} must be a {KEYS[key][0].__name__}")
+  for key, value in settings.items():
+    if value is None:
+      store.remove(key)
+    else:
+      store.put(key, value)
+  return {key: store.get(key, return_default=True) for key in settings}
+
+
+# Methods that also need the caller identity
 
 
 def set_service_hosts(sender: str, transport: str, api: str, storage: str) -> dict[str, Any]:
+  """The agent owns ApiHost and ApiEnabled. The program receives the storage host (if it provides setServiceHosts)."""
   from vamos.agent.service_hosts import service_host
   program.require_idle()
   api_host = service_host(api, "https")
@@ -256,23 +244,24 @@ def set_service_hosts(sender: str, transport: str, api: str, storage: str) -> di
   settings.put("ApiEnabled", False)
   settings.put("ApiHost", api_host)
   settings.put("ApiEnabled", bool(api_host))
-  result = _program_call(sender, transport, "setServiceHosts", {"api": api, "storage": storage})
-  return {**(result if isinstance(result, dict) else {}), "api": api_host}
+  result = program.call(sender, transport, "setServiceHosts", {"storage": storage}) if program.provides("setServiceHosts") else None
+  return {"api": api_host, "storage": result.get("storage") if isinstance(result, dict) else None}
 
 
 def methods_for(sender: str, transport: str) -> dict[str, Any]:
   return dispatcher | {
-    "getVersion": lambda: get_version(sender, transport),
-    "getParams": lambda names: get_params(sender, transport, names),
-    "saveParams": lambda params_to_update: save_params(sender, transport, params_to_update),
     "setServiceHosts": lambda api, storage: set_service_hosts(sender, transport, api, storage),
     "getTimeChallenge": lambda: clock_challenges.challenge(sender),
     "syncTime": lambda challenge, unixTimeMs: clock_challenges.sync(sender, challenge, unixTimeMs),
   }
 
 
-_CHECKS = {"getParams": {"names": list_of(_string)}, "saveParams": {"params_to_update": dict_of(_string, _json_value)},
-           "setServiceHosts": {"api": _string, "storage": _string}}
+def agent_methods() -> list[str]:
+  """Methods the agent serves itself. getCapabilities returns them as os.methods."""
+  return sorted(methods_for("", ""))
+
+
+_CHECKS = {"setServiceHosts": {"api": _string, "storage": _string}}
 
 
 def _error(request_id: Any, code: int, message: str) -> dict:
@@ -287,18 +276,18 @@ def route(sender: str, transport: str, body: dict) -> dict:
   if isinstance(method, str) and method not in table and program.provides(method):
     params = body.get("params") or {}
     if not isinstance(params, dict):
-      return _error(request_id, -32602, "Invalid params")
+      return _error(request_id, INVALID_PARAMS, "Invalid params")
     try:
       return {"jsonrpc": "2.0", "id": request_id, "result": program.call(sender, transport, method, params)}
     except ProgramError as e:
-      return _error(request_id, e.code, str(e))
+      return {"jsonrpc": "2.0", "id": request_id, "error": error_object(e)}
   if isinstance(method, str) and method not in table:
-    return _error(request_id, -32601, "Method not available: no program provides it")
+    return _error(request_id, METHOD_NOT_FOUND, "Method not available: no program provides it")
   checks = _CHECKS.get(method or "")
   if checks:
     params = body.get("params") or {}
     if not isinstance(params, dict) or any(key not in checks or not checks[key](value) for key, value in params.items()):
-      return _error(request_id, -32602, "Invalid params")
+      return _error(request_id, INVALID_PARAMS, "Invalid params")
   return json.loads(handle(body, table))
 
 
@@ -306,24 +295,21 @@ def route(sender: str, transport: str, body: dict) -> dict:
 
 
 def live_snapshot() -> dict[str, Any]:
-  state = program.state()
-  params = dict(state.get("params") or {}) if isinstance(state.get("params"), dict) else {}
+  """Program state keys first; agent keys win. The agent settings are in settings, never in the program's params."""
   settings = Settings()
-  for key in LIVE_SETTINGS:
-    params[key] = settings.get(key, return_default=True)
   info = program.info()
   return {
-    **state,
+    **program.state(),
     "bootId": boot_id(),
     "ts": time.time(),  # noqa: TID251
     "deviceName": get_device_name(),
     "os": {"version": os_version()},
     "osUpdate": os_update_state(),
+    "settings": {key: settings.get(key, return_default=True) for key in LIVE_SETTINGS},
     "software": software.installed(),
     "softwareInstall": software.state()["install"],
     "program": {"name": info["name"], "version": info["version"]} if info else None,
     "busy": program.busy(),
-    "params": params,
   }
 
 

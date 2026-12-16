@@ -24,11 +24,13 @@ from vamos.agent.device_name import get_device_name
 from vamos.agent.program import program
 from vamos.agent.identity import get_device_identity, is_identity, get_device_private_key
 from vamos.agent.session import SecureSession, wrap_peer, unwrap_peer
-from vamos.agent.bluetooth_wire import MAX_BYTES, encode_message, decode_message
+from vamos.agent.bluetooth_wire import BLUETOOTH_PROTOCOL, MAX_BYTES, encode_message, decode_message
+from vamos.agent.device_type import device_type
 from vamos.agent.pairing_confirmation import Confirmation
 from vamos.agent.terminal import TerminalManager
 from vamos.agent.pairing_mode import disable_pairing_mode, enable_pairing_mode, pairing_mode_active
 from vamos.agent.relayd import authorize_app, load_authorized_apps
+from vamos.agent.rpc import NOT_AUTHORIZED, PAIRING_MODE_OFF, PAIRING_NOT_CONFIRMED, RpcError, error_object
 
 BLUEZ_SERVICE = "org.bluez"
 DBUS_PROPERTIES = "org.freedesktop.DBus.Properties"
@@ -55,7 +57,6 @@ ACTIVE_PEER_SECONDS = 45.
 TERMINAL_OUTPUT_QUEUE_SIZE = 64
 NOTIFICATION_FRAME_DELAY_SECONDS = 0.004
 REGISTER_RETRY_SECONDS = 3.
-DEVICE_TYPE = "asius-v0"
 NETWORK_ONLY_METHODS = {"startStream"}
 
 BLE_SERVICE_UUID = "84a48ccf-5c26-56f7-91b8-5c39abd40cb9"
@@ -63,7 +64,6 @@ BLE_PAIRING_UUID = "49898f6f-f19b-51a5-bbf6-9e41be3161a9"
 BLE_RX_UUID = "756e901e-4d8e-53ca-a196-41927498a27d"
 BLE_TX_UUID = "6871393b-21dc-5830-b5b1-0debe5fd29c8"
 BLE_STATUS_UUID = "0673914b-aee6-53b5-bb41-53674b7f9510"
-PROTOCOL_VERSION = 1
 FRAME_START = 1
 FRAME_END = 2
 FRAME_HEADER = struct.Struct(">BBHH")
@@ -89,7 +89,7 @@ def encode_frames(payload: bytes, frame_bytes: int) -> list[bytes]:
   frames = []
   for sequence, chunk in enumerate(chunks):
     flags = (FRAME_START if sequence == 0 else 0) | (FRAME_END if sequence == len(chunks) - 1 else 0)
-    frames.append(FRAME_HEADER.pack(PROTOCOL_VERSION, flags, message_id, sequence) + chunk)
+    frames.append(FRAME_HEADER.pack(BLUETOOTH_PROTOCOL, flags, message_id, sequence) + chunk)
   return frames
 
 
@@ -116,7 +116,7 @@ class FrameAssembler:
       raise FrameError("frame is shorter than its header")
 
     version, flags, message_id, sequence = FRAME_HEADER.unpack_from(frame)
-    if version != PROTOCOL_VERSION:
+    if version != BLUETOOTH_PROTOCOL:
       raise FrameError("unsupported frame version")
     if flags & ~(FRAME_START | FRAME_END):
       raise FrameError("unsupported frame flags")
@@ -208,7 +208,7 @@ class StatusCharacteristic(GattCharacteristic):
 
   @dbus_method()
   def ReadValue(self, options: DBusDict) -> DBusBytes:
-    value = json.dumps({"v": PROTOCOL_VERSION, "publicKey": self.public_key, "pairingMode": pairing_mode_active()}, separators=(",", ":")).encode()
+    value = json.dumps({"v": BLUETOOTH_PROTOCOL, "publicKey": self.public_key, "pairingMode": pairing_mode_active()}, separators=(",", ":")).encode()
     offset = int(variant_value(options.get("offset", Variant("q", 0))))
     if offset > len(value):
       raise DBusError("org.bluez.Error.InvalidOffset", "invalid status offset")
@@ -227,7 +227,7 @@ class RxCharacteristic(GattCharacteristic):
     offset = int(variant_value(options.get("offset", Variant("q", 0))))
     if offset > 1:
       raise DBusError("org.bluez.Error.InvalidOffset", "invalid security status offset")
-    return bytes([PROTOCOL_VERSION])[offset:]
+    return bytes([BLUETOOTH_PROTOCOL])[offset:]
 
   @dbus_method()
   def WriteValue(self, value: DBusBytes, options: DBusDict):
@@ -418,15 +418,15 @@ class BlePeerEngine:
       return False
     return await self.tx.send_text(wrap_peer(session.encrypt(recipient, json.dumps(body), expected_sid=expected_sid)))
 
-  async def send_error(self, recipient: str, message: str, request_id: Any = None) -> None:
-    await self.send_body(recipient, {"type": "ble-error", "requestId": request_id, "error": message}, allow_unauthorized=True)
+  async def send_error(self, recipient: str, error: Exception, request_id: Any = None) -> None:
+    await self.send_body(recipient, {"type": "ble-error", "id": request_id, "error": error_object(error)}, allow_unauthorized=True)
 
   async def handle_hello(self) -> None:
     response = {
       "type": "hello",
-      "v": 1,
+      "v": BLUETOOTH_PROTOCOL,
       "publicKey": self.dongle_id,
-      "deviceType": DEVICE_TYPE,
+      "deviceType": device_type(),
       "name": get_device_name(),
       "maxFrameBytes": MAX_FRAME_BYTES,
     }
@@ -437,7 +437,7 @@ class BlePeerEngine:
       disable_pairing_mode(completed=True)
 
   async def handle_pair_request(self, sender: str, body: dict[str, Any], device: str, authorized: bool) -> None:
-    request_id = body.get("requestId")
+    request_id = body.get("id")
     if body.get("publicKey") != sender:
       raise ValueError("pair request sender mismatch")
     if not isinstance(request_id, str):
@@ -457,13 +457,12 @@ class BlePeerEngine:
       self.complete_confirmed_rebond(device)
     else:
       if not pairing_mode_active():
-        raise PermissionError("pairing mode is not active")
+        raise RpcError(PAIRING_MODE_OFF, "Pairing mode is not active")
       if self.pairing_confirmation is None or not self.pairing_confirmation.consume(device):
         log.event("asius.bluetooth.pairing_missing_comparison")
         confirm = "Match the six digits, then hold the device button for three seconds."
-        raise PermissionError("Bluetooth is connected, but this app needs a new pairing. " +
-                              "Forget this device in your phone's Bluetooth settings and pair again in Asius. " +
-                              confirm)
+        raise RpcError(PAIRING_NOT_CONFIRMED, "Bluetooth is connected, but this app needs a new pairing. " +
+                       "Forget this device in your phone's Bluetooth settings and pair again in Asius. " + confirm)
       try:
         storage_public_key = body.get("storagePublicKey")
         if not isinstance(storage_public_key, str):
@@ -478,7 +477,7 @@ class BlePeerEngine:
     await self.send_body(sender, {
       "type": "pair-response",
       "publicKey": self.dongle_id,
-      "device-type": DEVICE_TYPE,
+      "deviceType": device_type(),
       "name": get_device_name(),
     })
 
@@ -498,7 +497,7 @@ class BlePeerEngine:
     # Program methods can wait for each other (for example search results in chunks). Limit only the agent's own methods.
     limited = not program.provides(str(body.get("method")))
     if limited and self.rpc_active >= 4:
-      await respond({"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32000, "message": "Device is busy. Try again."}})
+      await respond({"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32000, "message": "Too many requests. Try again."}})
       return
     self.rpc_active += limited
     try:
@@ -529,9 +528,9 @@ class BlePeerEngine:
       await self.handle_authenticated(sender, body, device)
     except Exception as error:
       if body.get('jsonrpc') == '2.0':
-        await self.send_body(sender, {'jsonrpc': '2.0', 'id': body.get('id'), 'error': {'code': -32000, 'message': str(error)}}, allow_unauthorized=True)
+        await self.send_body(sender, {'jsonrpc': '2.0', 'id': body.get('id'), 'error': error_object(error)}, allow_unauthorized=True)
       else:
-        await self.send_error(sender, str(error), body.get('requestId'))
+        await self.send_error(sender, error, body.get('id'))
     finally:
       if sender not in load_authorized_apps():
         session.forget(sender)
@@ -544,13 +543,13 @@ class BlePeerEngine:
       await self.handle_pair_request(sender, body, device, authorized)
       return
     if not authorized:
-      raise PermissionError('App is not authorized')
+      raise RpcError(NOT_AUTHORIZED, 'App is not authorized')
 
     self.active_peers[sender] = time.monotonic()
     message_type = body.get("type")
     if message_type == "ble-session":
       self.complete_confirmed_rebond(device)
-      await self.send_body(sender, {"type": "ble-session", "ready": True, "requestId": body.get("requestId")})
+      await self.send_body(sender, {"type": "ble-session", "ready": True, "id": body.get("id")})
     elif message_type == "ble-ping":
       await self.send_body(sender, {"type": "ble-pong", "id": body.get("id")})
     elif body.get("method"):

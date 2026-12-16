@@ -14,25 +14,23 @@ from pathlib import Path
 from typing import Any
 
 from vamos.agent.log import log
+from vamos.agent.rpc import BUSY, METHOD_NOT_FOUND, SERVER_ERROR, RpcError
 from vamos.agent.settings import RUN_ROOT, atomic_write
 
 SOCKET_PATH = RUN_ROOT / "agent.sock"
 BUSY_PATH = RUN_ROOT / "busy"
 CALL_TIMEOUT_S = 60.
 MAX_LINE_BYTES = 8 * 1024 * 1024
-BUSY_ERROR = -32001
 MAX_CONNECTIONS = 16
-NOT_PROVIDED_ERROR = -32601
 
 
-class BusyError(PermissionError):
-  rpc_code = -32001
+class BusyError(RpcError):
+  def __init__(self, reason: str):
+    super().__init__(BUSY, f"Device is busy: {reason}", {"reason": reason})
 
 
-class ProgramError(RuntimeError):
-  def __init__(self, code: int, message: str):
-    super().__init__(message)
-    self.code = self.rpc_code = code
+class ProgramError(RpcError):
+  pass
 
 
 class _Pending:
@@ -119,10 +117,12 @@ class ProgramConnection:
     try:
       self.send({"type": "call", "id": call_id, "sender": sender, "transport": transport, "method": method, "params": params})
       if not pending.event.wait(CALL_TIMEOUT_S) or pending.reply is None:
-        raise ProgramError(-32000, "The program did not answer")
+        raise ProgramError(SERVER_ERROR, "The program did not answer")
       if "error" in pending.reply:
         error = pending.reply["error"] if isinstance(pending.reply["error"], dict) else {}
-        raise ProgramError(int(error.get("code", -32000)), str(error.get("message", "Program error")))
+        code = error.get("code")
+        raise ProgramError(code if isinstance(code, int) and not isinstance(code, bool) else SERVER_ERROR, str(error.get("message", "Program error")),
+                           error.get("data"))
       return pending.reply.get("result")
     finally:
       self.pending.pop(call_id, None)
@@ -171,7 +171,7 @@ class Program:
   def call(self, sender: str, transport: str, method: str, params: dict) -> Any:
     connection = self._provider(method)
     if connection is None:
-      raise ProgramError(NOT_PROVIDED_ERROR, "Method not available: no program provides it")
+      raise ProgramError(METHOD_NOT_FOUND, "Method not available: no program provides it")
     return connection.call(next(self.ids), sender, transport, method, params)
 
   def state(self) -> dict[str, Any]:
@@ -190,7 +190,7 @@ class Program:
   def require_idle(self) -> None:
     reason = self.busy()
     if reason is not None:
-      raise BusyError(f"Device is busy: {reason}")
+      raise BusyError(reason)
 
   def leds(self) -> list[list[float]] | None:
     owner = self.led_owner

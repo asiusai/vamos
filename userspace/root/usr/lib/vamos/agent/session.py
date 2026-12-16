@@ -15,6 +15,9 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from vamos.agent.identity import identity_to_bytes
 from vamos.agent.pqc import RootIdentity, verify_signature
 
+# App session protocol version (field 'v'). Registry: docs/agent.md.
+SESSION_PROTOCOL = 7
+
 
 def canonical(value):
   return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
@@ -124,7 +127,7 @@ class SecureSession:
       if len(self.pending) >= 32:
         raise ValueError('Too many pending sessions')
       key, kem = self.ephemeral()
-      hello = self.signed({'v': 7, 'type': 'hello', 'from': self.public_key, 'to': peer,
+      hello = self.signed({'v': SESSION_PROTOCOL, 'type': 'hello', 'from': self.public_key, 'to': peer,
                            'transport': self.transport, 'nonce': b64(secrets.token_bytes(32)), 'kem': kem})
       self.pending[peer] = (hello, key, self.now())
       return hello
@@ -150,13 +153,13 @@ class SecureSession:
       channel.bytes_used += size
       channel.created = self.now()
       channel.tx += 1
-      header = {'v': 7, 'type': 'data', 'from': self.public_key, 'to': peer, 'transport': self.transport, 'sid': channel.sid, 'n': channel.tx}
+      header = {'v': SESSION_PROTOCOL, 'type': 'data', 'from': self.public_key, 'to': peer, 'transport': self.transport, 'sid': channel.sid, 'n': channel.tx}
       return {**header, 'ciphertext': b64(AESGCM(channel.send).encrypt(message_nonce(channel.tx), text.encode(), canonical(header)))}
 
   def receive(self, message):
     with self.lock:
       self.prune()
-      if not isinstance(message, dict) or message.get('v') != 7 or message.get('to') != self.public_key or message.get('transport') != self.transport:
+      if not isinstance(message, dict) or message.get('v') != SESSION_PROTOCOL or message.get('to') != self.public_key or message.get('transport') != self.transport:
         raise ValueError('Invalid session context')
       peer = message['from']
       identity_to_bytes(peer)
@@ -188,7 +191,7 @@ class SecureSession:
           raise ValueError('Too many pending sessions')
         shared, ciphertext = xwing.PublicKey(unb64(message['kem'])).encapsulate()
         kem = b64(ciphertext)
-        welcome = self.signed({'v': 7, 'type': 'welcome', 'from': self.public_key, 'to': peer, 'transport': self.transport,
+        welcome = self.signed({'v': SESSION_PROTOCOL, 'type': 'welcome', 'from': self.public_key, 'to': peer, 'transport': self.transport,
                               'hello': b64(digest(unsigned(message))), 'nonce': b64(secrets.token_bytes(32)), 'kem': kem})
         channel = self.derive(message, welcome, shared, False)
         self.candidates[channel.sid] = channel

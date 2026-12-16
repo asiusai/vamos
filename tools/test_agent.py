@@ -86,7 +86,11 @@ class ProgramSocketTest(unittest.TestCase):
     self.fake.send({"type": "result", "id": message["id"], "result": {"ok": True}})
     caller.join(3)
     self.assertEqual(reply["result"], {"ok": True})
-    self.assertEqual(methods.getCapabilities()["program"]["methods"], ["getParams", "startStream"])
+    capabilities = methods.getCapabilities()
+    self.assertEqual(capabilities["program"]["methods"], ["getParams", "startStream"])
+    self.assertIn("getSettings", capabilities["os"]["methods"])
+    self.assertIn("setServiceHosts", capabilities["os"]["methods"])
+    self.assertNotIn("getParams", capabilities["os"]["methods"])
 
   def test_program_error_code(self):
     self.fake.send({"type": "hello", "name": "demo", "methods": ["boom"]})
@@ -95,16 +99,18 @@ class ProgramSocketTest(unittest.TestCase):
     caller = threading.Thread(target=lambda: out.update(methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "boom"})))
     caller.start()
     message = self.fake.receive()
-    self.fake.send({"type": "result", "id": message["id"], "error": {"code": -32050, "message": "nope"}})
+    self.fake.send({"type": "result", "id": message["id"], "error": {"code": -32050, "message": "nope", "data": {"x": 1}}})
     caller.join(3)
-    self.assertEqual(out["error"], {"code": -32050, "message": "nope"})
+    self.assertEqual(out["error"], {"code": -32050, "message": "nope", "data": {"x": 1}})
 
   def test_busy_lock(self):
     self.fake.send({"type": "busy", "busy": True, "reason": "engaged"})
     wait_for(lambda: self.bridge.busy() == "engaged")
     self.assertEqual(self.bridge.busy_path.read_text(), "engaged")
     reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "getPairingUrl"})
-    self.assertEqual(reply["error"], {"code": -32001, "message": "Device is busy: engaged"})
+    self.assertEqual(reply["error"], {"code": -32001, "message": "Device is busy: engaged", "data": {"reason": "engaged"}})
+    reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 3, "method": "setSettings", "params": {"settings": {"SshEnabled": True}}})
+    self.assertEqual(reply["error"]["code"], -32001)
     reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 2, "method": "uninstallSoftware"})
     self.assertEqual(reply["error"]["code"], -32001)
     self.fake.close()
@@ -118,8 +124,9 @@ class ProgramSocketTest(unittest.TestCase):
     snapshot = methods.live_snapshot()
     self.assertEqual(snapshot["services"], {"a": 1})
     self.assertEqual(snapshot["program"]["name"], "demo")
-    self.assertTrue(snapshot["params"]["IsMetric"])
-    self.assertIn("SshEnabled", snapshot["params"])
+    # Program params and agent settings stay apart.
+    self.assertEqual(snapshot["params"], {"IsMetric": True})
+    self.assertIn("SshEnabled", snapshot["settings"])
     self.assertIsNone(snapshot["busy"])
     channels = leds.system_channels(10., 0., False, None, self.bridge.leds(), True)
     self.assertEqual(channels[2][:3], [255., 0., 0.])
@@ -134,10 +141,11 @@ class ProgramSocketTest(unittest.TestCase):
     message = self.fake.receive()
     while message.get("type") != "call":
       message = self.fake.receive()
-    self.assertEqual(message["params"], {"names": ["IsMetric"]})
+    # getParams belongs to the program: the agent forwards it unchanged.
+    self.assertEqual(message["params"], {"names": ["IsMetric", "SshEnabled"]})
     self.fake.send({"type": "result", "id": message["id"], "result": {"IsMetric": True}})
     caller.join(3)
-    self.assertEqual(out["result"], {"IsMetric": True, "SshEnabled": False})
+    self.assertEqual(out["result"], {"IsMetric": True})
 
   def test_button_events(self):
     self.fake.send({"type": "subscribe", "events": ["button"]})
@@ -151,11 +159,81 @@ class RouteTest(unittest.TestCase):
     reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "getMessage", "params": {}})
     self.assertEqual(reply["error"]["code"], -32601)
 
-  def test_save_params_blocks_unknown_agent_keys(self):
-    reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "saveParams",
-                                           "params": {"params_to_update": {"SshEnabled": True, "DeviceName": "x"}}})
-    self.assertEqual(reply["result"], {"SshEnabled": "ok", "DeviceName": "error: blocked"})
+  def test_params_need_a_program(self):
+    reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "saveParams", "params": {"params": {"IsMetric": True}}})
+    self.assertEqual(reply["error"]["code"], -32601)
+
+  def test_settings(self):
+    def call(method, params=None):
+      return methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": method, **({"params": params} if params is not None else {})})
+    # All or nothing: one key that the app may not write rejects the call.
+    reply = call("setSettings", {"settings": {"SshEnabled": True, "DeviceName": "x"}})
+    self.assertEqual(reply["error"]["code"], -32602)
+    self.assertFalse(methods.Settings().get_bool("SshEnabled"))
+    self.assertEqual(call("setSettings", {"settings": {"SshEnabled": "yes"}})["error"]["code"], -32000)
+    self.assertEqual(call("setSettings", {"settings": {"SshEnabled": True}})["result"], {"SshEnabled": True})
     self.assertTrue(methods.Settings().get_bool("SshEnabled"))
+    self.assertEqual(call("getSettings", {"names": ["SshEnabled", "ApiHost"]})["result"], {"SshEnabled": True, "ApiHost": "https://api.asius.ai"})
+    self.assertNotIn("BluetoothPairingUntil", call("getSettings")["result"])
+    self.assertEqual(call("getSettings", {"names": ["BluetoothPairingUntil"]})["error"]["code"], -32602)
+    self.assertEqual(call("setSettings", {"settings": {"SshEnabled": None}})["result"], {"SshEnabled": False})
+
+  def test_service_hosts_without_program(self):
+    reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "setServiceHosts", "params": {"api": "https://api.example.com/", "storage": ""}})
+    self.assertEqual(reply["result"], {"api": "https://api.example.com", "storage": None})
+    self.assertEqual(methods.Settings().get("ApiHost"), "https://api.example.com")
+    methods.Settings().remove("ApiHost")
+    methods.Settings().remove("ApiEnabled")
+
+  def test_os_update(self):
+    state = methods.OS_UPDATE_STATE_FILE
+    with tempfile.TemporaryDirectory() as directory, mock.patch.object(methods, "OS_UPDATE_STATE_FILE", Path(directory) / "state.json"), \
+         mock.patch.object(methods, "os_version", return_value="18.16"), \
+         mock.patch("vamos.update.load_manifest", return_value=mock.Mock(version="18.17")):
+      self.assertEqual(methods.checkOsUpdate(), {"current": "18.16", "available": {"version": "18.17"}, "state": None})
+      methods.OS_UPDATE_STATE_FILE.write_text(json.dumps({"state": "failed", "phase": "failed", "progress": 40, "version": "18.17", "error": "x",
+                                                         "images": {}}))
+      self.assertEqual(methods.checkOsUpdate()["state"], {"state": "failed", "phase": "failed", "progress": 40, "version": "18.17", "error": "x"})
+      with mock.patch.object(methods, "os_version", return_value="18.17"):
+        self.assertIsNone(methods.checkOsUpdate()["available"])
+    self.assertEqual(methods.OS_UPDATE_STATE_FILE, state)
+
+
+class NetworkTest(unittest.TestCase):
+  def test_state_and_metered(self):
+    from vamos.agent import network
+    calls = []
+
+    def nmcli(args, sensitive=False, input_text=None):
+      calls.append(args)
+      if args[-3:] == ["connection", "show", "--active"]:
+        return "Home:802-11-wireless:wlan0\n"
+      if "UUID,TYPE,TIMESTAMP" in args:
+        return "u1:802-11-wireless:5\n"
+      if "connection.uuid,802-11-wireless.ssid" in args:
+        return "connection.uuid:u1\n802-11-wireless.ssid:Home\n"
+      if "ACTIVE,SSID,SIGNAL,SECURITY" in args:
+        return "yes:Home:70:WPA2\nno:Cafe:40:\n"
+      if "DEVICE,TYPE,STATE,CONNECTION" in args:
+        return "wlan0:wifi:connected:vamos connection Home\n"
+      if "DEVICE,TYPE,STATE" in args:
+        return "eth0:ethernet:unavailable\n"
+      if "connection.metered" in args and "-g" in args:
+        return "yes\n"
+      return ""
+    with mock.patch.object(network, "_nmcli", nmcli), mock.patch.object(network, "_local_ips", return_value=[{"interface": "wlan0", "address": "10.0.0.2"}]):
+      state = network.getNetworkState()
+      self.assertEqual((state["networkType"], state["metered"], state["wifi"]), ("wifi", "metered", {"ssid": "Home", "status": "connected"}))
+      self.assertEqual(state["networks"][0], {"ssid": "Home", "strength": 70, "secured": True, "saved": True, "connected": True, "connecting": False,
+                                              "passwordRequired": False})
+      self.assertFalse({"capabilities", "currentNetworkMetered", "networkMetered", "tetheringActive"} & state.keys())
+      reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "setNetworkMetered", "params": {"metered": "unmetered"}})
+      self.assertIsNone(reply["result"])
+      self.assertEqual(calls[-1], ["connection", "modify", "Home", "connection.metered", "no"])
+      reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 2, "method": "setNetworkMetered", "params": {"metered": 1}})
+      self.assertEqual(reply["error"]["code"], -32602)
+      reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 3, "method": "connectNetwork", "params": {"ssid": ""}})
+      self.assertEqual(reply["error"]["code"], -32000)
 
 
 class FramingTest(unittest.TestCase):

@@ -11,6 +11,7 @@ from websocket import ABNF, WebSocket, WebSocketTimeoutException
 
 from vamos.agent import methods
 from vamos.agent.device_name import get_device_name
+from vamos.agent.device_type import device_type
 from vamos.agent.identity import get_device_private_key
 from vamos.agent.log import log
 from vamos.agent.pairing_invitation import permits_admission
@@ -22,7 +23,6 @@ from vamos.agent.terminal import TerminalManager
 
 RECONNECT_TIMEOUT_S = 70
 WS_FRAME_SIZE = 4096
-DEVICE_TYPE = "asius-v0"
 
 relay_room: RelayRoom | None = None
 
@@ -59,7 +59,7 @@ def handle_rpc(sender: str, body: dict, connection: str, sid: str) -> None:
     return
   # Program calls and slow agent methods run outside the relay receiver.
   if not network_rpc_slots.acquire(blocking=False):
-    room.send(connection, {"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32000, "message": "Device is busy. Try again."}}, sid)
+    room.send(connection, {"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32000, "message": "Too many requests. Try again."}}, sid)
     return
 
   def run():
@@ -82,7 +82,7 @@ def handle_peer_message(connection: str, sender: str, body: dict, sid: str, owne
       if not isinstance(storage_public_key, str):
         raise ValueError("Invalid recording public key")
       authorize_app(sender, storage_public_key, label=body.get("label") if isinstance(body.get("label"), str) else None)
-      room.send(connection, {"type": "pair-response", "publicKey": owner, "device-type": DEVICE_TYPE, "name": get_device_name()}, sid)
+      room.send(connection, {"type": "pair-response", "publicKey": owner, "deviceType": device_type(), "name": get_device_name()}, sid)
       return
     if sender not in load_authorized_apps():
       return

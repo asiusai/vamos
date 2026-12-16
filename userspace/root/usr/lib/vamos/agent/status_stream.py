@@ -9,6 +9,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from vamos.agent.live_state import LiveStateEncoder
 from vamos.agent.session import b64, canonical, message_nonce
 
+# Live-state status stream protocol version (field 'v'). Registry: docs/agent.md.
+STATUS_PROTOCOL = 1
+
 
 def status_tag(key, packet):
   return b64(hmac.digest(key, b'asius-status-v1\n' + canonical(packet), hashlib.sha384)[:32])
@@ -42,5 +45,5 @@ class StatusStream:
     self.counter += 1  # Reserve before encryption. Never retry this nonce.
     self.bytes_used += len(body)
     self.revision = revision
-    header = {'v': 1, 'type': 'status', 'from': self.owner, 'epoch': self.epoch, 'n': self.counter}
+    header = {'v': STATUS_PROTOCOL, 'type': 'status', 'from': self.owner, 'epoch': self.epoch, 'n': self.counter}
     return {**header, 'ciphertext': b64(AESGCM(self.key).encrypt(message_nonce(self.counter), body, canonical(header)))}
