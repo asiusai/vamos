@@ -153,8 +153,10 @@ class ProgramConnection:
     except (OSError, ValueError):
       log.exception("agent.program.key_request_failed method=%s", method)
       reply["error"] = {"code": SERVER_ERROR, "message": "Device identity unavailable"}
-    log.event("agent.program.request", name=self.name, method=method, purpose=(message.get("params") or {}).get("purpose")
-              if isinstance(message.get("params"), dict) else None, ok="error" not in reply)
+    if "error" in reply:
+      params = message.get("params")
+      log.event("agent.program.request_refused", name=self.name, method=method,
+                purpose=params.get("purpose") if isinstance(params, dict) else None, error=reply["error"]["message"])
     self.send(reply)
 
   def call(self, call_id: int, sender: str, transport: str, method: str, params: dict) -> Any:
@@ -206,7 +208,9 @@ class Program:
     if not named:
       return None
     methods = sorted({m for c in named for m in c.methods})
-    return {"name": named[0].name, "version": named[0].version, "methods": methods}
+    # Connections that only use device keys or LEDs register no methods: name the program after a method provider.
+    primary = next((c for c in named if c.methods), named[0])
+    return {"name": primary.name, "version": primary.version, "methods": methods}
 
   def _provider(self, method: str) -> ProgramConnection | None:
     return next((c for c in self.active() if method in c.methods), None)
