@@ -24,6 +24,7 @@ Directory `/data/vamos/`, owned by `vamos`, mode `0700`.
 | `/data/vamos/software.json` | `{ "url", "branch", "path", "installedAt" }` of the installed program, or absent. |
 
 Settings keys: `DeviceName`, `GithubUsername`, `GithubSshKeys`, `SshEnabled`, `PhysicalPasswordLogin`, `AppTerminalEnabled`, `BluetoothPairingUntil`, `ApiHost`, `ApiEnabled`.
+Programs may read `ApiHost` and `ApiEnabled` (defaults `https://api.asius.ai` and `1` when the file is missing). Only the agent writes settings.
 
 ## Program socket
 
