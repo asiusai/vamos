@@ -169,6 +169,10 @@ def add_deltas(partitions: list[dict], sources: list[str], base_url: str, hdiffz
     previous, base = load_previous_manifest(source)
     previous_entries = {entry["name"]: entry for entry in previous["partitions"]}
     for partition in partitions:
+      # The installer writes the slot label and boot control into the ESP, so an
+      # installed ESP never equals its published image: only the system gets deltas.
+      if partition["name"] != "system":
+        continue
       old_entry = previous_entries.get(partition["name"])
       if old_entry is None or old_entry["sha256"] == partition["sha256"]:
         continue

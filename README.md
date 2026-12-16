@@ -410,7 +410,8 @@ sudo vamos-update verify
 sudo vamos-update activate --reboot
 ```
 
-Each image entry can list deltas: xz-compressed HDiffPatch diffs from an earlier image.
+The system image entry can list deltas: xz-compressed HDiffPatch diffs from an earlier image.
+The ESP is always written in full (15 MB): the installer customizes the installed ESP, so it never equals a published image.
 The updater uses a delta only when the active slot starts with the exact source image (SHA-256 of `from_size` bytes).
 It downloads the diff to `/data/vamos-update`, applies it with `hpatchz` from the active slot to the inactive slot,
 and verifies the result. A missing, failed, or corrupt delta falls back to the full image.
