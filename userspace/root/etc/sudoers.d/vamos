@@ -1,0 +1,2 @@
+# The owner (SSH, serial console, USB NCM, app terminal) has full sudo.
+vamos ALL=(ALL) NOPASSWD: ALL

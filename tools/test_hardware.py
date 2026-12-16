@@ -77,6 +77,30 @@ class HardwarePolicyTest(unittest.TestCase):
     self.assertEqual(governor.read_text(), "userspace")
     self.assertEqual(frequency.read_text(), "812000000")
 
+  def test_program_power_save(self):
+    cpu = hardware.SYS / "devices/system/cpu"
+    online = [self.write(cpu / f"cpu{i}/online", "1") for i in range(4, 8)]
+    latency = [self.write(cpu / f"cpu{i}/power/pm_qos_resume_latency_us", "0") for i in (0, 7)]
+    policies = {name: (self.write(cpu / f"cpufreq/{name}/scaling_governor", "schedutil"),
+                       self.write(cpu / f"cpufreq/{name}/scaling_max_freq", "2000000")) for name in ("policy0", "policy4", "policy7")}
+    self.write(hardware.SYS / "kernel/irq/5/actions", "ipcc_0")
+    self.write(hardware.SYS / "kernel/irq/6/actions", "acb3000.isp_msm_vfe2")
+    irqs = [self.write(hardware.PROC / f"irq/{irq}/smp_affinity_list", "0-1") for irq in (5, 6)]
+
+    hardware.set_power_save(True)
+    self.assertEqual([p.read_text() for p in online], ["0"] * 4)
+    self.assertEqual([p.read_text() for p in latency], ["0", "0"])
+    self.assertEqual({name: governor.read_text() for name, (governor, _) in policies.items()},
+                     {"policy0": "ondemand", "policy4": "schedutil", "policy7": "schedutil"})
+    self.assertEqual([p.read_text() for p in irqs], ["0-1", "0-1"])
+
+    hardware.set_power_save(False)
+    self.assertEqual([p.read_text() for p in online], ["1"] * 4)
+    self.assertEqual([p.read_text() for p in latency], ["100", "100"])
+    self.assertEqual({name: (g.read_text(), f.read_text()) for name, (g, f) in policies.items()},
+                     {name: ("performance", "1689600") for name in policies})
+    self.assertEqual([p.read_text() for p in irqs], ["0", "6"])
+
   def test_thermal_policy_preserves_critical_and_unrelated_trips(self):
     temps = []
     for index, (zone_type, trip_type, temp) in enumerate((

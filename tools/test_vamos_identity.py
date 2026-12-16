@@ -28,11 +28,24 @@ def test_first_boot_and_repeat_preserve_the_identity(volume):
   assert first == second
   assert len(original) == 104
   assert identity.KEY.read_bytes() == original
-  assert identity.KEY.stat().st_mode & 0o777 == 0o600
+  assert identity.KEY.stat().st_mode & 0o7777 == 0o400
+  assert identity.KEY.parent.stat().st_mode & 0o7777 == 0o700
+  assert identity.key_access_ok(os.getuid(), os.getgid())
+
+
+def test_wrong_key_access_is_detected_and_fixed(volume, monkeypatch):
+  identity.provision(os.getuid(), os.getgid())
+  identity.KEY.chmod(0o644)
+  identity.KEY.parent.chmod(0o750)
+  assert not identity.key_access_ok(os.getuid(), os.getgid())
+  identity.fix_key_access(os.getuid(), os.getgid())
+  assert identity.key_access_ok(os.getuid(), os.getgid())
+  assert not identity.key_access_ok(os.getuid() + 1, os.getgid())
 
 
 def test_missing_and_corrupt_identity_do_not_generate_replacements(volume):
   identity.provision(os.getuid(), os.getgid())
+  identity.KEY.chmod(0o600)  # root writes the 0400 file in production
   identity.KEY.write_text('corrupt')
   with pytest.raises(ValueError):
     identity.provision(os.getuid(), os.getgid())
@@ -62,6 +75,7 @@ def test_explicit_replacement_and_import(volume):
 
 def test_root_damage_and_invalid_import_are_rejected(volume):
   identity.provision(os.getuid(), os.getgid())
+  identity.KEY.chmod(0o600)  # root writes the 0400 file in production
   original = identity.KEY.read_bytes()
   for offset in range(len(original)):
     damaged = bytearray(original)

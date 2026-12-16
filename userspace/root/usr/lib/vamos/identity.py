@@ -56,11 +56,17 @@ def secure_key():
   return seed.raw
 
 
-def atomic_write(path, data, uid=0, gid=0):
+# Only vamos-agent (and root) reads the root secret. Programs ask the agent for signatures.
+AGENT_USER = "vamos-agent"
+KEY_DIR_MODE = 0o700
+KEY_MODE = 0o400
+
+
+def atomic_write(path, data, uid=0, gid=0, mode=0o600):
   fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
   try:
     with os.fdopen(fd, "wb") as output:
-      os.fchmod(output.fileno(), 0o600)
+      os.fchmod(output.fileno(), mode)
       os.fchown(output.fileno(), uid, gid)
       output.write(data)
       output.flush()
@@ -86,12 +92,37 @@ def provision(uid, gid, replacement=None):
   else:
     key = secure_key() if replacement is None else replacement
     encoded = encode_key(key)
-    KEY.parent.mkdir(mode=0o750, exist_ok=True)
-    os.chown(KEY.parent, 0, gid)
-    atomic_write(KEY, encoded, uid, gid)
+    KEY.parent.mkdir(mode=KEY_DIR_MODE, exist_ok=True)
+    os.chown(KEY.parent, uid, gid)
+    os.chmod(KEY.parent, KEY_DIR_MODE)
+    atomic_write(KEY, encoded, uid, gid, KEY_MODE)
   if not MARKER.exists():
     atomic_write(MARKER, b"asius-root-identity-v1\n")
   return key
+
+
+def key_access_ok(uid, gid):
+  """The key directory and file belong to the agent user, with no access for others."""
+  for path, mode in ((KEY.parent, KEY_DIR_MODE), (KEY, KEY_MODE)):
+    info = path.lstat()
+    if (info.st_uid, info.st_gid, info.st_mode & 0o7777) != (uid, gid, mode):
+      return False
+  return True
+
+
+def fix_key_access(uid, gid):
+  """The caller holds the system lock and has mounted the volume read-write."""
+  if KEY.is_symlink() or KEY.parent.is_symlink():
+    raise ValueError("Identity paths must not be symlinks")
+  os.chown(KEY.parent, uid, gid)
+  os.chmod(KEY.parent, KEY_DIR_MODE)
+  os.chown(KEY, uid, gid)
+  os.chmod(KEY, KEY_MODE)
+  directory = os.open(KEY.parent, os.O_DIRECTORY)
+  try:
+    os.fsync(directory)
+  finally:
+    os.close(directory)
 
 
 def identity_device():
@@ -159,15 +190,18 @@ def main(argv=None):
       return 0
     READY.unlink(missing_ok=True)
     replacement = (load_key(args.from_file) if args.from_file else secure_key()) if args.action == "replace" else None
-    account = pwd.getpwnam("vamos")
+    account = pwd.getpwnam(AGENT_USER)
     try:
-      # Normal boots only read the key. Remount only for first provisioning or
-      # an explicit replacement. The single private file is the source of truth.
+      # Normal boots only read the key. Remount only for first provisioning, an
+      # explicit replacement, or wrong key access. The single private file is the source of truth.
       if replacement is not None or not KEY.exists() or not MARKER.exists():
         command("mount", "-o", "remount,rw", str(PERSIST))
         provision(account.pw_uid, account.pw_gid, replacement)
       else:
         load_key(KEY)
+        if not key_access_ok(account.pw_uid, account.pw_gid):
+          command("mount", "-o", "remount,rw", str(PERSIST))
+          fix_key_access(account.pw_uid, account.pw_gid)
     finally:
       command("mount", "-o", "remount,ro", str(PERSIST))
     if args.action == "replace":

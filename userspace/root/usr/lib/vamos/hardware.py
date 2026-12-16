@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -130,6 +131,34 @@ def initialize() -> None:
     subprocess.run(["taskset", "-pc", "3", pid], check=False)
 
 
+def _write(path: Path, value: str) -> None:
+  try:
+    path.write_text(value)
+  except OSError as error:
+    print(f"vamos-hardware: {path}: {error}", file=sys.stderr)
+
+
+def set_power_save(enabled: bool) -> None:
+  """Offroad power save of a program. On: CPUs 4-7 offline, ondemand governor on CPUs 0-3.
+  Off: all CPUs online, performance governor capped at 1.69 GHz, shallow idle on CPU 0 (DSP reply
+  interrupt) and CPU 7 (models wait for the DSP), DSP and camera interrupts on their CPUs."""
+  for cpu in range(4, 8):
+    _write(SYS / f"devices/system/cpu/cpu{cpu}/online", "0" if enabled else "1")
+  for policy in sorted((SYS / "devices/system/cpu/cpufreq").glob("policy*")):
+    if enabled:
+      if policy.name == "policy0":
+        _write(policy / "scaling_governor", "ondemand")
+    else:
+      _write(policy / "scaling_governor", "performance")
+      _write(policy / "scaling_max_freq", "1689600")
+  # Deep idle states take 1.4-2.4 ms to exit and slow each model call. WFI exits within 100 us.
+  for cpu in (0, 7):
+    _write(SYS / f"devices/system/cpu/cpu{cpu}/power/pm_qos_resume_latency_us", "0" if enabled else "100")
+  if not enabled:
+    affine_irqs({"ipcc_0": 0, "ac4a000.cci": 6, "ac4b000.cci": 6,
+                 **{f"acb3000.isp_msm_{block}{i}": 6 for block in ("csid", "vfe") for i in range(5)}})
+
+
 def main() -> int:
   parser = argparse.ArgumentParser(description=__doc__)
   commands = parser.add_subparsers(dest="command", required=True)
@@ -138,11 +167,15 @@ def main() -> int:
   panda.add_argument("--bootloader", action="store_true", help="enter the STM32 ROM bootloader")
   gpu = commands.add_parser("gpu-power-save")
   gpu.add_argument("state", choices=("on", "off"))
+  power = commands.add_parser("power-save", help="offroad power save of a program")
+  power.add_argument("state", choices=("on", "off"))
   args = parser.parse_args()
   if args.command == "initialize":
     initialize()
   elif args.command == "panda-reset":
     reset_panda(args.bootloader)
+  elif args.command == "power-save":
+    set_power_save(args.state == "on")
   else:
     set_gpu_power_save(args.state == "on")
   return 0

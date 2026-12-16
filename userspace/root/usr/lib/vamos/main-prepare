@@ -11,9 +11,10 @@ if [ -e /data/__system_reset__ ]; then
   exec /usr/lib/vamos/factory-reset
 fi
 
-# /data/tmp starts empty each time the program starts.
+# /data/tmp starts empty each time the program starts. The program and the owner share it, like /tmp.
 rm -rf /data/tmp
-install -d -o "$USER" -g "$USER" /data/tmp /data/tmp/vscode-server
+install -d -o root -g root -m 1777 /data/tmp
+install -d -o "$USER" -g "$USER" -m 0700 /data/tmp/vscode-server
 
 # Keep remote editor servers on /data, not in the home directory.
 for name in .vscode-server .cursor-server .windsurf-server; do

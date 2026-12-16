@@ -138,13 +138,38 @@ if getent group bluetooth >/dev/null; then
   usermod -aG bluetooth $USERNAME
 fi
 
+# The installed program runs as user program: hardware groups, no sudo except
+# /etc/sudoers.d/program. It can never read the device root secret.
+useradd -m -u 1010 -U -s /usr/bin/bash program
+test "$(id -u program):$(id -g program)" = 1010:1010
+usermod -aG video,audio,dialout,gpio,gpu program
+# vamos-agent runs the agent. Only it (and root) reads /persist/asius/identity.seed.
+useradd -M -u 1020 -U -d /var/lib/vamos-agent -s /usr/bin/nologin vamos-agent
+test "$(id -u vamos-agent):$(id -g vamos-agent)" = 1020:1020
+install -d -o vamos-agent -g vamos-agent -m 0700 /var/lib/vamos-agent
+usermod -aG audio,gpio vamos-agent
+if getent group bluetooth >/dev/null; then
+  usermod -aG bluetooth vamos-agent
+fi
+
 # Set kernel params
 echo "net.ipv4.conf.all.rp_filter = 2" >> /etc/sysctl.conf
 echo "vm.dirty_expire_centisecs = 200" >> /etc/sysctl.conf
+# Several users share /data and /tmp: no link, FIFO, or file planting, and no
+# keystroke injection into another user's terminal.
+cat >> /etc/sysctl.conf <<'SYSCTL'
+fs.protected_symlinks = 1
+fs.protected_hardlinks = 1
+fs.protected_fifos = 2
+fs.protected_regular = 2
+dev.tty.legacy_tiocsti = 0
+SYSCTL
 
 # Raise the process priority limits of the user
 echo "$USERNAME - rtprio 100" >> /etc/security/limits.conf
 echo "$USERNAME - nice -10" >> /etc/security/limits.conf
+echo "program - rtprio 100" >> /etc/security/limits.conf
+echo "program - nice -10" >> /etc/security/limits.conf
 
 # Locale setup
 echo "en_US.UTF-8 UTF-8" >> /etc/default/libc-locales
@@ -156,11 +181,10 @@ chown $USERNAME:$USERNAME /data
 chown $USERNAME:$USERNAME /persist
 chown root:root /config
 
-# Nopasswd sudo for wheel group (Void uses wheel, not sudo group)
-echo "%wheel ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/wheel
-
-# Nopasswd sudo for the user specifically
-echo "$USERNAME ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/$USERNAME
+# Sudo rules: /etc/sudoers.d/ in the root overlay (owner, agent, and program).
+# Only wheel members (the owner) may use su: the program must not log in as the owner with its password.
+sed -i 's/^auth\s\+sufficient\s\+pam_rootok.so$/&\nauth\t\trequired\tpam_wheel.so use_uid/' /etc/pam.d/su
+grep -q '^auth.*pam_wheel.so use_uid' /etc/pam.d/su
 
 # Setup /bin/sh symlink to bash
 ln -sf /usr/bin/bash /bin/sh

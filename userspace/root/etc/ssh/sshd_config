@@ -3,7 +3,11 @@
 
 # VamOS: the agent writes the authorized keys to the setting GithubSshKeys.
 StrictModes yes
-AuthorizedKeysFile /data/vamos/settings/GithubSshKeys
+# Only the owner logs in. The keys are the VamOS setting GithubSshKeys (owner vamos-agent, docs/agent.md).
+AllowUsers vamos
+AuthorizedKeysFile none
+AuthorizedKeysCommand /usr/bin/cat /data/vamos/settings/GithubSshKeys
+AuthorizedKeysCommandUser vamos-agent
 PermitRootLogin no
 
 # What ports, IPs and protocols we listen for
@@ -91,5 +95,6 @@ UsePAM yes
 
 # Password access is only for USB NCM. The sshd service installs the ingress
 # firewall before listening, so a packet addressed here on Wi-Fi is rejected.
-Match LocalAddress 192.168.42.2 User vamos
+# The USB host is the only peer: the device's own address (a local program) never gets password login.
+Match LocalAddress 192.168.42.2 Address !192.168.42.2,192.168.42.0/24 User vamos
     Include /run/vamos-physical-ssh.conf

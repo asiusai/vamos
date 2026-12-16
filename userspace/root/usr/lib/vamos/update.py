@@ -25,6 +25,10 @@ from typing import BinaryIO, Callable, Iterator, Sequence
 UPDATER_VERSION = 3
 MANIFEST_VERSION = 1
 PRODUCT = "asius-v0"
+# VamOS 18.18 is the first release in which programs cannot read the device root secret.
+# A published manifest never installs an older image: a program could otherwise roll back to full sudo.
+# Owners keep `vamos-update local` and physical flashing.
+MINIMUM_VERSION = (18, 18)
 
 
 def _supported_system_disk(path: Path) -> bool:
@@ -380,6 +384,15 @@ def _parse_image(raw: object, base: str) -> ImageSpec:
     raise UpdateError(f"{name} deltas must be a list")
   deltas = tuple(_parse_delta(delta, base, name) for delta in raw_deltas)
   return ImageSpec(name, _resolve_source(base, source), size, sha256, compression, deltas)
+
+
+def require_minimum_version(version: str) -> None:
+  try:
+    numbers = tuple(int(part) for part in version.split("."))
+  except ValueError:
+    raise UpdateError(f"invalid VamOS version {version!r}") from None
+  if numbers < MINIMUM_VERSION:
+    raise UpdateError(f"VamOS {version} is older than {'.'.join(map(str, MINIMUM_VERSION))}; install it by physical flashing")
 
 
 def load_manifest(source: str, *, allow_unsigned: bool = False) -> Manifest:
@@ -1644,7 +1657,9 @@ def main(argv: Sequence[str] | None = None) -> int:
       return 0
     with update_lock():
       if args.command == "install":
-        install(load_manifest(args.manifest, allow_unsigned=args.allow_unsigned), reboot=args.reboot, activate=not args.defer_activation)
+        manifest = load_manifest(args.manifest, allow_unsigned=args.allow_unsigned)
+        require_minimum_version(manifest.version)
+        install(manifest, reboot=args.reboot, activate=not args.defer_activation)
       elif args.command == "local":
         install(manifest_from_directory(args.directory), reboot=args.reboot)
       elif args.command == "activate":
