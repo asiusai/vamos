@@ -159,7 +159,7 @@ class Session:
       self.expires = time.monotonic() + LEASE_SECONDS
     else:
       raise ValueError('Unknown local video command')
-    return {'success': 1, 'address': ADDRESS}
+    return {'address': ADDRESS}
 
 
 def _leave_main_cgroup():
