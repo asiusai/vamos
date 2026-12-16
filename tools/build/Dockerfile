@@ -121,7 +121,7 @@ RUN for svc in \
   tailscaled \
   bluetoothd \
   github-runner \
-  stack vamosd init-qcom sound vamos-boot-commit vamos-hypervisor-reboot \
+  stack vamosd vamos-dsp init-qcom sound vamos-boot-commit vamos-hypervisor-reboot \
   agetty-ttyMSM0 agetty-ttyAMA0; do \
     ln -sf /etc/sv/$svc /etc/runit/runsvdir/default/; \
   done
@@ -133,7 +133,7 @@ RUN rm -f /etc/runit/runsvdir/default/udevd
 RUN sed -i 's/FileCreateMode 0640/FileCreateMode 0644/' /etc/rsyslog.conf
 
 # Set executable permissions
-RUN chmod +x /usr/lib/vamos/stack-prepare /usr/lib/vamos/factory-reset /etc/sv/stack/run /usr/lib/vamos/get-serial.sh /usr/lib/vamos/set_ssh.sh /usr/lib/vamos/set_ncm.sh /usr/bin/journalctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /usr/bin/vamos-stack-overlay /usr/bin/vamos-tailscale /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/tailscaled/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware
+RUN chmod +x /usr/lib/vamos/stack-prepare /usr/lib/vamos/factory-reset /etc/sv/stack/run /usr/lib/vamos/get-serial.sh /usr/lib/vamos/set_ssh.sh /usr/lib/vamos/set_ncm.sh /usr/bin/journalctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /usr/bin/vamos-stack-overlay /usr/bin/vamos-tailscale /usr/bin/vamos-dsp /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/tailscaled/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /etc/sv/vamos-dsp/run /etc/sv/vamos-dsp/log/run /usr/bin/vamos-boot-firmware
 RUN chmod +x /etc/runit/1 /etc/runit/2 /etc/runit/3
 RUN chmod +x /usr/lib/vamos/root-init && \
     ln -sfn /usr/lib/vamos/root-init /usr/bin/init

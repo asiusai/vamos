@@ -1,0 +1,6 @@
+#!/bin/sh
+# Persistent Hexagon DSP broker (shares one FastRPC session across clients).
+exec 2>&1
+install -d -o root -g root -m 0755 /run/vamos
+install -d -o root -g stack -m 2750 /run/vamos/dsp
+exec /usr/bin/vamos-dsp
