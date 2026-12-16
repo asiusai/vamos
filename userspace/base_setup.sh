@@ -155,15 +155,6 @@ fi
 # Set kernel params
 echo "net.ipv4.conf.all.rp_filter = 2" >> /etc/sysctl.conf
 echo "vm.dirty_expire_centisecs = 200" >> /etc/sysctl.conf
-# Several users share /data and /tmp: no link, FIFO, or file planting, and no
-# keystroke injection into another user's terminal.
-cat >> /etc/sysctl.conf <<'SYSCTL'
-fs.protected_symlinks = 1
-fs.protected_hardlinks = 1
-fs.protected_fifos = 2
-fs.protected_regular = 2
-dev.tty.legacy_tiocsti = 0
-SYSCTL
 
 # Raise the process priority limits of the user
 echo "$USERNAME - rtprio 100" >> /etc/security/limits.conf

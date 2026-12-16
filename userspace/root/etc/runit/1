@@ -321,6 +321,10 @@ echo "=> Setting hostname..."
 # start before NetworkManager cannot bind 127.0.0.1.
 ip link set dev lo up || echo "WARN: loopback up failed"
 
+# Several users share /data and /tmp (docs/runtime.md). The core-services loop below skips
+# Void's 08-sysctl.sh (not executable), so apply these settings here.
+sysctl -q -p /etc/sysctl.d/50-vamos-users.conf || echo "ERROR: user isolation sysctl settings failed"
+
 echo "=> Running core services..."
 for f in /etc/runit/core-services/*.sh; do
     [ -x "$f" ] || continue
