@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prepare /data before service main starts the installed program. Run as root.
+# Prepare /data before service stack starts the installed stack. Run as root.
 set -eu
 
 USER=vamos
@@ -7,11 +7,11 @@ HOME_DIR=/home/vamos
 
 # A reset request that arrives after boot: reboot now. Stage 1 erases /data.
 if [ -e /data/__system_reset__ ]; then
-  echo "main-prepare: factory reset requested; rebooting"
+  echo "stack-prepare: factory reset requested; rebooting"
   exec /usr/lib/vamos/factory-reset
 fi
 
-# /data/tmp starts empty each time the program starts. The program and the owner share it, like /tmp.
+# /data/tmp starts empty each time the stack starts. The stack and the owner share it, like /tmp.
 rm -rf /data/tmp
 install -d -o root -g root -m 1777 /data/tmp
 install -d -o "$USER" -g "$USER" -m 0700 /data/tmp/vscode-server

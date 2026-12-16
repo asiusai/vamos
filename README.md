@@ -1,8 +1,8 @@
 # VamOS
 
 VamOS is a generic, screenless robotics OS for Asius v0 (Radxa Dragon Q6A).
-The user installs one program from the app. VamOS runs it as service `main`.
-See [the runtime contract](docs/runtime.md) for services, programs, resource limits,
+The user installs a stack from the app. VamOS runs it as service `stack`.
+See [the runtime contract](docs/runtime.md) for services, stacks, resource limits,
 factory reset, and the release checklist.
 
 [![fast](docs/fast.png)](https://discord.com/channels/469524606043160576/1262118077017882715/1482214461740683385)
@@ -42,7 +42,7 @@ remaining capacity of larger UFS media.
 The sixth GPT entry reserves 64 MiB before userdata for `/persist`. Factory
 flashing preserves this region. First boot generates `/persist/asius/identity.seed`
 and mounts the filesystem read-only. The VamOS agent and programs read the key.
-A missing or damaged identity stops service `main`, while local recovery access remains available.
+A missing or damaged identity stops service `stack`, while local recovery access remains available.
 
 Use `sudo vamos-identity status` to check identity storage. To import or replace
 an identity, run `sudo vamos-identity replace --from-file /path/to/key --confirm-identity-change`
@@ -302,11 +302,11 @@ Development headers, GDB, SCons, and the ARM cross-compiler remain available; ho
 VamOS pins its Python interpreter, packages, and firmware in this repository.
 System builds do not check out a program.
 
-Factory builds produce a VamOS disk with blank userdata. The user installs a program from the app:
-the agent clones the repository to `/data/<repository name>` and copies its `launch.sh` to `/data/launch.sh`.
-Service `main` runs `/data/launch.sh` as user `vamos` in the tmux session `main`. Interactive shells start in `/data`.
+Factory builds produce a VamOS disk with blank userdata. The user installs a stack from the app:
+`vamosd` clones the repository to `/data/<repository name>` and copies its `launch.sh` to `/data/launch.sh`.
+Service `stack` runs `/data/launch.sh` as user `stack` in the tmux session `stack`. Interactive shells start in `/data`.
 OTA packages use `system.img`, which contains no userdata payload and cannot add,
-replace, or remove a program or other persistent files.
+replace, or remove the stack or other persistent files.
 
 `system.img` is an EROFS filesystem. The 10 GiB OS partition layout stays
 unchanged, but updates write and verify only the image bytes. EROFS payloads

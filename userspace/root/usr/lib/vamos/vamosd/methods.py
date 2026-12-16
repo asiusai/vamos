@@ -12,7 +12,7 @@ from typing import Any
 import requests
 
 from vamos.vamosd import network as _network  # noqa: F401  registers the network methods
-from vamos.vamosd import keys, software
+from vamos.vamosd import keys, stack
 from vamos.vamosd.clock import ClockChallenges
 from vamos.vamosd.device_name import DEFAULT_NAME, get_device_name
 from vamos.vamosd.dispatch import _json_value, _string, dispatcher
@@ -42,7 +42,7 @@ LIVE_SETTINGS = ("SshEnabled", "PhysicalPasswordLogin", "AppTerminalEnabled", "A
 # vamosd methods for the read role. Every other vamosd method and the terminal need the write role.
 READ_METHODS = frozenset({"echo", "getCapabilities", "getSettings", "getNetworkState", "getTimeChallenge", "syncTime"})
 # Methods that can take long. Transports run them outside their receive loop.
-BLOCKING_METHODS = {"installSoftware", "getSoftwareBranches", "uninstallSoftware", "connectNetwork", "configureTailscale", "setGithubUsername", "factoryReset",
+BLOCKING_METHODS = {"installStack", "getStackBranches", "uninstallStack", "connectNetwork", "configureTailscale", "setGithubUsername", "factoryReset",
                     "getNetworkState"}
 
 clock_challenges = ClockChallenges()
@@ -86,18 +86,18 @@ dispatcher.add_method(lambda message: message, method_name="echo", message=_json
 
 
 @dispatcher.add_method(url=_string, branch=either(one_of(None), _string))
-def installSoftware(url: str, branch: str | None = None) -> dict[str, Any]:
-  return software.install(url, branch)
+def installStack(url: str, branch: str | None = None) -> dict[str, Any]:
+  return stack.install(url, branch)
 
 
 @dispatcher.add_method(url=_string)
-def getSoftwareBranches(url: str) -> dict[str, Any]:
-  return software.branches(url)
+def getStackBranches(url: str) -> dict[str, Any]:
+  return stack.branches(url)
 
 
 @dispatcher.add_method
-def uninstallSoftware() -> dict[str, Any]:
-  return software.uninstall()
+def uninstallStack() -> dict[str, Any]:
+  return stack.uninstall()
 
 
 @dispatcher.add_method(name=_string)
@@ -210,9 +210,24 @@ def setSettings(settings: dict[str, Any]) -> dict[str, Any]:
 # Methods that also need the caller identity
 
 
+def _stack_info(role: str | None = None, *, include_methods: bool = False) -> dict[str, Any] | None:
+  installed = stack.installed()
+  info = program.info(role) if role is not None else program.info()
+  if installed is None and info is None:
+    return None
+  result: dict[str, Any] = {
+    **(installed or {}),
+    "name": info["name"] if info else None,
+    "version": info["version"] if info else None,
+  }
+  if include_methods:
+    result["methods"] = info["methods"] if info else []
+  return result
+
+
 def get_capabilities(role: str) -> dict[str, Any]:
-  """Methods that this app's role may call: vamosd methods in os.methods, program methods in program.methods."""
-  return {"role": role, "os": {"version": os_version(), "methods": agent_methods(role)}, "program": program.info(role), "software": software.installed()}
+  """Methods that this app's role may call: vamosd methods in os.methods, stack methods in stack.methods."""
+  return {"role": role, "os": {"version": os_version(), "methods": agent_methods(role)}, "stack": _stack_info(role, include_methods=True)}
 
 
 def methods_for(sender: str, transport: str, role: str = "write") -> dict[str, Any]:
@@ -267,9 +282,8 @@ def route(sender: str, transport: str, body: dict) -> dict:
 
 
 def live_snapshot() -> dict[str, Any]:
-  """Program state keys first; agent keys win. The agent settings are in settings, never in the program's params."""
+  """Stack state keys first; agent keys win. The agent settings are in settings, never in the stack's params."""
   settings = Settings()
-  info = program.info()
   return {
     **program.state(),
     "bootId": boot_id(),
@@ -280,9 +294,8 @@ def live_snapshot() -> dict[str, Any]:
     "os": {"version": os_version()},
     "osUpdate": os_update_state(),
     "settings": {key: settings.get(key, return_default=True) for key in LIVE_SETTINGS},
-    "software": software.installed(),
-    "softwareInstall": software.state()["install"],
-    "program": {"name": info["name"], "version": info["version"]} if info else None,
+    "stack": _stack_info(),
+    "stackInstall": stack.state()["install"],
     "busy": program.busy(),
   }
 

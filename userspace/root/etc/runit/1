@@ -253,7 +253,7 @@ if [ -f /ASIUS ] && [ -d /usr/default/home/vamos ] && ! mountpoint -q /home; the
     mkdir -p /data/home/vamos /home
     rsync -a --ignore-existing --chown=vamos:vamos /usr/default/home/vamos/ /data/home/vamos/
     chown vamos:vamos /data/home/vamos
-    install -d -o program -g program -m 0700 /data/home/program
+    install -d -o stack -g stack -m 0700 /data/home/stack
     mount --bind /data/home /home || echo "ERROR: failed to bind persistent /home"
   else
     echo "=> Persistent userdata unavailable; mounting ephemeral /home overlay"
@@ -267,25 +267,25 @@ fi
 
 # /data writable scaffolding. This is persistent after A/B initialization and
 # remains a writable rootfs fallback on legacy installations.
-# Root owns /data. Group program may add entries: the program keeps its files there.
-# The sticky bit stops the program from renaming or deleting entries of others.
-chown root:program /data && chmod 1775 /data || echo "ERROR: cannot set /data permissions"
-# VamOS directories on /data. Root services trust them, so the program must never own one.
-# A link, a non-directory, or a directory of the program moves aside before VamOS creates it again.
-program_uid=$(id -u program)
+# Root owns /data. Group stack may add entries: the stack keeps its files there.
+# The sticky bit stops the stack from renaming or deleting entries of others.
+chown root:stack /data && chmod 1775 /data || echo "ERROR: cannot set /data permissions"
+# VamOS directories on /data. Root services trust them, so the stack must never own one.
+# A link, a non-directory, or a directory of the stack moves aside before VamOS creates it again.
+stack_uid=$(id -u stack)
 vamos_data_dir() {
     path=/data/$1
-    if [ -L "$path" ] || { [ -e "$path" ] && { [ ! -d "$path" ] || [ "$(stat -c %u "$path")" = "$program_uid" ]; }; }; then
+    if [ -L "$path" ] || { [ -e "$path" ] && { [ ! -d "$path" ] || [ "$(stat -c %u "$path")" = "$stack_uid" ]; }; }; then
         install -d -m 0700 /data/.vamos-quarantine
         mv "$path" "/data/.vamos-quarantine/$1.$(date +%s)"
-        echo "WARN: moved /data/$1 aside: the program created it"
+        echo "WARN: moved /data/$1 aside: the stack created it"
     fi
     install -d -o "$2" -g "$3" -m "$4" "$path"
 }
 for entry in etc:root:root:0755 home:root:root:0755 bluetooth:root:root:0700 tailscale:root:root:0700 \
         vamos-update:root:root:0755 vamos-clock:root:root:0755 vamos-boot:root:root:0755 vamos-boot-firmware:root:root:0700 \
         vamos-hypervisor:root:root:0755 vamos-wifi:root:root:0700 chrony:chrony:chrony:0750 ssh:vamos:vamos:0700 \
-        github-runner:vamos:vamos:0755 vamos:vamosd:program:2750; do
+        github-runner:vamos:vamos:0755 vamos:vamosd:stack:2750; do
     old_ifs=$IFS
     IFS=:
     set -- $entry
@@ -293,9 +293,9 @@ for entry in etc:root:root:0755 home:root:root:0755 bluetooth:root:root:0700 tai
     vamos_data_dir "$1" "$2" "$3" "$4" || echo "ERROR: cannot prepare /data/$1"
 done
 mkdir -p /data/etc/NetworkManager/system-connections 2>/dev/null || true
-# vamosd state: owner vamosd, readable by the program (docs/vamosd.md).
-install -d -m 2750 -o vamosd -g program /data/vamos/settings 2>/dev/null || true
-chown -R vamosd:program /data/vamos && chmod -R u+rwX,g+rX,g-w,o-rwx /data/vamos ||
+# vamosd state: owner vamosd, readable by the stack (docs/vamosd.md).
+install -d -m 2750 -o vamosd -g stack /data/vamos/settings 2>/dev/null || true
+chown -R vamosd:stack /data/vamos && chmod -R u+rwX,g+rX,g-w,o-rwx /data/vamos ||
     echo "ERROR: cannot set /data/vamos permissions"
 # A recursive chown changes every inode: 0.5 s for 20,000 files at each boot.
 # New files have the correct owner. Repair other files outside the boot path,
@@ -308,7 +308,7 @@ chmod 700 /data/etc/NetworkManager/system-connections 2>/dev/null || true
 # Restore only the user's password, retaining the new image's service accounts.
 /usr/lib/vamos/persist-password restore || exit 1
 # Keep physical recovery available when identity storage is damaged.
-python_step identity /usr/bin/vamos-identity initialize || echo "ERROR: identity unavailable; service main will not start"
+python_step identity /usr/bin/vamos-identity initialize || echo "ERROR: identity unavailable; service stack will not start"
 python_step login /usr/bin/python3 /usr/lib/vamos/physical_login.py || echo "ERROR: physical password policy unavailable"
 # The Python steps are complete. The helper stops when its input closes.
 if [ -n "${STAGE1_PID:-}" ]; then

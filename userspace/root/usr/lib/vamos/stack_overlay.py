@@ -1,8 +1,8 @@
-"""Update staging overlay of the installed program (docs/runtime.md, "Program helpers").
+"""Update staging overlay of the installed stack (docs/runtime.md, "Stack helpers").
 
-A program stages its own update in an OverlayFS view of its folder: lower /data/<program>, upper
+The installed stack stages its own update in an OverlayFS view of its folder: lower /data/<stack>, upper
 /data/safe_staging/upper, work /data/safe_staging/metadata, view /data/safe_staging/merged. Only root can
-mount. The program user owns all of these paths, so it can rename them or put links there at any time.
+mount. The stack user owns all of these paths, so it can rename them or put links there at any time.
 This helper opens each path once, never follows a link, checks the owner, and then mounts, unmounts, and
 removes only through the opened descriptors (/proc/self/fd), never through path names.
 """
@@ -18,7 +18,7 @@ import sys
 
 DATA = "/data"
 STAGING = "safe_staging"
-PROGRAM_USER = "program"
+STACK_USER = "stack"
 OVERLAY_MAGIC = 0x794C7630
 MNT_DETACH = 2
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
@@ -44,7 +44,7 @@ def _open(parent: int | None, name: str, uid: int | None, *, path: bool = True) 
     raise OverlayError(f"{name}: {error.strerror}") from None
   if uid is not None and os.fstat(fd).st_uid != uid:
     os.close(fd)
-    raise OverlayError(f"{name} does not belong to user {PROGRAM_USER}")
+    raise OverlayError(f"{name} does not belong to user {STACK_USER}")
   return fd
 
 
@@ -57,7 +57,7 @@ def _fs_type(fd: int) -> int:
 
 class Staging:
   def __init__(self, data: str = DATA):
-    self.uid = pwd.getpwnam(PROGRAM_USER).pw_uid
+    self.uid = pwd.getpwnam(STACK_USER).pw_uid
     self.data = _open(None, data, 0)
     self.staging = _open(self.data, STAGING, self.uid)
 
@@ -68,12 +68,12 @@ class Staging:
     finally:
       os.close(merged)
 
-  def mount(self, program: str) -> None:
-    if not NAME.fullmatch(program) or program == STAGING:
-      raise OverlayError(f"invalid program folder {program!r}")
+  def mount(self, folder: str) -> None:
+    if not NAME.fullmatch(folder) or folder == STAGING:
+      raise OverlayError(f"invalid stack folder {folder!r}")
     if self.mounted():
       raise OverlayError("the staging overlay is already mounted")
-    lower = _open(self.data, program, self.uid)
+    lower = _open(self.data, folder, self.uid)
     upper = _open(self.staging, "upper", self.uid)
     work = _open(self.staging, "metadata", self.uid)
     merged = _open(self.staging, "merged", self.uid)
@@ -111,21 +111,21 @@ class Staging:
 
 
 def main(argv: list[str] | None = None) -> int:
-  parser = argparse.ArgumentParser(prog="vamos-program-overlay", description=__doc__.splitlines()[0])
+  parser = argparse.ArgumentParser(prog="vamos-stack-overlay", description=__doc__.splitlines()[0])
   commands = parser.add_subparsers(dest="command", required=True)
-  commands.add_parser("mount").add_argument("program", help="folder of the installed program in /data")
+  commands.add_parser("mount").add_argument("folder", help="folder of the installed stack in /data")
   commands.add_parser("unmount")
   commands.add_parser("clean")
   args = parser.parse_args(argv)
   try:
     staging = Staging()
     if args.command == "mount":
-      staging.mount(args.program)
+      staging.mount(args.folder)
     elif args.command == "unmount":
       staging.unmount()
     else:
       staging.clean()
   except OverlayError as error:
-    print(f"vamos-program-overlay: {error}", file=sys.stderr)
+    print(f"vamos-stack-overlay: {error}", file=sys.stderr)
     return 1
   return 0

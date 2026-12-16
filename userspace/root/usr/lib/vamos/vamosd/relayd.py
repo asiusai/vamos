@@ -31,6 +31,17 @@ def backoff(retries: int) -> int:
   return random.randrange(0, min(128, int(2 ** retries)))
 
 
+def not_registered(error: Exception) -> bool:
+  """The relay refuses a device that has no Asius services registration (403 registration_required)."""
+  if getattr(error, "status_code", None) != 403:
+    return False
+  body = getattr(error, "resp_body", None)
+  try:
+    return json.loads(body)["error"]["code"] == "registration_required"
+  except (TypeError, ValueError, KeyError):
+    return False
+
+
 def wall_time() -> float:
   return time.time()  # noqa: TID251
 
@@ -244,8 +255,12 @@ def run() -> None:
       relay.handle_long_poll(ws, relay_host, dongle_id)
     except (KeyboardInterrupt, SystemExit):
       break
-    except Exception:
-      log.exception("relayd.main.exception")
+    except Exception as error:
+      if not_registered(error):
+        # Expected until the owner enables Asius services in the app. The backoff keeps the retries rare.
+        log.event("relayd.main.not_registered", retries=conn_retries)
+      else:
+        log.exception("relayd.main.exception")
       conn_retries += 1
     finally:
       if ws is not None:

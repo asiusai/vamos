@@ -1,8 +1,8 @@
 #!/bin/sh
-# App connection, pairing, device settings, button and LEDs, and the program socket (docs/vamosd.md).
-# User vamosd: only it (and root) reads the device root secret. Group program may use the socket.
+# App connection, pairing, device settings, button and LEDs, and the stack socket (docs/vamosd.md).
+# User vamosd: only it (and root) reads the device root secret. Group stack may use the socket.
 exec 2>&1
 install -d -o root -g root -m 0755 /run/vamos
-install -d -o vamosd -g program -m 2750 /run/vamos/vamosd
+install -d -o vamosd -g stack -m 2750 /run/vamos/vamosd
 install -d -o vamosd -g vamosd -m 0700 /var/lib/vamosd
 exec runuser -u vamosd -- /usr/bin/vamosd

@@ -18,9 +18,9 @@ BACKGROUND = {"cpuset.cpus": "0-1", "cpu.weight": "6",
               "memory.max": str(512 * 1024 * 1024), "memory.swap.max": "0", "pids.max": "512"}
 SERVICE = {"memory.max": str(128 * 1024 * 1024), "memory.oom.group": "1", "pids.max": "128"}
 # Supervisors stay outside service groups. Recovery and explicitly enabled builds
-# must also survive a background service exhausting its budget; vamosd runs app terminal sessions and software installs. A kill of the
+# must also survive a background service exhausting its budget; vamosd runs app terminal sessions and stack installs. A kill of the
 # boot firmware writer in the middle of its write leaves a device that starts in EDL.
-UNLIMITED = {"main", "vamosd", "github-runner", "agetty-ttyMSM0", "agetty-ttyAMA0",
+UNLIMITED = {"stack", "vamosd", "github-runner", "agetty-ttyMSM0", "agetty-ttyAMA0",
              "vamos-boot-commit", "vamos-hypervisor-reboot", "vamos-boot-firmware"}
 TOOL = "/usr/bin/vamos-resources"
 IONICE = "ionice"
@@ -70,7 +70,7 @@ def configure_groups() -> None:
   enable(background)
   # Empty cpuset.cpus inherits all online CPUs, including cores brought back
   # online after power saving. Never snapshot the current online mask.
-  for name in ("workload", "interactive", "main"):
+  for name in ("workload", "interactive", "stack"):
     configure(CGROUP / name, {"cpuset.cpus": "", "cpu.weight": "100"})
 
 
@@ -166,9 +166,9 @@ def main(argv=None) -> int:
   service = commands.add_parser("service")
   service.add_argument("name")
   service.add_argument("command", nargs=argparse.REMAINDER)
-  commands.add_parser("main").add_argument("command", nargs=argparse.REMAINDER)
+  commands.add_parser("stack").add_argument("command", nargs=argparse.REMAINDER)
   args = parser.parse_args(argv)
-  if args.action in ("service", "main") and not args.command:
+  if args.action in ("service", "stack") and not args.command:
     parser.error("a command is required")
   try:
     if args.action == "initialize":
@@ -185,14 +185,14 @@ def main(argv=None) -> int:
         enter(CGROUP / "interactive", os.getppid())
     else:
       healthy()
-      group = CGROUP / "main" if args.action == "main" else service_group(args.name)
-      enter(group, os.getpid(), group.parent.name == "background", args.action == "main")
+      group = CGROUP / "stack" if args.action == "stack" else service_group(args.name)
+      enter(group, os.getpid(), group.parent.name == "background", args.action == "stack")
   except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
     failure(exc)
     # Keep recovery networking and serial access available after setup failure.
     # The boot health gate refuses trial activation while this error exists.
     if args.action not in ("service", "pam-session"):
       return 1
-  if args.action in ("service", "main"):
+  if args.action in ("service", "stack"):
     os.execvp(args.command[0], args.command)
   return 0

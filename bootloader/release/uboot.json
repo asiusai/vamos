@@ -2,28 +2,28 @@
   "manifest_version": 2,
   "product": "asius-v0",
   "nor_size": 33554432,
-  "core_sha256": "f8bc8e56b6f3febedcaf5c1d2a09a9aedf7e9981a201e772b07b9fbda22c19a7",
+  "core_sha256": "f646017cf28a136f23f4bd675bea4f6c8afa2036a08a0708375711a961f6141c",
   "variants": [
     {
-      "label": "spinor-260916-stock",
+      "label": "device-three-20261202",
       "reads": [
         {
           "name": "XBL",
           "offset": 3788800,
-          "size": 5373952,
-          "sha256": "da2a10e7b5462cc9e7264aa0a1726e3b7ef407b6353db77b6c0fe677adf3ed30"
+          "size": 4780032,
+          "sha256": "a31a7b321077f60c63cd3ad97b22b60d4ebfb8c8fcfe47d7760bea6da1c5b4eb"
         },
         {
           "name": "XBL_CONFIG",
           "offset": 10080256,
           "size": 294912,
-          "sha256": "02672440ce0f163486eba9b0561ec8e6f5b52abc032df46673ee0d7dc99723a0"
+          "sha256": "1a7999ad5e0e52da13284717740e53e0ccdbb0df56ccfca12737ac631bc4425f"
         },
         {
           "name": "AOP",
           "offset": 10375168,
           "size": 262144,
-          "sha256": "cb8cb6e00ae21572b05305dae625fa64d9ca41d85bf7d07afa74b33185262abd"
+          "sha256": "f7c2ba870cbfdfbdd85dca95a20a80d001882f9dcd74d3814e66c4ed02980f3b"
         },
         {
           "name": "TZ",
@@ -35,7 +35,7 @@
           "name": "DEVCFG",
           "offset": 15355904,
           "size": 131072,
-          "sha256": "4e226ed4d68b2bfd3af3cefa262c1a1fd176985c0e1a5fcbd82384769e375147"
+          "sha256": "8ea48e97758c80dbe08393a46c62825930a4cf6ca2e335866ed749df002a2836"
         },
         {
           "name": "HYP",
@@ -65,194 +65,7 @@
           "name": "SHRM",
           "offset": 17616896,
           "size": 81920,
-          "sha256": "ef79bd1637da7d56a14b3eaec7fdfc5dddaf47388a4ebb455c6a3a0adcfbe7ec"
-        },
-        {
-          "name": "PLAT",
-          "offset": 2740224,
-          "size": 1048576,
-          "sha256": "c34b4b5fb0ce7a89c3de023eacdf7b13318cf3cad0ce5f4f7c2a836b5ee3c949"
-        }
-      ],
-      "decode": [
-        {
-          "name": "volume",
-          "source": "XBL",
-          "offset": 2267928,
-          "size": 2426194,
-          "output_size": 13807624,
-          "sha256": "6318fb42d4fa8f2e85dff345afce9fb72462c6500231c64aed2b9cbf540e8854"
-        }
-      ],
-      "copies": [
-        {
-          "source": "XBL",
-          "offset": 12288,
-          "target": 8192,
-          "size": 487424,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 499712,
-          "target": 495616,
-          "size": 49152,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 548864,
-          "target": 544768,
-          "size": 65536,
-          "xor": 0
-        },
-        {
-          "source": "volume",
-          "offset": 12771940,
-          "target": 2183192,
-          "size": 892584,
-          "xor": 90
-        },
-        {
-          "source": "TZAPPS",
-          "offset": 573440,
-          "target": 3075776,
-          "size": 151901,
-          "xor": 0
-        },
-        {
-          "source": "PLAT",
-          "offset": 40960,
-          "target": 3227677,
-          "size": 225280,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 4808704,
-          "target": 3457024,
-          "size": 155648,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 4964352,
-          "target": 3612672,
-          "size": 346012,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 5310368,
-          "target": 3960832,
-          "size": 39488,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 5349856,
-          "target": 4001792,
-          "size": 9884,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 5359744,
-          "target": 4014080,
-          "size": 10768,
-          "xor": 0
-        }
-      ],
-      "xbl": {
-        "offset": 3788800,
-        "size": 6291456
-      },
-      "devcfg": {
-        "offset": 15355904,
-        "size": 131072,
-        "edits": [
-          {
-            "offset": 4408,
-            "before": "dead3923c04b18bd6d147b1692e926328ec19ff13f593983c30b34d7919c7dd2a1e51a1b67ddfa88f7a018e7d23b8135",
-            "after": "fa3fab47f949b0fe89a8c48613c2aa4d2c1451432ba2661fe06b69d72597237e578a5c2589e392aefbfa6a88f8c5e89a"
-          },
-          {
-            "offset": 46296,
-            "before": "01000000",
-            "after": "00000000"
-          }
-        ],
-        "result_sha256": "e23b03b593ccc728d10908c40ffca7334bdafc64dc5ebee0d9d0f87b1fdbd124"
-      },
-      "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-50579f36d8dab4656d4d7fd6ddd1e8dcaaaf128d5f30f0d5f4ab00728025f564.bin",
-        "size": 4026368,
-        "sha256": "50579f36d8dab4656d4d7fd6ddd1e8dcaaaf128d5f30f0d5f4ab00728025f564"
-      },
-      "result_sha256": "0e1613d50d5b5c8c2f3993e311b3d481ab0897bcf27d7fba265de0b27788bcfa"
-    },
-    {
-      "label": "spinor-260916-uboot",
-      "reads": [
-        {
-          "name": "XBL",
-          "offset": 3788800,
-          "size": 5353472,
-          "sha256": "ead48cc5266670295c3423a22cf98aaffaf7930fbe7b82eea775503830a860c6"
-        },
-        {
-          "name": "XBL_CONFIG",
-          "offset": 10080256,
-          "size": 294912,
-          "sha256": "02672440ce0f163486eba9b0561ec8e6f5b52abc032df46673ee0d7dc99723a0"
-        },
-        {
-          "name": "AOP",
-          "offset": 10375168,
-          "size": 262144,
-          "sha256": "cb8cb6e00ae21572b05305dae625fa64d9ca41d85bf7d07afa74b33185262abd"
-        },
-        {
-          "name": "TZ",
-          "offset": 10637312,
-          "size": 4718592,
-          "sha256": "6213ff344eec93b165d4c8a37d66e16fbe27462138b134f5060e6dd7fe665a53"
-        },
-        {
-          "name": "DEVCFG",
-          "offset": 15355904,
-          "size": 131072,
-          "sha256": "4e226ed4d68b2bfd3af3cefa262c1a1fd176985c0e1a5fcbd82384769e375147"
-        },
-        {
-          "name": "HYP",
-          "offset": 15486976,
-          "size": 655360,
-          "sha256": "99c5791ac212a70e474cd7165763159ac8e993dbf5eb815b6d1608e172706b07"
-        },
-        {
-          "name": "QUP",
-          "offset": 16142336,
-          "size": 131072,
-          "sha256": "bd367607e7b7582e65539117d6ea2e78086b3cc1849020c0d072219890c8f51a"
-        },
-        {
-          "name": "TZAPPS",
-          "offset": 16273408,
-          "size": 786432,
-          "sha256": "97bce26ed8c44bd53fc393cf1528ff807c51d5f3080919bbc78641af96685644"
-        },
-        {
-          "name": "CPUCP",
-          "offset": 17092608,
-          "size": 524288,
-          "sha256": "62a56f43d0faf059c645aab4724e091c0bd687097db40e0d1b2c8d70eecb165e"
-        },
-        {
-          "name": "SHRM",
-          "offset": 17616896,
-          "size": 81920,
-          "sha256": "ef79bd1637da7d56a14b3eaec7fdfc5dddaf47388a4ebb455c6a3a0adcfbe7ec"
+          "sha256": "ff21f3749f0c1cb7d5f9e2e9004b8e6d00b1e1ff2b1b1d1490529eb687705ea0"
         },
         {
           "name": "PLAT",
@@ -316,7 +129,7 @@
           "source": "XBL",
           "offset": 3612672,
           "target": 3612672,
-          "size": 346012,
+          "size": 345916,
           "xor": 0
         },
         {
@@ -351,8 +164,8 @@
         "edits": [
           {
             "offset": 4408,
-            "before": "dead3923c04b18bd6d147b1692e926328ec19ff13f593983c30b34d7919c7dd2a1e51a1b67ddfa88f7a018e7d23b8135",
-            "after": "fa3fab47f949b0fe89a8c48613c2aa4d2c1451432ba2661fe06b69d72597237e578a5c2589e392aefbfa6a88f8c5e89a"
+            "before": "96573997261bb97bd297d3a5db0ffe58deb254908cf27b8ee46046455701d35947c73bf2063b1dbfdf4551c2e6dd55d2",
+            "after": "3a296075e6bff3a5a37e3370ff9f28e0f6af1029689bb9b0e7078ebcfdf0abebcc9c091bb36ee0dbee7f16d195faf0bb"
           },
           {
             "offset": 46296,
@@ -360,192 +173,14 @@
             "after": "00000000"
           }
         ],
-        "result_sha256": "e23b03b593ccc728d10908c40ffca7334bdafc64dc5ebee0d9d0f87b1fdbd124"
+        "result_sha256": "a32371942956368bfc988c117cd3d6c80b3e4956fc194ee10efe7a7d172a6305"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-50579f36d8dab4656d4d7fd6ddd1e8dcaaaf128d5f30f0d5f4ab00728025f564.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0.bin",
         "size": 4026368,
-        "sha256": "50579f36d8dab4656d4d7fd6ddd1e8dcaaaf128d5f30f0d5f4ab00728025f564"
+        "sha256": "96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0"
       },
-      "result_sha256": "0e1613d50d5b5c8c2f3993e311b3d481ab0897bcf27d7fba265de0b27788bcfa"
-    },
-    {
-      "label": "spinor-260916-uboot-v1",
-      "reads": [
-        {
-          "name": "XBL",
-          "offset": 3788800,
-          "size": 5353472,
-          "sha256": "7160e2b051e6e488151415139b12b7020c6358acc86e3b44eb3e29385c39fd45"
-        },
-        {
-          "name": "XBL_CONFIG",
-          "offset": 10080256,
-          "size": 294912,
-          "sha256": "02672440ce0f163486eba9b0561ec8e6f5b52abc032df46673ee0d7dc99723a0"
-        },
-        {
-          "name": "AOP",
-          "offset": 10375168,
-          "size": 262144,
-          "sha256": "cb8cb6e00ae21572b05305dae625fa64d9ca41d85bf7d07afa74b33185262abd"
-        },
-        {
-          "name": "TZ",
-          "offset": 10637312,
-          "size": 4718592,
-          "sha256": "6213ff344eec93b165d4c8a37d66e16fbe27462138b134f5060e6dd7fe665a53"
-        },
-        {
-          "name": "DEVCFG",
-          "offset": 15355904,
-          "size": 131072,
-          "sha256": "4e226ed4d68b2bfd3af3cefa262c1a1fd176985c0e1a5fcbd82384769e375147"
-        },
-        {
-          "name": "HYP",
-          "offset": 15486976,
-          "size": 655360,
-          "sha256": "99c5791ac212a70e474cd7165763159ac8e993dbf5eb815b6d1608e172706b07"
-        },
-        {
-          "name": "QUP",
-          "offset": 16142336,
-          "size": 131072,
-          "sha256": "bd367607e7b7582e65539117d6ea2e78086b3cc1849020c0d072219890c8f51a"
-        },
-        {
-          "name": "TZAPPS",
-          "offset": 16273408,
-          "size": 786432,
-          "sha256": "97bce26ed8c44bd53fc393cf1528ff807c51d5f3080919bbc78641af96685644"
-        },
-        {
-          "name": "CPUCP",
-          "offset": 17092608,
-          "size": 524288,
-          "sha256": "62a56f43d0faf059c645aab4724e091c0bd687097db40e0d1b2c8d70eecb165e"
-        },
-        {
-          "name": "SHRM",
-          "offset": 17616896,
-          "size": 81920,
-          "sha256": "ef79bd1637da7d56a14b3eaec7fdfc5dddaf47388a4ebb455c6a3a0adcfbe7ec"
-        },
-        {
-          "name": "PLAT",
-          "offset": 2740224,
-          "size": 1048576,
-          "sha256": "c34b4b5fb0ce7a89c3de023eacdf7b13318cf3cad0ce5f4f7c2a836b5ee3c949"
-        }
-      ],
-      "decode": [],
-      "copies": [
-        {
-          "source": "XBL",
-          "offset": 8192,
-          "target": 8192,
-          "size": 487424,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 495616,
-          "target": 495616,
-          "size": 49152,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 544768,
-          "target": 544768,
-          "size": 65536,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 2183192,
-          "target": 2183192,
-          "size": 892584,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 3075776,
-          "target": 3075776,
-          "size": 151901,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 3227677,
-          "target": 3227677,
-          "size": 225280,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 3457024,
-          "target": 3457024,
-          "size": 155648,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 3612672,
-          "target": 3612672,
-          "size": 346012,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 3960832,
-          "target": 3960832,
-          "size": 39488,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 4001792,
-          "target": 4001792,
-          "size": 9884,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 4014080,
-          "target": 4014080,
-          "size": 10768,
-          "xor": 0
-        }
-      ],
-      "xbl": {
-        "offset": 3788800,
-        "size": 6291456
-      },
-      "devcfg": {
-        "offset": 15355904,
-        "size": 131072,
-        "edits": [
-          {
-            "offset": 4408,
-            "before": "dead3923c04b18bd6d147b1692e926328ec19ff13f593983c30b34d7919c7dd2a1e51a1b67ddfa88f7a018e7d23b8135",
-            "after": "fa3fab47f949b0fe89a8c48613c2aa4d2c1451432ba2661fe06b69d72597237e578a5c2589e392aefbfa6a88f8c5e89a"
-          },
-          {
-            "offset": 46296,
-            "before": "01000000",
-            "after": "00000000"
-          }
-        ],
-        "result_sha256": "e23b03b593ccc728d10908c40ffca7334bdafc64dc5ebee0d9d0f87b1fdbd124"
-      },
-      "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-50579f36d8dab4656d4d7fd6ddd1e8dcaaaf128d5f30f0d5f4ab00728025f564.bin",
-        "size": 4026368,
-        "sha256": "50579f36d8dab4656d4d7fd6ddd1e8dcaaaf128d5f30f0d5f4ab00728025f564"
-      },
-      "result_sha256": "0e1613d50d5b5c8c2f3993e311b3d481ab0897bcf27d7fba265de0b27788bcfa"
+      "result_sha256": "634fb4e4558fadb3cf95b4a12745b53420eb3b583cedda46a5bc77e432cf0d78"
     },
     {
       "label": "spinor-260120-stock",
@@ -728,189 +363,11 @@
         "result_sha256": "a32371942956368bfc988c117cd3d6c80b3e4956fc194ee10efe7a7d172a6305"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-c81dfa7c1eb52671956f9efdb9f980ba189bd2ec16a6304162254f2ddd54bfc9.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0.bin",
         "size": 4026368,
-        "sha256": "c81dfa7c1eb52671956f9efdb9f980ba189bd2ec16a6304162254f2ddd54bfc9"
+        "sha256": "96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0"
       },
-      "result_sha256": "551a0d971479f1b90faa6b93086325f70c1be2a41cce59a57a03927bd76a8664"
-    },
-    {
-      "label": "spinor-260120-uboot-v1",
-      "reads": [
-        {
-          "name": "XBL",
-          "offset": 3788800,
-          "size": 4780032,
-          "sha256": "e0cd48069e1e233acbfb76f0d98b455d5a654c14f0ebb8fd3d59020f825e875b"
-        },
-        {
-          "name": "XBL_CONFIG",
-          "offset": 10080256,
-          "size": 294912,
-          "sha256": "1a7999ad5e0e52da13284717740e53e0ccdbb0df56ccfca12737ac631bc4425f"
-        },
-        {
-          "name": "AOP",
-          "offset": 10375168,
-          "size": 262144,
-          "sha256": "f7c2ba870cbfdfbdd85dca95a20a80d001882f9dcd74d3814e66c4ed02980f3b"
-        },
-        {
-          "name": "TZ",
-          "offset": 10637312,
-          "size": 4718592,
-          "sha256": "6213ff344eec93b165d4c8a37d66e16fbe27462138b134f5060e6dd7fe665a53"
-        },
-        {
-          "name": "DEVCFG",
-          "offset": 15355904,
-          "size": 131072,
-          "sha256": "8ea48e97758c80dbe08393a46c62825930a4cf6ca2e335866ed749df002a2836"
-        },
-        {
-          "name": "HYP",
-          "offset": 15486976,
-          "size": 655360,
-          "sha256": "99c5791ac212a70e474cd7165763159ac8e993dbf5eb815b6d1608e172706b07"
-        },
-        {
-          "name": "QUP",
-          "offset": 16142336,
-          "size": 131072,
-          "sha256": "bd367607e7b7582e65539117d6ea2e78086b3cc1849020c0d072219890c8f51a"
-        },
-        {
-          "name": "TZAPPS",
-          "offset": 16273408,
-          "size": 786432,
-          "sha256": "97bce26ed8c44bd53fc393cf1528ff807c51d5f3080919bbc78641af96685644"
-        },
-        {
-          "name": "CPUCP",
-          "offset": 17092608,
-          "size": 524288,
-          "sha256": "62a56f43d0faf059c645aab4724e091c0bd687097db40e0d1b2c8d70eecb165e"
-        },
-        {
-          "name": "SHRM",
-          "offset": 17616896,
-          "size": 81920,
-          "sha256": "ff21f3749f0c1cb7d5f9e2e9004b8e6d00b1e1ff2b1b1d1490529eb687705ea0"
-        },
-        {
-          "name": "PLAT",
-          "offset": 2740224,
-          "size": 1048576,
-          "sha256": "c34b4b5fb0ce7a89c3de023eacdf7b13318cf3cad0ce5f4f7c2a836b5ee3c949"
-        }
-      ],
-      "decode": [],
-      "copies": [
-        {
-          "source": "XBL",
-          "offset": 8192,
-          "target": 8192,
-          "size": 487424,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 495616,
-          "target": 495616,
-          "size": 49152,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 544768,
-          "target": 544768,
-          "size": 65536,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 2183192,
-          "target": 2183192,
-          "size": 892584,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 3075776,
-          "target": 3075776,
-          "size": 151901,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 3227677,
-          "target": 3227677,
-          "size": 225280,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 3457024,
-          "target": 3457024,
-          "size": 155648,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 3612672,
-          "target": 3612672,
-          "size": 345916,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 3960832,
-          "target": 3960832,
-          "size": 39488,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 4001792,
-          "target": 4001792,
-          "size": 9884,
-          "xor": 0
-        },
-        {
-          "source": "XBL",
-          "offset": 4014080,
-          "target": 4014080,
-          "size": 10768,
-          "xor": 0
-        }
-      ],
-      "xbl": {
-        "offset": 3788800,
-        "size": 6291456
-      },
-      "devcfg": {
-        "offset": 15355904,
-        "size": 131072,
-        "edits": [
-          {
-            "offset": 4408,
-            "before": "96573997261bb97bd297d3a5db0ffe58deb254908cf27b8ee46046455701d35947c73bf2063b1dbfdf4551c2e6dd55d2",
-            "after": "3a296075e6bff3a5a37e3370ff9f28e0f6af1029689bb9b0e7078ebcfdf0abebcc9c091bb36ee0dbee7f16d195faf0bb"
-          },
-          {
-            "offset": 46296,
-            "before": "01000000",
-            "after": "00000000"
-          }
-        ],
-        "result_sha256": "a32371942956368bfc988c117cd3d6c80b3e4956fc194ee10efe7a7d172a6305"
-      },
-      "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-c81dfa7c1eb52671956f9efdb9f980ba189bd2ec16a6304162254f2ddd54bfc9.bin",
-        "size": 4026368,
-        "sha256": "c81dfa7c1eb52671956f9efdb9f980ba189bd2ec16a6304162254f2ddd54bfc9"
-      },
-      "result_sha256": "551a0d971479f1b90faa6b93086325f70c1be2a41cce59a57a03927bd76a8664"
+      "result_sha256": "634fb4e4558fadb3cf95b4a12745b53420eb3b583cedda46a5bc77e432cf0d78"
     },
     {
       "label": "spinor-260120-uboot-local-1",
@@ -1084,11 +541,732 @@
         "result_sha256": "a32371942956368bfc988c117cd3d6c80b3e4956fc194ee10efe7a7d172a6305"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-c81dfa7c1eb52671956f9efdb9f980ba189bd2ec16a6304162254f2ddd54bfc9.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0.bin",
         "size": 4026368,
-        "sha256": "c81dfa7c1eb52671956f9efdb9f980ba189bd2ec16a6304162254f2ddd54bfc9"
+        "sha256": "96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0"
       },
-      "result_sha256": "551a0d971479f1b90faa6b93086325f70c1be2a41cce59a57a03927bd76a8664"
+      "result_sha256": "634fb4e4558fadb3cf95b4a12745b53420eb3b583cedda46a5bc77e432cf0d78"
+    },
+    {
+      "label": "spinor-260120-uboot-v1",
+      "reads": [
+        {
+          "name": "XBL",
+          "offset": 3788800,
+          "size": 4780032,
+          "sha256": "e0cd48069e1e233acbfb76f0d98b455d5a654c14f0ebb8fd3d59020f825e875b"
+        },
+        {
+          "name": "XBL_CONFIG",
+          "offset": 10080256,
+          "size": 294912,
+          "sha256": "1a7999ad5e0e52da13284717740e53e0ccdbb0df56ccfca12737ac631bc4425f"
+        },
+        {
+          "name": "AOP",
+          "offset": 10375168,
+          "size": 262144,
+          "sha256": "f7c2ba870cbfdfbdd85dca95a20a80d001882f9dcd74d3814e66c4ed02980f3b"
+        },
+        {
+          "name": "TZ",
+          "offset": 10637312,
+          "size": 4718592,
+          "sha256": "6213ff344eec93b165d4c8a37d66e16fbe27462138b134f5060e6dd7fe665a53"
+        },
+        {
+          "name": "DEVCFG",
+          "offset": 15355904,
+          "size": 131072,
+          "sha256": "8ea48e97758c80dbe08393a46c62825930a4cf6ca2e335866ed749df002a2836"
+        },
+        {
+          "name": "HYP",
+          "offset": 15486976,
+          "size": 655360,
+          "sha256": "99c5791ac212a70e474cd7165763159ac8e993dbf5eb815b6d1608e172706b07"
+        },
+        {
+          "name": "QUP",
+          "offset": 16142336,
+          "size": 131072,
+          "sha256": "bd367607e7b7582e65539117d6ea2e78086b3cc1849020c0d072219890c8f51a"
+        },
+        {
+          "name": "TZAPPS",
+          "offset": 16273408,
+          "size": 786432,
+          "sha256": "97bce26ed8c44bd53fc393cf1528ff807c51d5f3080919bbc78641af96685644"
+        },
+        {
+          "name": "CPUCP",
+          "offset": 17092608,
+          "size": 524288,
+          "sha256": "62a56f43d0faf059c645aab4724e091c0bd687097db40e0d1b2c8d70eecb165e"
+        },
+        {
+          "name": "SHRM",
+          "offset": 17616896,
+          "size": 81920,
+          "sha256": "ff21f3749f0c1cb7d5f9e2e9004b8e6d00b1e1ff2b1b1d1490529eb687705ea0"
+        },
+        {
+          "name": "PLAT",
+          "offset": 2740224,
+          "size": 1048576,
+          "sha256": "c34b4b5fb0ce7a89c3de023eacdf7b13318cf3cad0ce5f4f7c2a836b5ee3c949"
+        }
+      ],
+      "decode": [],
+      "copies": [
+        {
+          "source": "XBL",
+          "offset": 8192,
+          "target": 8192,
+          "size": 487424,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 495616,
+          "target": 495616,
+          "size": 49152,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 544768,
+          "target": 544768,
+          "size": 65536,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 2183192,
+          "target": 2183192,
+          "size": 892584,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3075776,
+          "target": 3075776,
+          "size": 151901,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3227677,
+          "target": 3227677,
+          "size": 225280,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3457024,
+          "target": 3457024,
+          "size": 155648,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3612672,
+          "target": 3612672,
+          "size": 345916,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3960832,
+          "target": 3960832,
+          "size": 39488,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 4001792,
+          "target": 4001792,
+          "size": 9884,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 4014080,
+          "target": 4014080,
+          "size": 10768,
+          "xor": 0
+        }
+      ],
+      "xbl": {
+        "offset": 3788800,
+        "size": 6291456
+      },
+      "devcfg": {
+        "offset": 15355904,
+        "size": 131072,
+        "edits": [
+          {
+            "offset": 4408,
+            "before": "96573997261bb97bd297d3a5db0ffe58deb254908cf27b8ee46046455701d35947c73bf2063b1dbfdf4551c2e6dd55d2",
+            "after": "3a296075e6bff3a5a37e3370ff9f28e0f6af1029689bb9b0e7078ebcfdf0abebcc9c091bb36ee0dbee7f16d195faf0bb"
+          },
+          {
+            "offset": 46296,
+            "before": "01000000",
+            "after": "00000000"
+          }
+        ],
+        "result_sha256": "a32371942956368bfc988c117cd3d6c80b3e4956fc194ee10efe7a7d172a6305"
+      },
+      "template": {
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0.bin",
+        "size": 4026368,
+        "sha256": "96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0"
+      },
+      "result_sha256": "634fb4e4558fadb3cf95b4a12745b53420eb3b583cedda46a5bc77e432cf0d78"
+    },
+    {
+      "label": "spinor-260916-stock",
+      "reads": [
+        {
+          "name": "XBL",
+          "offset": 3788800,
+          "size": 5373952,
+          "sha256": "da2a10e7b5462cc9e7264aa0a1726e3b7ef407b6353db77b6c0fe677adf3ed30"
+        },
+        {
+          "name": "XBL_CONFIG",
+          "offset": 10080256,
+          "size": 294912,
+          "sha256": "02672440ce0f163486eba9b0561ec8e6f5b52abc032df46673ee0d7dc99723a0"
+        },
+        {
+          "name": "AOP",
+          "offset": 10375168,
+          "size": 262144,
+          "sha256": "cb8cb6e00ae21572b05305dae625fa64d9ca41d85bf7d07afa74b33185262abd"
+        },
+        {
+          "name": "TZ",
+          "offset": 10637312,
+          "size": 4718592,
+          "sha256": "6213ff344eec93b165d4c8a37d66e16fbe27462138b134f5060e6dd7fe665a53"
+        },
+        {
+          "name": "DEVCFG",
+          "offset": 15355904,
+          "size": 131072,
+          "sha256": "4e226ed4d68b2bfd3af3cefa262c1a1fd176985c0e1a5fcbd82384769e375147"
+        },
+        {
+          "name": "HYP",
+          "offset": 15486976,
+          "size": 655360,
+          "sha256": "99c5791ac212a70e474cd7165763159ac8e993dbf5eb815b6d1608e172706b07"
+        },
+        {
+          "name": "QUP",
+          "offset": 16142336,
+          "size": 131072,
+          "sha256": "bd367607e7b7582e65539117d6ea2e78086b3cc1849020c0d072219890c8f51a"
+        },
+        {
+          "name": "TZAPPS",
+          "offset": 16273408,
+          "size": 786432,
+          "sha256": "97bce26ed8c44bd53fc393cf1528ff807c51d5f3080919bbc78641af96685644"
+        },
+        {
+          "name": "CPUCP",
+          "offset": 17092608,
+          "size": 524288,
+          "sha256": "62a56f43d0faf059c645aab4724e091c0bd687097db40e0d1b2c8d70eecb165e"
+        },
+        {
+          "name": "SHRM",
+          "offset": 17616896,
+          "size": 81920,
+          "sha256": "ef79bd1637da7d56a14b3eaec7fdfc5dddaf47388a4ebb455c6a3a0adcfbe7ec"
+        },
+        {
+          "name": "PLAT",
+          "offset": 2740224,
+          "size": 1048576,
+          "sha256": "c34b4b5fb0ce7a89c3de023eacdf7b13318cf3cad0ce5f4f7c2a836b5ee3c949"
+        }
+      ],
+      "decode": [
+        {
+          "name": "volume",
+          "source": "XBL",
+          "offset": 2267928,
+          "size": 2426194,
+          "output_size": 13807624,
+          "sha256": "6318fb42d4fa8f2e85dff345afce9fb72462c6500231c64aed2b9cbf540e8854"
+        }
+      ],
+      "copies": [
+        {
+          "source": "XBL",
+          "offset": 12288,
+          "target": 8192,
+          "size": 487424,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 499712,
+          "target": 495616,
+          "size": 49152,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 548864,
+          "target": 544768,
+          "size": 65536,
+          "xor": 0
+        },
+        {
+          "source": "volume",
+          "offset": 12771940,
+          "target": 2183192,
+          "size": 892584,
+          "xor": 90
+        },
+        {
+          "source": "TZAPPS",
+          "offset": 573440,
+          "target": 3075776,
+          "size": 151901,
+          "xor": 0
+        },
+        {
+          "source": "PLAT",
+          "offset": 40960,
+          "target": 3227677,
+          "size": 225280,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 4808704,
+          "target": 3457024,
+          "size": 155648,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 4964352,
+          "target": 3612672,
+          "size": 346012,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 5310368,
+          "target": 3960832,
+          "size": 39488,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 5349856,
+          "target": 4001792,
+          "size": 9884,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 5359744,
+          "target": 4014080,
+          "size": 10768,
+          "xor": 0
+        }
+      ],
+      "xbl": {
+        "offset": 3788800,
+        "size": 6291456
+      },
+      "devcfg": {
+        "offset": 15355904,
+        "size": 131072,
+        "edits": [
+          {
+            "offset": 4408,
+            "before": "dead3923c04b18bd6d147b1692e926328ec19ff13f593983c30b34d7919c7dd2a1e51a1b67ddfa88f7a018e7d23b8135",
+            "after": "fa3fab47f949b0fe89a8c48613c2aa4d2c1451432ba2661fe06b69d72597237e578a5c2589e392aefbfa6a88f8c5e89a"
+          },
+          {
+            "offset": 46296,
+            "before": "01000000",
+            "after": "00000000"
+          }
+        ],
+        "result_sha256": "e23b03b593ccc728d10908c40ffca7334bdafc64dc5ebee0d9d0f87b1fdbd124"
+      },
+      "template": {
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-0ff618348d0682f8ed73fc6275e51222b625a26dac71450f839f563e93219041.bin",
+        "size": 4026368,
+        "sha256": "0ff618348d0682f8ed73fc6275e51222b625a26dac71450f839f563e93219041"
+      },
+      "result_sha256": "018ca5f687f0093ca115ead726d7f1b5aa6ce76efcd3c8834bc63995f12e66ef"
+    },
+    {
+      "label": "spinor-260916-uboot",
+      "reads": [
+        {
+          "name": "XBL",
+          "offset": 3788800,
+          "size": 5353472,
+          "sha256": "ead48cc5266670295c3423a22cf98aaffaf7930fbe7b82eea775503830a860c6"
+        },
+        {
+          "name": "XBL_CONFIG",
+          "offset": 10080256,
+          "size": 294912,
+          "sha256": "02672440ce0f163486eba9b0561ec8e6f5b52abc032df46673ee0d7dc99723a0"
+        },
+        {
+          "name": "AOP",
+          "offset": 10375168,
+          "size": 262144,
+          "sha256": "cb8cb6e00ae21572b05305dae625fa64d9ca41d85bf7d07afa74b33185262abd"
+        },
+        {
+          "name": "TZ",
+          "offset": 10637312,
+          "size": 4718592,
+          "sha256": "6213ff344eec93b165d4c8a37d66e16fbe27462138b134f5060e6dd7fe665a53"
+        },
+        {
+          "name": "DEVCFG",
+          "offset": 15355904,
+          "size": 131072,
+          "sha256": "4e226ed4d68b2bfd3af3cefa262c1a1fd176985c0e1a5fcbd82384769e375147"
+        },
+        {
+          "name": "HYP",
+          "offset": 15486976,
+          "size": 655360,
+          "sha256": "99c5791ac212a70e474cd7165763159ac8e993dbf5eb815b6d1608e172706b07"
+        },
+        {
+          "name": "QUP",
+          "offset": 16142336,
+          "size": 131072,
+          "sha256": "bd367607e7b7582e65539117d6ea2e78086b3cc1849020c0d072219890c8f51a"
+        },
+        {
+          "name": "TZAPPS",
+          "offset": 16273408,
+          "size": 786432,
+          "sha256": "97bce26ed8c44bd53fc393cf1528ff807c51d5f3080919bbc78641af96685644"
+        },
+        {
+          "name": "CPUCP",
+          "offset": 17092608,
+          "size": 524288,
+          "sha256": "62a56f43d0faf059c645aab4724e091c0bd687097db40e0d1b2c8d70eecb165e"
+        },
+        {
+          "name": "SHRM",
+          "offset": 17616896,
+          "size": 81920,
+          "sha256": "ef79bd1637da7d56a14b3eaec7fdfc5dddaf47388a4ebb455c6a3a0adcfbe7ec"
+        },
+        {
+          "name": "PLAT",
+          "offset": 2740224,
+          "size": 1048576,
+          "sha256": "c34b4b5fb0ce7a89c3de023eacdf7b13318cf3cad0ce5f4f7c2a836b5ee3c949"
+        }
+      ],
+      "decode": [],
+      "copies": [
+        {
+          "source": "XBL",
+          "offset": 8192,
+          "target": 8192,
+          "size": 487424,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 495616,
+          "target": 495616,
+          "size": 49152,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 544768,
+          "target": 544768,
+          "size": 65536,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 2183192,
+          "target": 2183192,
+          "size": 892584,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3075776,
+          "target": 3075776,
+          "size": 151901,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3227677,
+          "target": 3227677,
+          "size": 225280,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3457024,
+          "target": 3457024,
+          "size": 155648,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3612672,
+          "target": 3612672,
+          "size": 346012,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3960832,
+          "target": 3960832,
+          "size": 39488,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 4001792,
+          "target": 4001792,
+          "size": 9884,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 4014080,
+          "target": 4014080,
+          "size": 10768,
+          "xor": 0
+        }
+      ],
+      "xbl": {
+        "offset": 3788800,
+        "size": 6291456
+      },
+      "devcfg": {
+        "offset": 15355904,
+        "size": 131072,
+        "edits": [
+          {
+            "offset": 4408,
+            "before": "dead3923c04b18bd6d147b1692e926328ec19ff13f593983c30b34d7919c7dd2a1e51a1b67ddfa88f7a018e7d23b8135",
+            "after": "fa3fab47f949b0fe89a8c48613c2aa4d2c1451432ba2661fe06b69d72597237e578a5c2589e392aefbfa6a88f8c5e89a"
+          },
+          {
+            "offset": 46296,
+            "before": "01000000",
+            "after": "00000000"
+          }
+        ],
+        "result_sha256": "e23b03b593ccc728d10908c40ffca7334bdafc64dc5ebee0d9d0f87b1fdbd124"
+      },
+      "template": {
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-0ff618348d0682f8ed73fc6275e51222b625a26dac71450f839f563e93219041.bin",
+        "size": 4026368,
+        "sha256": "0ff618348d0682f8ed73fc6275e51222b625a26dac71450f839f563e93219041"
+      },
+      "result_sha256": "018ca5f687f0093ca115ead726d7f1b5aa6ce76efcd3c8834bc63995f12e66ef"
+    },
+    {
+      "label": "spinor-260916-uboot-v1",
+      "reads": [
+        {
+          "name": "XBL",
+          "offset": 3788800,
+          "size": 5353472,
+          "sha256": "7160e2b051e6e488151415139b12b7020c6358acc86e3b44eb3e29385c39fd45"
+        },
+        {
+          "name": "XBL_CONFIG",
+          "offset": 10080256,
+          "size": 294912,
+          "sha256": "02672440ce0f163486eba9b0561ec8e6f5b52abc032df46673ee0d7dc99723a0"
+        },
+        {
+          "name": "AOP",
+          "offset": 10375168,
+          "size": 262144,
+          "sha256": "cb8cb6e00ae21572b05305dae625fa64d9ca41d85bf7d07afa74b33185262abd"
+        },
+        {
+          "name": "TZ",
+          "offset": 10637312,
+          "size": 4718592,
+          "sha256": "6213ff344eec93b165d4c8a37d66e16fbe27462138b134f5060e6dd7fe665a53"
+        },
+        {
+          "name": "DEVCFG",
+          "offset": 15355904,
+          "size": 131072,
+          "sha256": "4e226ed4d68b2bfd3af3cefa262c1a1fd176985c0e1a5fcbd82384769e375147"
+        },
+        {
+          "name": "HYP",
+          "offset": 15486976,
+          "size": 655360,
+          "sha256": "99c5791ac212a70e474cd7165763159ac8e993dbf5eb815b6d1608e172706b07"
+        },
+        {
+          "name": "QUP",
+          "offset": 16142336,
+          "size": 131072,
+          "sha256": "bd367607e7b7582e65539117d6ea2e78086b3cc1849020c0d072219890c8f51a"
+        },
+        {
+          "name": "TZAPPS",
+          "offset": 16273408,
+          "size": 786432,
+          "sha256": "97bce26ed8c44bd53fc393cf1528ff807c51d5f3080919bbc78641af96685644"
+        },
+        {
+          "name": "CPUCP",
+          "offset": 17092608,
+          "size": 524288,
+          "sha256": "62a56f43d0faf059c645aab4724e091c0bd687097db40e0d1b2c8d70eecb165e"
+        },
+        {
+          "name": "SHRM",
+          "offset": 17616896,
+          "size": 81920,
+          "sha256": "ef79bd1637da7d56a14b3eaec7fdfc5dddaf47388a4ebb455c6a3a0adcfbe7ec"
+        },
+        {
+          "name": "PLAT",
+          "offset": 2740224,
+          "size": 1048576,
+          "sha256": "c34b4b5fb0ce7a89c3de023eacdf7b13318cf3cad0ce5f4f7c2a836b5ee3c949"
+        }
+      ],
+      "decode": [],
+      "copies": [
+        {
+          "source": "XBL",
+          "offset": 8192,
+          "target": 8192,
+          "size": 487424,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 495616,
+          "target": 495616,
+          "size": 49152,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 544768,
+          "target": 544768,
+          "size": 65536,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 2183192,
+          "target": 2183192,
+          "size": 892584,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3075776,
+          "target": 3075776,
+          "size": 151901,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3227677,
+          "target": 3227677,
+          "size": 225280,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3457024,
+          "target": 3457024,
+          "size": 155648,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3612672,
+          "target": 3612672,
+          "size": 346012,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 3960832,
+          "target": 3960832,
+          "size": 39488,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 4001792,
+          "target": 4001792,
+          "size": 9884,
+          "xor": 0
+        },
+        {
+          "source": "XBL",
+          "offset": 4014080,
+          "target": 4014080,
+          "size": 10768,
+          "xor": 0
+        }
+      ],
+      "xbl": {
+        "offset": 3788800,
+        "size": 6291456
+      },
+      "devcfg": {
+        "offset": 15355904,
+        "size": 131072,
+        "edits": [
+          {
+            "offset": 4408,
+            "before": "dead3923c04b18bd6d147b1692e926328ec19ff13f593983c30b34d7919c7dd2a1e51a1b67ddfa88f7a018e7d23b8135",
+            "after": "fa3fab47f949b0fe89a8c48613c2aa4d2c1451432ba2661fe06b69d72597237e578a5c2589e392aefbfa6a88f8c5e89a"
+          },
+          {
+            "offset": 46296,
+            "before": "01000000",
+            "after": "00000000"
+          }
+        ],
+        "result_sha256": "e23b03b593ccc728d10908c40ffca7334bdafc64dc5ebee0d9d0f87b1fdbd124"
+      },
+      "template": {
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-0ff618348d0682f8ed73fc6275e51222b625a26dac71450f839f563e93219041.bin",
+        "size": 4026368,
+        "sha256": "0ff618348d0682f8ed73fc6275e51222b625a26dac71450f839f563e93219041"
+      },
+      "result_sha256": "018ca5f687f0093ca115ead726d7f1b5aa6ce76efcd3c8834bc63995f12e66ef"
     }
   ]
 }

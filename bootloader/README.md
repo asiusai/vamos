@@ -157,13 +157,19 @@ trigger it. The probe detects host traffic, not a particular computer identity.
 The probe driver has no-op reset, suspend, and resume callbacks: DWC3 calls them without a NULL check.
 The host resets the bus again after the refused request. Without them U-Boot jumped to address 0 and the board
 reset in a loop instead of entering EDL. The probe also stops all USB work before its console line.
+After it sees the host, a started probe handles no more USB events. The host retries the refused request while
+storage and the boot files load; a second stall gave back a stale ep0 request in DWC3 (`list_del` of NULL,
+`Synchronous Abort`). The CPU reset after it is a PMIC hard reset.
 
-EDL entered from U-Boot ends after about 3 s on the bench `c75af62d`, and hardware EDL after about 14 s:
-the board holds the power key (KPDPWR), and the PMIC resets it (`PM: xVdd reset. keypad S3`).
-Linux turns that reset off at start (kernel patch 0059), and the PMIC keeps the setting across the EDL reset,
-so EDL requested from Linux (`reboot-edl`, `dragon.py edl --software-only`) stays up. A 3 s session is enough
-for `dragon.py normal`. For a longer session, boot Linux first, or write in sessions shorter than the limit.
-U-Boot cannot turn the reset off itself: its SPMI write at EL1 under the hypervisor resets the board.
+The bench `c75af62d` holds the power key (KPDPWR, `PON_RT_STS` 0x1310 = 0x90, also with openpilot stopped).
+XBL arms the KPDPWR S2 reset at each boot, also after a warm reset. The PMIC then resets the board about 13 s
+after XBL (`PM: Reset by PWR key S2`), and hardware EDL after about 14 s (`PM: xVdd reset. keypad S3`).
+Linux turns these resets off at start (kernel patch 0059). U-Boot and EDL keep them, also after `reboot-edl`.
+The PC enumerates EDL about 7 to 9 s after XBL, so a session has about 3 s: enough for `dragon.py normal`
+(start it when `lsusb -d 05c6:9008` succeeds), not for `vamos flash`. On the bench, install builds with
+`vamos-update local` and use `factory-reset` for a new-device state, or write in sessions shorter than the limit.
+U-Boot cannot turn the reset off itself: its SPMI write at EL1 under the hypervisor resets the board (tested again
+2026-12-16: the board resets before the U-Boot banner).
 
 To boot Linux while leaving the PC cable attached, use `./dragon.py normal`
 from EDL, or `./dragon.py normal --storage ufs` for a UFS module. The command

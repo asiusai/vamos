@@ -1,4 +1,4 @@
-"""vamosd: program socket, busy lock, method routing, live state, and software install. Runs on the host."""
+"""vamosd: program socket, busy lock, method routing, live state, and stack install. Runs on the host."""
 import json
 import os
 import socket
@@ -16,7 +16,7 @@ os.environ["VAMOS_DATA"] = str(ROOT / "data")
 os.environ["VAMOSD_RUN"] = str(ROOT / "run")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "userspace/root/usr/lib"))
 
-from vamos.vamosd import leds, methods, pairing_invitation, relayd, software, speech  # noqa: E402
+from vamos.vamosd import leds, methods, pairing_invitation, relayd, speech, stack  # noqa: E402
 from vamos.vamosd.program import Program  # noqa: E402
 from vamos.vamosd.pqc import RootIdentity  # noqa: E402
 from vamos.vamosd.session import b64  # noqa: E402
@@ -76,7 +76,7 @@ class ProgramSocketTest(unittest.TestCase):
     self.fake = FakeProgram(self.bridge.path)
     self.patch = mock.patch.multiple("vamos.vamosd.methods", program=self.bridge)
     self.patch.start()
-    self.patches = [mock.patch("vamos.vamosd.software.program", self.bridge), mock.patch("vamos.vamosd.pairing_mode.program", self.bridge)]
+    self.patches = [mock.patch("vamos.vamosd.stack.program", self.bridge), mock.patch("vamos.vamosd.pairing_mode.program", self.bridge)]
     for patch in self.patches:
       patch.start()
 
@@ -105,26 +105,28 @@ class ProgramSocketTest(unittest.TestCase):
     self.assertEqual(message["role"], "write")
     capabilities = call("app", "getCapabilities")["result"]
     self.assertEqual(capabilities["role"], "write")
-    self.assertEqual(capabilities["program"]["methods"], ["getParams", "startStream"])
+    self.assertNotIn("program", capabilities)
+    self.assertEqual(capabilities["stack"], {"name": "demo", "version": "1", "methods": ["getParams", "startStream"]})
     self.assertIn("getSettings", capabilities["os"]["methods"])
     self.assertIn("setSettings", capabilities["os"]["methods"])
     self.assertNotIn("getParams", capabilities["os"]["methods"])
 
   def test_read_role(self):
-    self.fake.hello({"name": "demo", "methods": ["setNavDestination", "saveParams"], "readMethods": ["setNavDestination"]})
-    wait_for(lambda: self.bridge.provides("saveParams"))
+    self.fake.hello({"name": "demo", "methods": ["setNavigationDestination", "setParams"], "readMethods": ["setNavigationDestination"]})
+    wait_for(lambda: self.bridge.provides("setParams"))
     capabilities = call("screen", "getCapabilities")["result"]
     self.assertEqual(capabilities["role"], "read")
-    self.assertEqual(capabilities["program"]["methods"], ["setNavDestination"])
+    self.assertNotIn("program", capabilities)
+    self.assertEqual(capabilities["stack"], {"name": "demo", "version": "", "methods": ["setNavigationDestination"]})
     self.assertEqual(sorted(capabilities["os"]["methods"]), sorted(methods.READ_METHODS))
-    for method, params in (("saveParams", {"params": {}}), ("getPairingUrl", {"role": "read"}), ("setSettings", {"settings": {"SshEnabled": True}}),
-                           ("factoryReset", None), ("installSoftware", {"url": "a/b"}), ("removeAuthorizedPeer", {"publicKey": "x"})):
+    for method, params in (("setParams", {"params": {}}), ("getPairingUrl", {"role": "read"}), ("setSettings", {"settings": {"SshEnabled": True}}),
+                           ("factoryReset", None), ("installStack", {"url": "a/b"}), ("removeAuthorizedPeer", {"publicKey": "x"})):
       self.assertEqual(call("screen", method, params)["error"]["code"], -32005, method)
     reply = {}
-    caller = threading.Thread(target=lambda: reply.update(call("screen", "setNavDestination", {"latitude": 1})))
+    caller = threading.Thread(target=lambda: reply.update(call("screen", "setNavigationDestination", {"destination": {"latitude": 1}})))
     caller.start()
     message = self.fake.receive()
-    self.assertEqual((message["method"], message["sender"], message["role"]), ("setNavDestination", "screen", "read"))
+    self.assertEqual((message["method"], message["sender"], message["role"]), ("setNavigationDestination", "screen", "read"))
     self.fake.send({"type": "result", "id": message["id"], "result": None})
     caller.join(3)
     self.assertIn("result", reply)
@@ -158,7 +160,7 @@ class ProgramSocketTest(unittest.TestCase):
     self.assertEqual(reply["error"], {"code": -32001, "message": "Device is busy: engaged", "data": {"reason": "engaged"}})
     reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 3, "method": "setSettings", "params": {"settings": {"SshEnabled": True}}})
     self.assertEqual(reply["error"]["code"], -32001)
-    reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 2, "method": "uninstallSoftware"})
+    reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 2, "method": "uninstallStack"})
     self.assertEqual(reply["error"]["code"], -32001)
     self.fake.close()
     wait_for(lambda: self.bridge.busy() is None and not self.bridge.busy_path.exists())
@@ -170,7 +172,8 @@ class ProgramSocketTest(unittest.TestCase):
     wait_for(lambda: self.bridge.leds() is not None and self.bridge.state())
     snapshot = methods.live_snapshot()
     self.assertEqual(snapshot["services"], {"a": 1})
-    self.assertEqual(snapshot["program"]["name"], "demo")
+    self.assertNotIn("program", snapshot)
+    self.assertEqual(snapshot["stack"], {"name": "demo", "version": ""})
     # Program params and agent settings stay apart.
     self.assertEqual(snapshot["params"], {"IsMetric": True})
     self.assertIn("SshEnabled", snapshot["settings"])
@@ -194,6 +197,22 @@ class ProgramSocketTest(unittest.TestCase):
     self.fake.send({"type": "result", "id": message["id"], "result": {"IsMetric": True}})
     caller.join(3)
     self.assertEqual(out["result"], {"IsMetric": True})
+
+  def test_stack_capabilities_and_live_state_variants(self):
+    # Neither installed nor running
+    self.assertIsNone(call("app", "getCapabilities")["result"]["stack"])
+    self.assertIsNone(methods.live_snapshot()["stack"])
+    # Installed only
+    installed = {"url": "https://github.com/asiusai/openpilot", "branch": "master", "path": "/data/openpilot", "installedAt": 1700000000}
+    with mock.patch.object(stack, "installed", return_value=installed):
+      self.assertEqual(call("app", "getCapabilities")["result"]["stack"], {**installed, "name": None, "version": None, "methods": []})
+      self.assertEqual(methods.live_snapshot()["stack"], {**installed, "name": None, "version": None})
+      # Installed + running
+      self.fake.hello({"name": "openpilot", "version": "0.10", "methods": ["startStream"]})
+      wait_for(lambda: self.bridge.provides("startStream"))
+      self.assertEqual(call("app", "getCapabilities")["result"]["stack"],
+                       {**installed, "name": "openpilot", "version": "0.10", "methods": ["startStream"]})
+      self.assertEqual(methods.live_snapshot()["stack"], {**installed, "name": "openpilot", "version": "0.10"})
 
   def test_button_events(self):
     self.fake.hello({"name": "demo", "methods": []})
@@ -267,7 +286,7 @@ class RouteTest(unittest.TestCase):
     self.assertEqual(reply["error"]["code"], -32601)
 
   def test_params_need_a_program(self):
-    reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "saveParams", "params": {"params": {"IsMetric": True}}})
+    reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "setParams", "params": {"params": {"IsMetric": True}}})
     self.assertEqual(reply["error"]["code"], -32601)
 
   def test_settings(self):
@@ -546,16 +565,16 @@ class RegistrationTest(unittest.TestCase):
     self.assertIsNotNone(methods.os_version())
 
 
-class SoftwareTest(unittest.TestCase):
+class StackTest(unittest.TestCase):
   def setUp(self):
     self.data = Path(tempfile.mkdtemp(prefix="data.", dir=ROOT))
     self.patches = [
-      mock.patch.object(software, "DATA", self.data),
-      mock.patch.object(software, "LAUNCH", self.data / "launch.sh"),
-      mock.patch.object(software, "SOFTWARE_PATH", self.data / "software.json"),
-      mock.patch.object(software, "_normalize_url", lambda url: url),
-      mock.patch.object(software, "_sv", lambda action: None),
-      mock.patch.object(software, "AS_PROGRAM", []),
+      mock.patch.object(stack, "DATA", self.data),
+      mock.patch.object(stack, "LAUNCH", self.data / "launch.sh"),
+      mock.patch.object(stack, "STACK_PATH", self.data / "stack.json"),
+      mock.patch.object(stack, "_normalize_url", lambda url: url),
+      mock.patch.object(stack, "_sv", lambda action: None),
+      mock.patch.object(stack, "AS_STACK", []),
     ]
     for patch in self.patches:
       patch.start()
@@ -579,38 +598,52 @@ class SoftwareTest(unittest.TestCase):
 
   def test_rejects_repository_without_launch(self):
     with self.assertRaisesRegex(RuntimeError, "no launch.sh"):
-      software.install(self.repository("tool", launch=False))
+      stack.install(self.repository("tool", launch=False))
     self.assertEqual(list(self.data.iterdir()), [])
-    self.assertEqual(software.state()["install"]["state"], "failed")
+    self.assertEqual(stack.state()["install"]["state"], "failed")
 
   def test_install_and_uninstall(self):
-    record = software.install(self.repository("robot", launch=True), "main")
+    record = stack.install(self.repository("robot", launch=True), "main")
     self.assertEqual(record["path"], str(self.data / "robot"))
     self.assertEqual((self.data / "launch.sh").read_text(), "#!/bin/sh\necho started\n")
     self.assertTrue(os.access(self.data / "launch.sh", os.X_OK))
-    self.assertEqual(software.installed()["branch"], "main")
+    self.assertEqual(stack.installed()["branch"], "main")
     with self.assertRaisesRegex(RuntimeError, "already installed"):
-      software.install(self.repository("other", launch=True))
-    self.assertEqual(software.uninstall()["removed"], str(self.data / "robot"))
+      stack.install(self.repository("other", launch=True))
+    self.assertEqual(stack.uninstall()["removed"], str(self.data / "robot"))
     self.assertFalse((self.data / "robot").exists())
     self.assertFalse((self.data / "launch.sh").exists())
-    self.assertIsNone(software.installed())
+    self.assertIsNone(stack.installed())
 
   def test_names(self):
-    self.assertEqual(software.repo_name("https://github.com/asiusai/openpilot.git"), "openpilot")
+    self.assertEqual(stack.repo_name("https://github.com/asiusai/openpilot.git"), "openpilot")
     for name in ("https://x/vamos", "https://x/media", "https://x/.hidden"):
       with self.assertRaises(ValueError):
-        software.repo_name(name)
+        stack.repo_name(name)
 
 
 class UrlTest(unittest.TestCase):
   def test_normalize(self):
-    self.assertEqual(software._normalize_url("asiusai/robot"), "https://github.com/asiusai/robot")
-    self.assertEqual(software._normalize_url("https://gitlab.com/a/b.git"), "https://gitlab.com/a/b.git")
+    self.assertEqual(stack._normalize_url("asiusai/robot"), "https://github.com/asiusai/robot")
+    self.assertEqual(stack._normalize_url("https://gitlab.com/a/b.git"), "https://gitlab.com/a/b.git")
     for bad in ("http://x/y", "file:///etc", "https://x/../y", "git@github.com:a/b", "https://x/y;rm"):
       with self.assertRaises(ValueError):
-        software._normalize_url(bad)
+        stack._normalize_url(bad)
 
+
+
+class RelayRegistrationTest(unittest.TestCase):
+  def test_only_registration_refusal_is_expected(self):
+    def refusal(status, body):
+      error = Exception("Handshake status")
+      error.status_code, error.resp_body = status, body
+      return error
+    self.assertTrue(relayd.not_registered(refusal(403, b'{"error":{"code":"registration_required","message":"x"}}')))
+    self.assertFalse(relayd.not_registered(refusal(403, b'{"error":{"code":"forbidden"}}')))
+    self.assertFalse(relayd.not_registered(refusal(500, b'{"error":{"code":"registration_required"}}')))
+    self.assertFalse(relayd.not_registered(refusal(403, b"not json")))
+    self.assertFalse(relayd.not_registered(refusal(403, None)))
+    self.assertFalse(relayd.not_registered(ValueError("relay authentication failed")))
 
 if __name__ == "__main__":
   unittest.main()

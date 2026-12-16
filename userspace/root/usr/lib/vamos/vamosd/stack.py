@@ -1,4 +1,4 @@
-"""Install and remove the user's program. The program starts from /data/launch.sh (service main)."""
+"""Install and remove the user's stack. The stack starts from /data/launch.sh (service stack)."""
 from __future__ import annotations
 
 import json
@@ -15,10 +15,10 @@ from vamos.vamosd.settings import DATA_ROOT, atomic_write
 
 DATA = Path("/data")
 LAUNCH = DATA / "launch.sh"
-SOFTWARE_PATH = DATA_ROOT / "software.json"
+STACK_PATH = DATA_ROOT / "stack.json"
 CLONE_TIMEOUT_S = 30 * 60
-# The program owns its files: the agent creates and removes them as user program (/etc/sudoers.d/vamosd).
-AS_PROGRAM = ["sudo", "-n", "-H", "-u", "program"]
+# The stack owns its files: vamosd creates and removes them as user stack (/etc/sudoers.d/vamosd).
+AS_STACK = ["sudo", "-n", "-H", "-u", "stack"]
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 # Folders in /data that belong to VamOS or its services.
@@ -70,7 +70,7 @@ def branches(url: str) -> dict[str, Any]:
 
 def installed() -> dict[str, Any] | None:
   try:
-    value = json.loads(SOFTWARE_PATH.read_text())
+    value = json.loads(STACK_PATH.read_text())
     return value if isinstance(value, dict) else None
   except (FileNotFoundError, ValueError):
     return None
@@ -82,17 +82,17 @@ def state() -> dict[str, Any]:
 
 
 def _sv(action: str) -> None:
-  subprocess.run(["sudo", "-n", "sv", action, "main"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+  subprocess.run(["sudo", "-n", "sv", action, "stack"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
 
 
-def _as_program(*command: str, timeout: float = 600) -> subprocess.CompletedProcess:
-  return subprocess.run([*AS_PROGRAM, *command], capture_output=True, text=True, timeout=timeout)
+def _as_stack(*command: str, timeout: float = 600) -> subprocess.CompletedProcess:
+  return subprocess.run([*AS_STACK, *command], capture_output=True, text=True, timeout=timeout)
 
 
 def _remove(*paths: Path) -> None:
-  result = _as_program("rm", "-rf", "--one-file-system", "--", *map(str, paths))
+  result = _as_stack("rm", "-rf", "--one-file-system", "--", *map(str, paths))
   if result.returncode != 0:
-    raise RuntimeError("Cannot remove the program files: " + result.stderr.strip()[-300:])
+    raise RuntimeError("Cannot remove the stack files: " + result.stderr.strip()[-300:])
 
 
 def _set_install(**values: Any) -> None:
@@ -108,7 +108,7 @@ def install(url: str, branch: str | None = None) -> dict[str, Any]:
     raise ValueError("Invalid branch name")
   name = repo_name(url)
   if installed() is not None or LAUNCH.exists():
-    raise RuntimeError("Software is already installed. Uninstall it first.")
+    raise RuntimeError("A stack is already installed. Uninstall it first.")
   with _lock:
     if _install.get("state") == "installing":
       raise RuntimeError("An installation is already running")
@@ -118,34 +118,34 @@ def install(url: str, branch: str | None = None) -> dict[str, Any]:
   staging = DATA / f".install-{name}"
   try:
     if target.exists():
-      raise RuntimeError(f"/data/{name} already exists. Remove it or uninstall the old software first.")
+      raise RuntimeError(f"/data/{name} already exists. Remove it or uninstall the old stack first.")
     _remove(staging)
     command = ["env", "GIT_TERMINAL_PROMPT=0", "git", "clone", "--depth", "1", "--recurse-submodules", "--shallow-submodules"]
     if branch is not None:
       command += ["--branch", branch]
-    result = _as_program(*command, "--", url, str(staging), timeout=CLONE_TIMEOUT_S)
+    result = _as_stack(*command, "--", url, str(staging), timeout=CLONE_TIMEOUT_S)
     if result.returncode != 0:
       raise RuntimeError("git clone failed: " + (result.stderr.strip().splitlines() or ["unknown error"])[-1][:300])
     launch = staging / "launch.sh"
     if not launch.is_file() or launch.is_symlink():
       raise RuntimeError("The repository has no launch.sh in its root folder")
     for step in (("mv", "-T", "--", str(staging), str(target)), ("install", "-m", "0755", "--", str(target / "launch.sh"), str(LAUNCH))):
-      result = _as_program(*step)
+      result = _as_stack(*step)
       if result.returncode != 0:
-        raise RuntimeError("Cannot install the program: " + result.stderr.strip()[-300:])
+        raise RuntimeError("Cannot install the stack: " + result.stderr.strip()[-300:])
     record = {"url": url, "branch": branch, "path": str(target), "installedAt": int(time.time())}  # noqa: TID251
-    atomic_write(SOFTWARE_PATH, json.dumps(record).encode(), 0o644)
+    atomic_write(STACK_PATH, json.dumps(record).encode(), 0o644)
     _set_install(state="installed", url=url, branch=branch)
-    log.event("agent.software.installed", url=url, branch=branch, path=str(target))
+    log.event("agent.stack.installed", url=url, branch=branch, path=str(target))
     _sv("up")
     return record
   except Exception as e:
     try:
       _remove(staging)
     except Exception:
-      log.exception("agent.software.cleanup_failed")
+      log.exception("agent.stack.cleanup_failed")
     _set_install(state="failed", url=url, branch=branch, error=str(e))
-    log.event("agent.software.install_failed", url=url, error=str(e))
+    log.event("agent.stack.install_failed", url=url, error=str(e))
     raise
 
 
@@ -160,8 +160,8 @@ def uninstall() -> dict[str, Any]:
     if path.parent == DATA and NAME.fullmatch(path.name) and path.name not in RESERVED and path.is_dir():
       _remove(path)
       removed = str(path)
-  SOFTWARE_PATH.unlink(missing_ok=True)
+  STACK_PATH.unlink(missing_ok=True)
   _set_install(state="idle")
   _sv("up")
-  log.event("agent.software.uninstalled", path=removed)
+  log.event("agent.stack.uninstalled", path=removed)
   return {"removed": removed}

@@ -1,14 +1,14 @@
-# The installed program: no general sudo, only these VamOS helpers (docs/runtime.md).
-# Never add a command that runs program files or reads a program-chosen path without verification.
+# The installed stack: no general sudo, only these VamOS helpers (docs/runtime.md).
+# Never add a command that runs stack files or reads a stack-chosen path without verification.
 # vamos-update reads only signed manifests and refuses VamOS older than 18.18.
 # Never ask for a password: a command outside this list fails at once instead of waiting on a terminal.
-Defaults:program !authenticate
-program ALL=(root) NOPASSWD: \
+Defaults:stack !authenticate
+stack ALL=(root) NOPASSWD: \
   /usr/bin/vamos-hardware ^(initialize|panda-reset|panda-reset --bootloader|power-save (on|off))$, \
   /usr/bin/vamos-clock ^sync --source gps --unix-ms [0-9]+([.][0-9]+)? --sample-mono [0-9]+([.][0-9]+)?$, \
   /usr/bin/vamos-update ^install /data/[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)* --defer-activation$, \
   /usr/bin/vamos-update activate, \
   /usr/bin/vamos-local-video "", \
-  /usr/bin/vamos-program-overlay ^(mount [A-Za-z0-9][A-Za-z0-9._-]*|unmount|clean)$, \
+  /usr/bin/vamos-stack-overlay ^(mount [A-Za-z0-9][A-Za-z0-9._-]*|unmount|clean)$, \
   /usr/local/sbin/reboot "", \
   /usr/local/sbin/poweroff ""

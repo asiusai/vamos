@@ -8,13 +8,13 @@ import dragon_health
 class TestServiceHealth(unittest.TestCase):
     @patch.object(dragon_health, "run")
     def test_all_services_running(self, run):
-        run.return_value = (0, "run: /var/service/main: (pid 1) 5s", "")
+        run.return_value = (0, "run: /var/service/stack: (pid 1) 5s", "")
         self.assertTrue(dragon_health.check_services())
         self.assertEqual(run.call_count, len(dragon_health.SERVICES))
 
     @patch.object(dragon_health, "run")
     def test_stopped_service_fails(self, run):
-        run.return_value = (0, "down: /var/service/main: 5s", "")
+        run.return_value = (0, "down: /var/service/stack: 5s", "")
         self.assertFalse(dragon_health.check_services())
 
 

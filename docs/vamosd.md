@@ -8,28 +8,28 @@
 - Device identity (`/persist/asius/identity.seed`), pairing, pairing confirmation with the device button, authorized apps.
 - Device RPC methods (table below), the live-state stream, terminal sessions.
 - Button and LEDs (`/dev/input/event*`, `/sys/class/leds`).
-- Software install and uninstall (`/data/launch.sh`).
+- Stack install and uninstall (`/data/launch.sh`).
 - Program hooks over a local socket.
 
 `vamosd` never uses the cameras or the Panda.
 
 ## State
 
-Directory `/data/vamos/`, owner `vamosd`, group `program`, mode `2750`. Files are `0640` or `0644`: the program reads them, only `vamosd` writes them.
+Directory `/data/vamos/`, owner `vamosd`, group `stack`, mode `2750`. Files are `0640` or `0644`: the stack reads them, only `vamosd` writes them.
 
 | Path | Content |
 | --- | --- |
 | `/data/vamos/settings/<Key>` | One file per setting. UTF-8 text; JSON for structured values; `0`/`1` for booleans. |
 | `/data/vamos/authorized-apps.json` | `{ "<app public key>": { "publicKey", "storagePublicKey", "label", "createdAt", "role" } }`. Programs may read it to encrypt recordings for every listed key, of every role. |
-| `/data/vamos/software.json` | `{ "url", "branch", "path", "installedAt" }` of the installed program, or absent. |
+| `/data/vamos/stack.json` | `{ "url", "branch", "path", "installedAt" }` of the installed stack, or absent. |
 
 Settings keys: `DeviceName`, `GithubUsername`, `GithubSshKeys`, `SshEnabled`, `PhysicalPasswordLogin`, `AppTerminalEnabled`, `BluetoothPairingUntil`, `ApiHost`.
 Programs may read `ApiHost` (default `https://api.asius.ai` when the file is missing; empty string disables the API). Only `vamosd` writes settings. `vamosd` owns `ApiHost`; a program keeps no copy.
-VamOS settings and program parameters are separate: apps use `getSettings`/`setSettings` for settings and `getParams`/`saveParams` (program methods) for program parameters.
+VamOS settings and stack parameters are separate: apps use `getSettings`/`setSettings` for settings and `getParams`/`setParams` (stack methods) for stack parameters.
 
-## Program socket
+## Stack socket
 
-Unix stream socket `/run/vamos/vamosd/vamosd.sock` (directory: owner `vamosd`, group `program`, mode `2750`), mode `0660`. Only the program user (and root) can connect. One JSON object per line (UTF-8, `\n`).
+Unix stream socket `/run/vamos/vamosd/vamosd.sock` (directory: owner `vamosd`, group `stack`, mode `2750`), mode `0660`. Only the stack user (and root) can connect. One JSON object per line (UTF-8, `\n`).
 
 Protocol version: 1. The first message on each connection is `hello`. The agent answers `hello` with its own `hello`. A missing or unknown `protocol`, or another message before `hello`, gets `{"type":"error","error":{"code":-32600,"message":"…"}}` and the agent closes the connection. A program may open several connections (for example one per process). The registrations of a connection end when it closes. Methods, state, and button subscriptions combine over all connections; the busy lock holds while any connection sets it; the LEDs follow the connection that set them last.
 
@@ -94,7 +94,7 @@ Agent methods:
 | Method | Result |
 | --- | --- |
 | `echo(message)` | `message` |
-| `getCapabilities` | `{"role", "os":{"version","methods":[…]}, "program":{"name","version","methods"} \| null, "software":<software.json> \| null}`. `role` is the caller's role. `os.methods` lists the agent methods and `program.methods` the program methods that this role may call. |
+| `getCapabilities` | `{"role", "os":{"version","methods":[…]}, "stack":{"url"?,"branch"?,"path"?,"installedAt"?,"name","version","methods"} \| null}`. `role` is the caller's role. `os.methods` lists the `vamosd` methods and `stack.methods` the stack methods that this role may call. |
 | `setDeviceName(name)` | `{"name"}` |
 | `getSettings(names?)` | `{<key>: value}`. Readable keys: `ApiHost`, `AppTerminalEnabled`, `DeviceName`, `GithubSshKeys`, `GithubUsername`, `PhysicalPasswordLogin`, `SshEnabled`. Without `names`: all of them. |
 | `setSettings(settings)` | `{<key>: new value}`. Writable keys: `SshEnabled`, `PhysicalPasswordLogin`, `ApiHost`. `null` restores the default. All keys or none: an unknown key fails with `-32602`, a wrong type with `-32000`. All writable keys need an idle device. |
@@ -107,11 +107,11 @@ Agent methods:
 | `connectNetwork(ssid, password?, hidden?)`, `disconnectNetwork(ssid?)`, `forgetNetwork(ssid)` | `null`. The change runs in the background; `operation` in the network state reports it. |
 | `setNetworkMetered(metered)` | `null`. `metered`: `"metered"`, `"unmetered"`, or `"default"` (NetworkManager decides). Applies to the active Wi-Fi connection. |
 | `getTimeChallenge`, `syncTime(challenge, unixTimeMs)` | |
-| `installSoftware(url, branch?)` / `uninstallSoftware` | `<software.json>` / `{"removed": path \| null}`. See install flow. |
-| `getSoftwareBranches(url)` | `{"url", "default", "branches"}`: the branches of a repository (`git ls-remote`, default branch first, at most 500). `url` is an https Git URL or `owner/repository` (GitHub). |
+| `installStack(url, branch?)` / `uninstallStack` | `<stack.json>` / `{"removed": path \| null}`. See install flow. |
+| `getStackBranches(url)` | `{"url", "default", "branches"}`: the branches of a repository (`git ls-remote`, default branch first, at most 500). `url` is an https Git URL or `owner/repository` (GitHub). |
 | `factoryReset` | `null`. Wipes `/data` on the next boot. |
 
-All other methods go to the program that registered them, unchanged (for example `getParams(names)`, `saveParams(params)`). Without one, the agent returns error `-32601`.
+All other methods go to the stack that registered them, unchanged (for example `getParams(names)`, `setParams(params)`). Without one, `vamosd` returns error `-32601`.
 
 OS update state (live state `osUpdate`): `{"state", "phase", "progress", "version", "error"}` from `vamos-update`. `state` is `writing`, `verified`, `ready`, or `failed`.
 
@@ -152,12 +152,12 @@ The device type in Bluetooth `hello` and `pair-response` (`deviceType`) is `asiu
 
 ## Live state
 
-The agent publishes one snapshot per subscriber interval (0.2 s). Agent keys: `bootId`, `ts`, `sampledAt` (monotonic seconds; apps drop a snapshot without `bootId` and `sampledAt`), `deviceName`, `os` (`{"version"}`), `osUpdate` (OS update state or null), `settings` (`SshEnabled`, `PhysicalPasswordLogin`, `AppTerminalEnabled`, `ApiHost`), `software` (installed software record or null), `softwareInstall` (`{"state":"idle"|"installing"|"installed"|"failed", "url", "branch", "error"}`), `program` (`{"name","version"}` or null), `busy` (reason or null). The program's `state` keys come first; agent keys win. The agent does not change the program's keys (for example its `params`). The openpilot program sends its updater state as `softwareUpdate`.
+The agent publishes one snapshot per subscriber interval (0.2 s). Agent keys: `bootId`, `ts`, `sampledAt` (monotonic seconds; apps drop a snapshot without `bootId` and `sampledAt`), `deviceName`, `os` (`{"version"}`), `osUpdate` (OS update state or null), `settings` (`SshEnabled`, `PhysicalPasswordLogin`, `AppTerminalEnabled`, `ApiHost`), `stack` (installed stack record merged with `name` and `version`, or null), `stackInstall` (`{"state":"idle"|"installing"|"installed"|"failed", "url", "branch", "error"}`), `busy` (reason or null). The stack's `state` keys come first; agent keys win. The agent does not change the stack's keys (for example its `params`). openpilot sends its updater state as `softwareUpdate`.
 
 ## Install flow
 
-1. No `/data/launch.sh`: service `main` waits. The app calls `installSoftware`.
-2. The agent clones `git clone --depth 1 --recurse-submodules --shallow-submodules [-b <branch>] <url> /data/<repo name>` as user `program`. All program files belong to `program`.
-3. No `launch.sh` in the clone root: the agent deletes the clone and returns an error.
-4. The agent copies `launch.sh` to `/data/launch.sh` (mode `0755`), writes `software.json`, and starts `main`.
-5. `uninstallSoftware` stops `main`, deletes `/data/<repo name>`, `/data/launch.sh`, and `software.json`.
+1. No `/data/launch.sh`: service `stack` waits. The app calls `installStack`.
+2. `vamosd` clones `git clone --depth 1 --recurse-submodules --shallow-submodules [-b <branch>] <url> /data/<repo name>` as user `stack`. All stack files belong to `stack`.
+3. No `launch.sh` in the clone root: `vamosd` deletes the clone and returns an error.
+4. `vamosd` copies `launch.sh` to `/data/launch.sh` (mode `0755`), writes `stack.json`, and starts `stack`.
+5. `uninstallStack` stops `stack`, deletes `/data/<repo name>`, `/data/launch.sh`, and `stack.json`.

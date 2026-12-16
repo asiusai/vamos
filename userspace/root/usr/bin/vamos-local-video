@@ -163,8 +163,8 @@ class Session:
 
 
 def _leave_main_cgroup():
-  # Keep the leased AP daemon outside /sys/fs/cgroup/main so a restart of the
-  # program does not kill hostapd/dnsmasq and orphan asiusap0.
+  # Keep the leased AP daemon outside /sys/fs/cgroup/stack so a restart of the
+  # stack does not kill hostapd/dnsmasq and orphan asiusap0.
   for procs in (Path('/sys/fs/cgroup/workload/cgroup.procs'), Path('/sys/fs/cgroup/cgroup.procs')):
     try:
       procs.write_text(f'{os.getpid()}\n')

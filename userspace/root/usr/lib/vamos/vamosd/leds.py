@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from vamos.vamosd import software
+from vamos.vamosd import stack
 from vamos.vamosd.log import log
 from vamos.vamosd.pairing_confirmation import read_confirmation, send_button
 from vamos.vamosd.pairing_mode import pairing_mode_active
@@ -273,7 +273,7 @@ def run(stop: threading.Event) -> None:
       if now >= next_state_read:
         pairing = pairing_mode_active()
         confirmation = read_confirmation() if pairing else None
-        installed = software.installed() is not None
+        installed = stack.installed() is not None
         next_state_read = now + .2
       channels = system_channels(now, started, pairing, confirmation, program.leds(), installed)
       if channels is not None:

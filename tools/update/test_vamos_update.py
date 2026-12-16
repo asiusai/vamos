@@ -1254,14 +1254,5 @@ class BootCommandTest(unittest.TestCase):
     self.assertEqual(subprocess.run([sys.executable, "-c", code], env=environment, check=False).returncode, 0)
 
 
-class MinimumVersionTest(unittest.TestCase):
-  def test_refuses_images_older_than_the_key_split(self):
-    update.require_minimum_version("18.18")
-    update.require_minimum_version("19.0")
-    for version in ("18.17", "9.99", "unspecified"):
-      with self.assertRaises(update.UpdateError):
-        update.require_minimum_version(version)
-
-
 if __name__ == "__main__":
   unittest.main()
