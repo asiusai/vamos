@@ -16,7 +16,7 @@ from vamos.vamosd.log import log
 from vamos.vamosd.settings import RUN_ROOT, atomic_write
 
 RUNTIME = RUN_ROOT / 'pairing'
-CONFIRM_SECONDS = 30.
+CONFIRM_SECONDS = 60.
 PAIR_REQUEST_SECONDS = 30.
 ANNOUNCEMENTS = ('started', 'success', 'failed', 'busy')
 
@@ -129,19 +129,19 @@ class Confirmation:
     self.expire()
     pending = self.pending
     if pending is None:
-      if action == 'press' and self.approved:
-        self.cancel(self.approved[0])
-        return True
       return False
     now = self.clock()
     log.event('asius.pairing.button', action=action, elapsed=now - started)
     if not math.isfinite(started) or not pending.created <= started <= now:
       return True
-    if action == 'press':
-      self.cancel(pending.device)
-    elif action == 'hold' and now - started >= 3. and not pending.result.done():
+    if action in ('press', 'hold') and not pending.result.done():
       pending.result.set_result(True)
     return True
+
+  def cancel_pending(self, device: str | None = None) -> None:
+    """Cancel an unconfirmed prompt on disconnect while keeping an already-confirmed approval for its short window."""
+    if self.pending and (device is None or self.pending.device == device):
+      self.cancel(self.pending.device)
 
   def cancel(self, device: str | None = None) -> None:
     rejected = None

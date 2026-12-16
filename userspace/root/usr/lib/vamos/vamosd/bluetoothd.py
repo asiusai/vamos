@@ -56,6 +56,7 @@ AGENT_PATH = "/ai/asius/agent0"
 ACTIVE_PEER_SECONDS = 45.
 TERMINAL_OUTPUT_QUEUE_SIZE = 64
 NOTIFICATION_FRAME_DELAY_SECONDS = 0.004
+STARTUP_RETRY_SECONDS = 0.2
 REGISTER_RETRY_SECONDS = 3.
 NETWORK_ONLY_METHODS = {"startStream"}
 
@@ -406,7 +407,7 @@ class BlePeerEngine:
         self.active_peers.pop(peer, None)
         self.terminal_manager.close_peer(peer)
     if self.pairing_confirmation:
-      self.pairing_confirmation.cancel(device)
+      self.pairing_confirmation.cancel_pending(device)
 
   async def send_body(self, recipient: str, body: dict[str, Any], expected_sid: str | None = None, *, allow_unauthorized: bool = False) -> bool:
     session = self.sessions.get(self.peer_devices.get(recipient, ''))
@@ -672,6 +673,48 @@ async def find_adapter(bus: MessageBus) -> str:
   raise RuntimeError("no Bluetooth LE peripheral adapter found")
 
 
+async def wait_for_adapter(bus: MessageBus, stop: asyncio.Event) -> str | None:
+  """Return the BLE adapter as soon as BlueZ exports it, without waiting a full retry interval."""
+  changed = asyncio.Event()
+
+  def on_signal(message: Message) -> None:
+    if message.message_type != MessageType.SIGNAL:
+      return
+    if message.interface == DBUS_OBJECT_MANAGER and message.member == "InterfacesAdded":
+      changed.set()
+    elif message.interface == "org.freedesktop.DBus" and message.member == "NameOwnerChanged" and len(message.body) >= 1 and message.body[0] == BLUEZ_SERVICE:
+      changed.set()
+
+  bus.add_message_handler(on_signal)
+  try:
+    for rule in (
+      "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesAdded'",
+      "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'",
+    ):
+      with contextlib.suppress(Exception):
+        await checked_call(bus, Message(destination="org.freedesktop.DBus", path="/org/freedesktop/DBus",
+                                        interface="org.freedesktop.DBus", member="AddMatch", signature="s", body=[rule]))
+    while not stop.is_set():
+      changed.clear()
+      try:
+        return await find_adapter(bus)
+      except (DBusError, RuntimeError):
+        pass
+      stop_task = asyncio.create_task(stop.wait())
+      changed_task = asyncio.create_task(changed.wait())
+      try:
+        await asyncio.wait((stop_task, changed_task), timeout=STARTUP_RETRY_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+      finally:
+        for task in (stop_task, changed_task):
+          if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+              await task
+    return None
+  finally:
+    bus.remove_message_handler(on_signal)
+
+
 async def set_adapter_property(bus: MessageBus, adapter: str, name: str, value: Variant) -> None:
   await checked_call(bus, method_call(adapter, DBUS_PROPERTIES, "Set", "ssv", [ADAPTER, name, value]))
 
@@ -796,7 +839,12 @@ async def run_bluez(stop: asyncio.Event) -> None:
     button_task: asyncio.Task | None = None
     waiters: list[asyncio.Task] = []
     try:
-      bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+      try:
+        bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+      except OSError:
+        with contextlib.suppress(TimeoutError):
+          await asyncio.wait_for(stop.wait(), timeout=STARTUP_RETRY_SECONDS)
+        continue
       service = GattService()
       tx = TxCharacteristic()
       engine = BlePeerEngine(tx)
@@ -804,7 +852,9 @@ async def run_bluez(stop: asyncio.Event) -> None:
       active_engine = engine
       if not is_identity(engine.dongle_id):
         raise RuntimeError('Device identity is unavailable; Bluetooth pairing cannot start')
-      adapter = await find_adapter(bus)
+      adapter = await wait_for_adapter(bus, stop)
+      if adapter is None:
+        break
       async def discard_unpaired(device: str, connection=bus, path=adapter) -> None:
         try:
           await checked_call(connection, method_call(path, ADAPTER, 'RemoveDevice', 'o', [device]))

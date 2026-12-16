@@ -179,11 +179,14 @@ class ProgramSocketTest(unittest.TestCase):
     self.assertIn("SshEnabled", snapshot["settings"])
     self.assertIsNone(snapshot["busy"])
     self.assertGreater(methods.live_snapshot()["sampledAt"], snapshot["sampledAt"])
-    channels = leds.system_channels(10., 0., False, None, self.bridge.leds(), True)
+    channels = leds.system_channels(10., False, None, self.bridge.leds(), True)
     self.assertEqual(channels[2][:3], [255., 0., 0.])
     self.assertEqual(len(channels[2]) + len(channels[3]), 24)
     # Pairing overrides the program.
-    self.assertNotEqual(leds.system_channels(10., 0., True, None, self.bridge.leds(), True), channels)
+    self.assertNotEqual(leds.system_channels(10., True, None, self.bridge.leds(), True), channels)
+    # Without stack LEDs: purple when uninstalled, OS comet (None) when installed regardless of uptime.
+    self.assertIsNotNone(leds.system_channels(1000., False, None, None, False))
+    self.assertIsNone(leds.system_channels(1000., False, None, None, True))
 
     out = {}
     caller = threading.Thread(target=lambda: out.update(methods.route("app", "relay", {"jsonrpc": "2.0", "id": 3, "method": "getParams",
@@ -357,6 +360,95 @@ class NetworkTest(unittest.TestCase):
       self.assertEqual(reply["error"]["code"], -32602)
       reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 3, "method": "connectNetwork", "params": {"ssid": ""}})
       self.assertEqual(reply["error"]["code"], -32000)
+
+  def test_local_ips_skips_down_interfaces(self):
+    from vamos.vamosd import network
+    sample = [
+      {"ifname": "lo", "flags": ["LOOPBACK", "UP", "LOWER_UP"], "operstate": "UNKNOWN",
+       "addr_info": [{"family": "inet", "local": "127.0.0.1"}]},
+      {"ifname": "usb0", "flags": ["NO-CARRIER", "BROADCAST", "MULTICAST", "UP"], "operstate": "DOWN",
+       "addr_info": [{"family": "inet", "local": "192.168.42.2"}]},
+      {"ifname": "eth0", "flags": ["NO-CARRIER", "BROADCAST", "MULTICAST", "UP"], "operstate": "DOWN",
+       "addr_info": [{"family": "inet", "local": "10.0.0.9"}]},
+      {"ifname": "wlan0", "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"], "operstate": "UP",
+       "addr_info": [{"family": "inet", "local": "192.168.88.84"}]},
+    ]
+    with mock.patch.object(network.subprocess, "check_output", return_value=json.dumps(sample)):
+      self.assertEqual(network._local_ips(), [
+        {"interface": "lo", "address": "127.0.0.1"},
+        {"interface": "wlan0", "address": "192.168.88.84"},
+      ])
+
+
+class PairingConfirmationTest(unittest.TestCase):
+  def test_any_button_press_confirms_and_timeout_is_60s(self):
+    import asyncio
+    from vamos.vamosd.pairing_confirmation import CONFIRM_SECONDS, Confirmation
+    self.assertEqual(CONFIRM_SECONDS, 60.)
+
+    async def run():
+      now = 100.
+      root = Path(tempfile.mkdtemp(prefix="pair-confirm.", dir=ROOT))
+      confirmation = Confirmation(lambda: True, root=root, clock=lambda: now)
+      # Short press confirms
+      task = asyncio.create_task(confirmation.request("/dev/1", 123456))
+      await asyncio.sleep(0)
+      # Press started before request is ignored
+      self.assertTrue(confirmation.button("press", 99.))
+      self.assertFalse(task.done())
+      now = 101.
+      self.assertTrue(confirmation.button("press", 100.5))
+      await task
+      self.assertTrue(confirmation.consume("/dev/1"))
+
+      # Hold also confirms; a transient disconnect after confirmation keeps approval for its short window
+      now = 200.
+      task = asyncio.create_task(confirmation.request("/dev/2", 654321))
+      await asyncio.sleep(0)
+      now = 204.
+      self.assertTrue(confirmation.button("hold", 201.))
+      await task
+      confirmation.cancel_pending("/dev/2")
+      self.assertTrue(confirmation.consume("/dev/2"))
+
+      # Expiry after 60 s cancels
+      now = 300.
+      rejected = []
+      confirmation.on_reject = rejected.append
+      task = asyncio.create_task(confirmation.request("/dev/3", 111111))
+      await asyncio.sleep(0)
+      now = 359.
+      confirmation.expire()
+      self.assertFalse(task.done())
+      now = 360.
+      confirmation.expire()
+      with self.assertRaises(PermissionError):
+        await task
+      self.assertEqual(rejected, ["/dev/3"])
+
+    asyncio.run(run())
+
+
+class LedsCometTest(unittest.TestCase):
+  def test_restore_boot_comet_writes_triggers(self):
+    root = Path(tempfile.mkdtemp(prefix="leds.", dir=ROOT))
+    for cam in (2, 3):
+      for color, package in leds.CAM_LED_CHANNELS:
+        d = root / f"asius:cam{cam}:{color}:{package}"
+        d.mkdir(parents=True)
+        (d / "brightness").write_text("0")
+        (d / "max_brightness").write_text("255")
+        (d / "trigger").write_text(leds.boot_trigger(cam, color, package))
+    with mock.patch.object(leds, "CAM_LED_SYSFS_ROOT", root):
+      controller = leds.CameraLeds()
+      controller.set_channels(leds.uniform(leds.SETUP_PENDING))
+      self.assertEqual((root / "asius:cam2:red:0/trigger").read_text(), "none")
+      self.assertEqual((root / "asius:cam3:blue:3/trigger").read_text(), "none")
+      controller.restore_boot_comet()
+      self.assertEqual((root / "asius:cam2:red:0/trigger").read_text(), "asius-boot-8-r")
+      self.assertEqual((root / "asius:cam2:blue:3/trigger").read_text(), "asius-boot-5-b")
+      self.assertEqual((root / "asius:cam3:red:0/trigger").read_text(), "asius-boot-4-r")
+      self.assertEqual((root / "asius:cam3:blue:3/trigger").read_text(), "asius-boot-1-b")
 
 
 class ProgramProtocolTest(unittest.TestCase):

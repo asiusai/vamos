@@ -22,7 +22,6 @@ from vamos.vamosd.pairing_mode import pairing_mode_active
 from vamos.vamosd.program import program
 
 RUNTIME_HZ = 20.
-STARTUP_GRACE = 30.
 CAM_LED_RETRY_INTERVAL = 5.
 CAM_LED_SYSFS_ROOT = Path("/sys/class/leds")
 CAM_LED_CHANNELS = tuple((color, package) for package in range(4) for color in ("red", "green", "blue"))
@@ -66,6 +65,11 @@ def pairing_channels(now: float, confirmation: dict | None) -> dict[int, list[fl
   return uniform(BLUE if int(now * 2) % 2 == 0 else OFF)
 
 
+def boot_trigger(camera_num: int, color: str, package: int) -> str:
+  led_num = (8 if camera_num == 2 else 4) - package
+  return f"asius-boot-{led_num}-{color[0]}"
+
+
 @dataclass
 class CameraLedBoard:
   camera_num: int
@@ -88,6 +92,14 @@ class CameraLedBoard:
         trigger.write_text("none")
     self.initialized = True
 
+  def restore_boot_comet(self) -> None:
+    for (color, package), path in zip(CAM_LED_CHANNELS, self.channel_paths, strict=True):
+      trigger = path / "trigger"
+      if trigger.exists():
+        trigger.write_text(boot_trigger(self.camera_num, color, package))
+    self.initialized = False
+    self.next_retry = 0.
+
   def set_channels(self, channels: list[float]) -> None:
     if not self.initialized:
       self.init()
@@ -99,6 +111,18 @@ class CameraLeds:
   def __init__(self) -> None:
     self.boards = [CameraLedBoard(camera_num=2), CameraLedBoard(camera_num=3)]
     self.last: dict[int, list[float]] | None = None
+    self.last_sent = 0.
+
+  def restore_boot_comet(self) -> None:
+    for board in self.boards:
+      if not board.available():
+        continue
+      try:
+        board.restore_boot_comet()
+      except OSError:
+        board.initialized = False
+        log.exception("agent.leds.comet_restore_failed camera=%d", board.camera_num)
+    self.last = None
     self.last_sent = 0.
 
   def set_channels(self, channels: dict[int, list[float]], force: bool = False) -> None:
@@ -241,24 +265,21 @@ class DeviceButtons:
       button.close()
 
 
-def system_channels(now: float, started: float, pairing: bool, confirmation: dict | None, program_leds: list[list[float]] | None,
+def system_channels(now: float, pairing: bool, confirmation: dict | None, program_leds: list[list[float]] | None,
                     installed: bool) -> dict[int, list[float]] | None:
-  """The LED output, or None to leave the kernel boot animation running."""
+  """The LED output, or None to run the OS boot comet."""
   if pairing:
     return pairing_channels(now, confirmation)
   if program_leds is not None:
     return camera_channels(program_leds)
   if not installed:
     return uniform(SETUP_PENDING)
-  if now - started >= STARTUP_GRACE:
-    return uniform(OFF, 0)
   return None
 
 
 def run(stop: threading.Event) -> None:
   leds = CameraLeds()
   buttons = DeviceButtons()
-  started = time.monotonic()
   pairing, confirmation, installed = False, None, False
   next_state_read = 0.
   taken_over = False
@@ -275,11 +296,13 @@ def run(stop: threading.Event) -> None:
         confirmation = read_confirmation() if pairing else None
         installed = stack.installed() is not None
         next_state_read = now + .2
-      channels = system_channels(now, started, pairing, confirmation, program.leds(), installed)
+      channels = system_channels(now, pairing, confirmation, program.leds(), installed)
       if channels is not None:
+        leds.set_channels(channels)
         taken_over = True
-      if taken_over:
-        leds.set_channels(channels if channels is not None else uniform(OFF, 0))
+      elif taken_over:
+        leds.restore_boot_comet()
+        taken_over = False
       stop.wait(max(0., 1. / RUNTIME_HZ - (time.monotonic() - now)))
   finally:
     buttons.close()

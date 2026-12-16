@@ -93,6 +93,15 @@ def configureTailscale(disconnect: bool = False) -> str | None:
   raise RuntimeError("Tailscale did not provide a login URL")
 
 
+def _interface_has_link(iface: dict[str, Any]) -> bool:
+  flags = iface.get("flags", [])
+  if "NO-CARRIER" in flags:
+    return False
+  if "LOWER_UP" in flags:
+    return True
+  return iface.get("operstate") == "UP"
+
+
 def _local_ips() -> list[dict[str, str]]:
   try:
     output = subprocess.check_output(["ip", "-j", "addr", "show"], encoding="utf-8")
@@ -100,6 +109,7 @@ def _local_ips() -> list[dict[str, str]]:
     return [
       {"interface": iface.get("ifname", ""), "address": addr.get("local", "")}
       for iface in interfaces
+      if _interface_has_link(iface)
       for addr in iface.get("addr_info", [])
       if addr.get("family") == "inet" and addr.get("local")
     ]

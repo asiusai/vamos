@@ -1,7 +1,12 @@
 #!/bin/sh
 exec 2>&1
 
-# Wait for dbus before starting bluetoothd.
+# Wait for dbus before starting bluetoothd without paying runit's 1 s restart delay.
+i=0
+while [ ! -S /run/dbus/system_bus_socket ] && [ "$i" -lt 50 ]; do
+  sleep 0.05
+  i=$((i + 1))
+done
 sv check dbus >/dev/null || exit 1
 
 mkdir -p /data/bluetooth /var/lib/bluetooth
