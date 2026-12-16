@@ -1,6 +1,7 @@
 """Provision the device identity once, then keep its filesystem read-only."""
 
 import argparse
+import base64
 import ctypes
 import fcntl
 import hashlib
@@ -9,7 +10,9 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import subprocess
+import sys
 import tempfile
 
 PERSIST = Path("/persist")
@@ -18,6 +21,9 @@ ROOT_MAGIC = b"ASIUSID\x01"
 ROOT_BYTES = 64
 ROOT_FILE_BYTES = len(ROOT_MAGIC) + ROOT_BYTES + 32
 MARKER = PERSIST / ".provisioned"
+# The Ops factory certificate (format v1): it binds this device address to the SoC serial. Public, root-owned, read-only.
+CERTIFICATE = PERSIST / "device-certificate"
+CERTIFICATE_MAX_BYTES = 8192
 READY = Path("/run/vamos-identity-ready")
 SIZE = 64 * 1024 * 1024
 OFFSET = (20 * 1024 + 512 + 1) * 1024 * 1024
@@ -125,6 +131,40 @@ def fix_key_access(uid, gid):
     os.close(directory)
 
 
+def device_identity(seed):
+  """The device address of a root secret (Base58 of the ML-DSA-65 public key hash)."""
+  sys.path.insert(0, "/usr/lib")
+  from vamos.agent.pqc import RootIdentity
+  return RootIdentity(seed).identity()
+
+
+def certificate_payload(certificate):
+  """The payload of a factory certificate. The API checks the Ops signature; the device checks only that it names itself."""
+  if len(certificate) > CERTIFICATE_MAX_BYTES or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", certificate):
+    raise ValueError("Invalid device certificate")
+  segment = certificate.split(".", 1)[0]
+  payload = json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+  if not isinstance(payload, dict) or payload.get("type") != "asius-device-certificate" or payload.get("v") != 1:
+    raise ValueError("Invalid device certificate")
+  return payload
+
+
+def install_certificate(certificate, identity, serial):
+  """The caller holds the system lock and has mounted the volume read-write."""
+  payload = certificate_payload(certificate)
+  if payload.get("device") != identity:
+    raise ValueError("The certificate names another device identity")
+  if payload.get("serial") != serial:
+    raise ValueError("The certificate names another SoC serial")
+  if CERTIFICATE.is_symlink():
+    raise ValueError("Certificate path must not be a symlink")
+  atomic_write(CERTIFICATE, certificate.encode() + b"\n", mode=0o444)
+
+
+def soc_serial():
+  return Path("/sys/devices/soc0/serial_number").read_text().strip()
+
+
 def identity_device():
   # Resolve on the running OS disk, never select an unrelated disk's label.
   from vamos.update import DISK, disk_partition, _layout_json
@@ -167,7 +207,8 @@ def mount_identity():
 
 def main(argv=None):
   parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument("action", choices=("initialize", "status", "replace"))
+  parser.add_argument("action", choices=("initialize", "status", "replace", "certificate"),
+                      help="certificate: install the factory certificate from stdin")
   parser.add_argument("--from-file", type=Path, help="Import an existing Asius root-secret file instead of generating one")
   parser.add_argument("--confirm-identity-change", action="store_true",
                       help="Accept a new device identity and loss of access through the previous identity")
@@ -184,9 +225,18 @@ def main(argv=None):
     fcntl.flock(lock, fcntl.LOCK_EX)
     mount_identity()
     if args.action == "status":
-      load_key(KEY)
       print(json.dumps({"key": str(KEY), "mount": command("findmnt", "-n", "-o", "OPTIONS", str(PERSIST)),
-                        "ready": READY.exists()}))
+                        "ready": READY.exists(), "identity": device_identity(load_key(KEY)), "certificate": CERTIFICATE.is_file()}))
+      return 0
+    if args.action == "certificate":
+      certificate = sys.stdin.read(CERTIFICATE_MAX_BYTES + 2).strip()
+      identity = device_identity(load_key(KEY))
+      try:
+        command("mount", "-o", "remount,rw", str(PERSIST))
+        install_certificate(certificate, identity, soc_serial())
+      finally:
+        command("mount", "-o", "remount,ro", str(PERSIST))
+      print(f"Certificate installed for {identity}")
       return 0
     READY.unlink(missing_ok=True)
     replacement = (load_key(args.from_file) if args.from_file else secure_key()) if args.action == "replace" else None
@@ -197,6 +247,8 @@ def main(argv=None):
       if replacement is not None or not KEY.exists() or not MARKER.exists():
         command("mount", "-o", "remount,rw", str(PERSIST))
         provision(account.pw_uid, account.pw_gid, replacement)
+        if replacement is not None:
+          CERTIFICATE.unlink(missing_ok=True)  # It names the old identity.
       else:
         load_key(KEY)
         if not key_access_ok(account.pw_uid, account.pw_gid):
@@ -205,8 +257,8 @@ def main(argv=None):
     finally:
       command("mount", "-o", "remount,ro", str(PERSIST))
     if args.action == "replace":
-      # Keep old user data intact. Require reboot so every process reloads the
-      # identity. Pairing to a new identity is an explicit new enrollment.
+      # Keep old user data intact. The old factory certificate is gone: re-certify (tools/factory/certify.py in the monorepo).
+      # Require reboot so every process reloads the identity. Pairing to a new identity is an explicit new enrollment.
       print("Identity replaced. Reboot the device now.")
     else:
       READY.touch(mode=0o600)

@@ -14,6 +14,7 @@ spec.loader.exec_module(identity)
 def volume(tmp_path, monkeypatch):
   monkeypatch.setattr(identity, 'KEY', tmp_path / 'asius/identity.seed')
   monkeypatch.setattr(identity, 'MARKER', tmp_path / '.provisioned')
+  monkeypatch.setattr(identity, 'CERTIFICATE', tmp_path / 'device-certificate')
   # Tests run as an ordinary user; production runs as root.
   monkeypatch.setattr(identity.os, 'chown', lambda *args: None)
   original_fchown = os.fchown
@@ -112,3 +113,26 @@ def test_empty_gpt_partition_metadata_is_not_a_filesystem(volume, monkeypatch):
   assert commands[0][:2] == ('mkfs.ext4', '-F')
   assert commands[1][0] == 'mount'
   assert 'ro,nosuid,nodev,noexec' in commands[1]
+
+
+def certificate(payload):
+  import base64
+  import json
+  segment = base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b'=').decode()
+  return f'{segment}.c2lnbmF0dXJl'
+
+
+def test_certificate_install_checks_identity_and_serial(volume):
+  device = '7Ldm3H8sV1sBnqXx2qQyTBdgBDLnUC8d7rWgXo9wJbfD'
+  good = certificate({'type': 'asius-device-certificate', 'v': 1, 'kid': '0' * 16, 'device': device, 'serial': '3615161049', 'iat': 1})
+  with pytest.raises(ValueError, match='another device'):
+    identity.install_certificate(good, 'Other' + device[5:], '3615161049')
+  with pytest.raises(ValueError, match='another SoC serial'):
+    identity.install_certificate(good, device, '1')
+  for bad in ('', 'x', 'a.b.c', certificate({'type': 'other', 'v': 1}), 'A' * 9000 + '.b'):
+    with pytest.raises(ValueError):
+      identity.install_certificate(bad, device, '3615161049')
+  assert not identity.CERTIFICATE.exists()
+  identity.install_certificate(good, device, '3615161049')
+  assert identity.CERTIFICATE.read_text() == good + '\n'
+  assert identity.CERTIFICATE.stat().st_mode & 0o7777 == 0o444
