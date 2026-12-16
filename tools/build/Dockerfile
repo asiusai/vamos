@@ -105,6 +105,9 @@ COPY ./build/EDLAA64.EFI /usr/share/vamos/EDLAA64.EFI
 
 # Fix ownership on home directory (overlay COPY runs as root)
 RUN chown -R $USERNAME:$USERNAME /home/$USERNAME
+# The build context gives copied folders and files group write access. System files are writable by root
+# only: sshd (StrictModes, AuthorizedKeysCommand) and sudo check every parent folder.
+RUN find /usr /etc -xdev -user root ! -type l -perm /022 -exec chmod go-w {} +
 # Sudo rules of the owner, the agent, and the program. A syntax error fails the build.
 RUN chown root:root /etc/sudoers.d/* && chmod 0440 /etc/sudoers.d/* && visudo -c
 # Void's default .bashrc doesn't source .bash_aliases
