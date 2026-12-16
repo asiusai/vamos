@@ -16,8 +16,18 @@ os.environ["VAMOS_DATA"] = str(ROOT / "data")
 os.environ["VAMOS_AGENT_RUN"] = str(ROOT / "run")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "userspace/root/usr/lib"))
 
-from vamos.agent import leds, methods, software, speech  # noqa: E402
+from vamos.agent import leds, methods, pairing_invitation, relayd, software, speech  # noqa: E402
 from vamos.agent.program import Program  # noqa: E402
+from vamos.agent.pqc import RootIdentity  # noqa: E402
+from vamos.agent.session import b64  # noqa: E402
+
+# Roles of the test senders. RoleTest uses the real authorized-apps store.
+TEST_ROLES = {"app": "write", "screen": "read", "asius": "storage"}
+mock.patch.object(methods, "app_role", lambda key: TEST_ROLES.get(key)).start()
+
+
+def call(sender: str, method: str, params: dict | None = None) -> dict:
+  return methods.route(sender, "relay", {"jsonrpc": "2.0", "id": 1, "method": method, **({"params": params} if params is not None else {})})
 
 
 class FakeProgram:
@@ -83,20 +93,50 @@ class ProgramSocketTest(unittest.TestCase):
     wait_for(lambda: self.bridge.provides("startStream"))
     reply = {}
 
-    def call():
+    def forward():
       reply.update(methods.route("app", "relay", {"jsonrpc": "2.0", "id": 9, "method": "startStream", "params": {"sdp": "x"}}))
-    caller = threading.Thread(target=call)
+    caller = threading.Thread(target=forward)
     caller.start()
     message = self.fake.receive()
     self.assertEqual((message["type"], message["method"], message["sender"], message["params"]), ("call", "startStream", "app", {"sdp": "x"}))
     self.fake.send({"type": "result", "id": message["id"], "result": {"ok": True}})
     caller.join(3)
     self.assertEqual(reply["result"], {"ok": True})
-    capabilities = methods.getCapabilities()
+    self.assertEqual(message["role"], "write")
+    capabilities = call("app", "getCapabilities")["result"]
+    self.assertEqual(capabilities["role"], "write")
     self.assertEqual(capabilities["program"]["methods"], ["getParams", "startStream"])
     self.assertIn("getSettings", capabilities["os"]["methods"])
     self.assertIn("setServiceHosts", capabilities["os"]["methods"])
     self.assertNotIn("getParams", capabilities["os"]["methods"])
+
+  def test_read_role(self):
+    self.fake.hello({"name": "demo", "methods": ["setNavDestination", "saveParams"], "readMethods": ["setNavDestination"]})
+    wait_for(lambda: self.bridge.provides("saveParams"))
+    capabilities = call("screen", "getCapabilities")["result"]
+    self.assertEqual(capabilities["role"], "read")
+    self.assertEqual(capabilities["program"]["methods"], ["setNavDestination"])
+    self.assertEqual(sorted(capabilities["os"]["methods"]), sorted(methods.READ_METHODS))
+    for method, params in (("saveParams", {"params": {}}), ("getPairingUrl", {"role": "read"}), ("setSettings", {"settings": {"SshEnabled": True}}),
+                           ("factoryReset", None), ("installSoftware", {"url": "a/b"}), ("removeAuthorizedPeer", {"publicKey": "x"})):
+      self.assertEqual(call("screen", method, params)["error"]["code"], -32005, method)
+    reply = {}
+    caller = threading.Thread(target=lambda: reply.update(call("screen", "setNavDestination", {"latitude": 1})))
+    caller.start()
+    message = self.fake.receive()
+    self.assertEqual((message["method"], message["sender"], message["role"]), ("setNavDestination", "screen", "read"))
+    self.fake.send({"type": "result", "id": message["id"], "result": None})
+    caller.join(3)
+    self.assertIn("result", reply)
+    self.assertEqual(call("screen", "getDeviceName")["result"], methods.get_device_name())
+
+  def test_storage_role_and_strangers_cannot_call(self):
+    for sender in ("asius", "stranger"):
+      self.assertEqual(call(sender, "getCapabilities")["error"]["code"], -32002)
+
+  def test_read_methods_must_be_registered(self):
+    self.fake.send({"type": "hello", "protocol": 1, "name": "demo", "methods": ["a"], "readMethods": ["b"]})
+    self.assertEqual(self.fake.receive()["type"], "error")
 
   def test_program_error_code(self):
     self.fake.hello({"name": "demo", "methods": ["boom"]})
@@ -114,7 +154,7 @@ class ProgramSocketTest(unittest.TestCase):
     self.fake.send({"type": "busy", "busy": True, "reason": "engaged"})
     wait_for(lambda: self.bridge.busy() == "engaged")
     self.assertEqual(self.bridge.busy_path.read_text(), "engaged")
-    reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "getPairingUrl"})
+    reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "getPairingUrl", "params": {"role": "read"}})
     self.assertEqual(reply["error"], {"code": -32001, "message": "Device is busy: engaged", "data": {"reason": "engaged"}})
     reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 3, "method": "setSettings", "params": {"settings": {"SshEnabled": True}}})
     self.assertEqual(reply["error"]["code"], -32001)
@@ -161,6 +201,59 @@ class ProgramSocketTest(unittest.TestCase):
     wait_for(lambda: "button" in (self.bridge.current().events if self.bridge.current() else ()))
     self.bridge.emit("button", {"action": "press", "started": 1.5})
     self.assertEqual(self.fake.receive(), {"type": "button", "action": "press", "started": 1.5})
+
+
+class RoleTest(unittest.TestCase):
+  """The authorized-apps store: roles, role-bound invitations, and storage-only keys."""
+
+  def setUp(self):
+    relayd.AUTHORIZED_APPS_PATH.unlink(missing_ok=True)
+    self.device = RootIdentity(os.urandom(64))
+    self.invitations = Path(tempfile.mkdtemp(dir=ROOT))
+    issue, consume = pairing_invitation.issue, pairing_invitation.consume
+    self.patches = [mock.patch.object(relayd, "get_device_private_key", return_value=self.device),
+                    mock.patch.object(pairing_invitation, "issue", lambda recipient, lifetime: issue(recipient, lifetime, root=self.invitations)),
+                    mock.patch.object(pairing_invitation, "consume", lambda jti, recipient: consume(jti, recipient, root=self.invitations))]
+    for patch in self.patches:
+      patch.start()
+
+  def tearDown(self):
+    for patch in self.patches:
+      patch.stop()
+    relayd.AUTHORIZED_APPS_PATH.unlink(missing_ok=True)
+
+  @staticmethod
+  def app() -> tuple[str, str]:
+    key = RootIdentity(os.urandom(64))
+    return key.identity(), b64(key.storage_key().public_key().public_bytes_raw())
+
+  def test_invitation_carries_the_role(self):
+    owner = self.device.identity()
+    for role in ("read", "write"):
+      token = relayd.pairing_url(owner, role).split("#token=")[1]
+      self.assertEqual(relayd.verify_pair_token(token, owner), role)
+      self.assertIsNone(relayd.verify_pair_token(token, owner), "an invitation works once")
+    with self.assertRaises(ValueError):
+      relayd.pairing_url(owner, "storage")
+
+  def test_roles(self):
+    screen, screen_storage = self.app()
+    relayd.authorize_app(screen, screen_storage, "read", "Car screen")
+    self.assertEqual(relayd.app_role(screen), "read")
+    self.assertEqual(relayd.set_app_role(screen, "write")["role"], "write")
+    asius, asius_storage = self.app()
+    self.assertEqual(relayd.add_storage_app(asius, asius_storage, "Asius")["role"], "storage")
+    self.assertEqual(set(relayd.connecting_apps()), {screen})
+    self.assertEqual(set(relayd.load_authorized_apps()), {screen, asius})
+    with self.assertRaises(ValueError):
+      relayd.add_storage_app(screen, screen_storage, "Asius")
+    with self.assertRaises(ValueError):
+      relayd.set_app_role(screen, "admin")
+
+  def test_missing_role_is_write(self):
+    key, storage = self.app()
+    relayd.save_authorized_apps({key: {"publicKey": key, "storagePublicKey": storage}})
+    self.assertEqual(relayd.app_role(key), "write")
 
 
 class RouteTest(unittest.TestCase):

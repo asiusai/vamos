@@ -17,7 +17,7 @@ from vamos.agent.log import log
 from vamos.agent.pairing_invitation import permits_admission
 from vamos.agent.program import program
 from vamos.agent.relay_room import RelayRoom
-from vamos.agent.relayd import authorize_app, load_authorized_apps, verify_pair_token
+from vamos.agent.relayd import app_role, authorize_app, connecting_apps, verify_pair_token
 from vamos.agent.settings import Settings
 from vamos.agent.terminal import TerminalManager
 
@@ -76,18 +76,21 @@ def handle_peer_message(connection: str, sender: str, body: dict, sid: str, owne
     return
   try:
     if body.get("type") == "pair-request":
-      if body.get("publicKey") != sender or not verify_pair_token(body.get("pairToken"), owner):
+      role = verify_pair_token(body.get("pairToken"), owner) if body.get("publicKey") == sender else None
+      if role is None:
         raise ValueError("Invalid pairing invitation")
       storage_public_key = body.get("storagePublicKey")
       if not isinstance(storage_public_key, str):
         raise ValueError("Invalid recording public key")
-      authorize_app(sender, storage_public_key, label=body.get("label") if isinstance(body.get("label"), str) else None)
-      room.send(connection, {"type": "pair-response", "publicKey": owner, "deviceType": device_type(), "name": get_device_name()}, sid)
+      authorize_app(sender, storage_public_key, role, label=body.get("label") if isinstance(body.get("label"), str) else None)
+      room.send(connection, {"type": "pair-response", "publicKey": owner, "deviceType": device_type(), "name": get_device_name(), "role": role}, sid)
       return
-    if sender not in load_authorized_apps():
+    role = app_role(sender)
+    if role not in ("write", "read"):
       return
     if body.get("type") == "event":
-      if body.get("name") == "terminal":
+      # The terminal is a root-capable shell: write role only.
+      if body.get("name") == "terminal" and role == "write":
         terminal_manager.handle(connection, body.get("payload"))
     elif body.get("method"):
       handle_rpc(sender, body, connection, sid)
@@ -161,7 +164,7 @@ def live_state_handler(end_event: threading.Event) -> None:
 def handle_long_poll(ws: WebSocket, relay_host: str, owner: str) -> None:
   global relay_room
   params = Settings()
-  relay_room = RelayRoom(get_device_private_key(), load_authorized_apps,
+  relay_room = RelayRoom(get_device_private_key(), connecting_apps,
                          lambda admission: permits_admission(admission, owner),
                          lambda connection, sender, body, sid: handle_peer_message(connection, sender, body, sid, owner),
                          on_remove=terminal_manager.close_peer)

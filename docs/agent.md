@@ -20,7 +20,7 @@ Directory `/data/vamos/`, owner `vamos-agent`, group `program`, mode `2750`. Fil
 | Path | Content |
 | --- | --- |
 | `/data/vamos/settings/<Key>` | One file per setting. UTF-8 text; JSON for structured values; `0`/`1` for booleans. |
-| `/data/vamos/authorized-apps.json` | `{ "<app public key>": { "publicKey", "storagePublicKey", "label", "createdAt" } }`. Programs may read it to encrypt data for paired apps. |
+| `/data/vamos/authorized-apps.json` | `{ "<app public key>": { "publicKey", "storagePublicKey", "label", "createdAt", "role" } }`. Programs may read it to encrypt recordings for every listed key, of every role. |
 | `/data/vamos/software.json` | `{ "url", "branch", "path", "installedAt" }` of the installed program, or absent. |
 
 Settings keys: `DeviceName`, `GithubUsername`, `GithubSshKeys`, `SshEnabled`, `PhysicalPasswordLogin`, `AppTerminalEnabled`, `BluetoothPairingUntil`, `ApiHost`, `ApiEnabled`.
@@ -37,7 +37,7 @@ Program to agent:
 
 | Message | Meaning |
 | --- | --- |
-| `{"type":"hello","protocol":1,"name":"openpilot","version":"…","methods":["getMessage", …]}` | First message. Register app methods that the agent forwards to the program (`[]` for none). Agent methods win on name clashes. |
+| `{"type":"hello","protocol":1,"name":"openpilot","version":"…","methods":["getMessage", …],"readMethods":["getMessage", …]}` | First message. Register app methods that the agent forwards to the program (`[]` for none). Agent methods win on name clashes. `readMethods` (a subset of `methods`) lists the methods that apps with the read role may call; without it, read apps call no program method. |
 | `{"type":"request","id":3,"method":"sign","params":{…}}` | Device key request. See [Device keys](#device-keys). The agent answers with `reply` and the same `id`. |
 | `{"type":"result","id":7,"result":…}` / `{"type":"result","id":7,"error":{"code":-32000,"message":"…"}}` | Reply to a `call`. |
 | `{"type":"state","state":{…}}` | Program part of the live state. The agent merges these top-level keys into each snapshot until the next `state` message. Send at most 5 times a second. |
@@ -52,7 +52,7 @@ Agent to program:
 | --- | --- |
 | `{"type":"hello","protocol":1,"device":{"identity","signingKey","storageKey"} \| null}` | Answer to `hello`. `signingKey` (ML-DSA-65) and `storageKey` (X-Wing) are base64url public keys. `null`: the identity is missing or damaged. |
 | `{"type":"reply","id":3,"result":{…}}` / `{"type":"reply","id":3,"error":{"code":-32602,"message":"…"}}` | Answer to a `request`. |
-| `{"type":"call","id":7,"sender":"<app public key>","transport":"relay"\|"bluetooth","method":"…","params":{…}}` | Forwarded app RPC. Reply with `result` within 60 s. |
+| `{"type":"call","id":7,"sender":"<app public key>","role":"write"\|"read","transport":"relay"\|"bluetooth","method":"…","params":{…}}` | Forwarded app RPC. Reply with `result` within 60 s. The agent already checked `role` against `readMethods`; the program can refuse parts of a call for the read role (for example messages into the car). |
 | `{"type":"button","action":"press"\|"hold"\|"release","started":<monotonic s>}` | Button event. The agent handles the 3 s hold for pairing itself. |
 
 ## Device keys
@@ -69,6 +69,21 @@ A compromised program can use these operations while it runs. It cannot copy the
 
 Errors: `-32602` for a request that the rules above refuse, `-32601` for an unknown request, `-32000` when the identity is unavailable.
 
+## Roles
+
+Each authorized app has one role. The agent checks it for every request on both transports.
+
+| Role | Gets | Granted by |
+| --- | --- | --- |
+| `write` | Every method, the terminal, live state, recordings. | Bluetooth pairing (button), or an invitation with role `write`. |
+| `read` | Agent methods `echo`, `getCapabilities`, `getSoftware`, `getDeviceName`, `getSettings`, `getNetworkState`, `getTimeChallenge`, `syncTime`; the program's `readMethods`; live state; recordings. No terminal. | An invitation with role `read` (for example a car screen). |
+| `storage` | Recording keys only. The key never opens a session: the relay does not admit it and Bluetooth refuses it. | `addStoragePeer` (for example "Share with Asius"). |
+
+- Only `write` apps manage access: `getPairingUrl(role)`, `setPeerRole`, `addStoragePeer`, `removeAuthorizedPeer`.
+- The invitation token holds the role. The device saves the app with that role after it consumes the invitation. A new pairing replaces the role of a paired app.
+- A record without `role` has role `write`.
+- `getCapabilities` returns the caller's `role` and only the methods that the role may call.
+
 ## App methods
 
 Rules for every method: a success returns a plain result (`null` for actions without data). A failure is a JSON-RPC error with a code from the table below; it never is a result object. Keys are camelCase. Enumerations are strings.
@@ -78,11 +93,14 @@ Agent methods:
 | Method | Result |
 | --- | --- |
 | `echo(s)` | `s` |
-| `getCapabilities` | `{"os":{"version","methods":[…]}, "program":{"name","version","methods"} \| null, "software":<software.json> \| null}`. `os.methods` lists the agent methods. |
+| `getCapabilities` | `{"role", "os":{"version","methods":[…]}, "program":{"name","version","methods"} \| null, "software":<software.json> \| null}`. `role` is the caller's role. `os.methods` lists the agent methods and `program.methods` the program methods that this role may call. |
 | `getDeviceName` / `setDeviceName(name)` | name / `{"name"}` |
 | `getSettings(names?)` | `{<key>: value}`. Readable keys: `ApiEnabled`, `ApiHost`, `AppTerminalEnabled`, `DeviceName`, `GithubSshKeys`, `GithubUsername`, `PhysicalPasswordLogin`, `SshEnabled`. Without `names`: all of them. |
 | `setSettings(settings)` | `{<key>: new value}`. Writable keys: `SshEnabled`, `PhysicalPasswordLogin`, `ApiEnabled`. `null` restores the default. All keys or none: an unknown key fails with `-32602`, a wrong type with `-32000`. `SshEnabled` and `PhysicalPasswordLogin` need an idle device. |
-| `getAuthorizedPeers` / `removeAuthorizedPeer(publicKey)` / `getPairingUrl` | `{"peers":[{"publicKey","label","createdAt"}]}` / `{"removed": bool}` / URL |
+| `getAuthorizedPeers` / `removeAuthorizedPeer(publicKey)` | `{"peers":[{"publicKey","label","createdAt","role"}]}` / `{"removed": bool}` |
+| `getPairingUrl(role)` | One-time invitation URL for another app, 5 minutes. `role`: `write` or `read`. Needs an idle device. |
+| `setPeerRole(publicKey, role)` | The peer record. `role`: `write`, `read`, or `storage`. Needs an idle device. |
+| `addStoragePeer(publicKey, storagePublicKey, label)` | The peer record, role `storage`. Fails for a key with another role. |
 | `setGithubUsername(username)` | `{"username": name \| null}`. An empty name removes the keys. |
 | `getTailscaleState` / `configureTailscale(disconnect?)` | state / login URL or `null` |
 | `getNetworkState`, `refreshNetworks` | See network state below |
@@ -119,6 +137,7 @@ JSON-RPC error codes. Apps match on the code, never on the message. Messages are
 | `-32002` | The app is not paired with the device | |
 | `-32003` | Bluetooth pairing needs pairing mode (hold the button for 3 s) | |
 | `-32004` | Bluetooth is bonded, but the device did not confirm the pairing. Forget the device in the phone's Bluetooth settings and pair again. | |
+| `-32005` | The app's role does not allow the method | |
 
 Program errors pass through with their `code`, `message`, and `data`. Bluetooth pairing failures (`ble-pair-request`) arrive as `{"type":"ble-error","id","error":{"code","message","data"?}}`.
 

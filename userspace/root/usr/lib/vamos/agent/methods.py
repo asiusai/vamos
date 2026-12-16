@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import subprocess
 import threading
 import time
@@ -20,8 +19,8 @@ from vamos.agent.dispatch import _json_value, _string, dispatcher
 from vamos.agent.identity import get_device_identity
 from vamos.agent.log import log
 from vamos.agent.program import ProgramError, program
-from vamos.agent.relayd import forget_app, load_authorized_apps, pairing_url
-from vamos.agent.rpc import INVALID_PARAMS, METHOD_NOT_FOUND, dict_of, either, error_object, handle, list_of, one_of, regex
+from vamos.agent.relayd import CONNECTING_ROLES, ROLES, add_storage_app, app_role, forget_app, load_authorized_apps, pairing_url, set_app_role
+from vamos.agent.rpc import INVALID_PARAMS, METHOD_NOT_FOUND, NOT_ALLOWED, NOT_AUTHORIZED, dict_of, either, error_object, handle, list_of, one_of, regex
 from vamos.agent.service_hosts import api_origin
 from vamos.agent.session import b64
 from vamos.agent.settings import KEYS, Settings
@@ -42,6 +41,8 @@ WRITABLE_SETTINGS = {"SshEnabled", "PhysicalPasswordLogin", "ApiEnabled"}
 # Settings that change device access: the busy lock blocks them.
 ACCESS_SETTINGS = {"SshEnabled", "PhysicalPasswordLogin"}
 LIVE_SETTINGS = ("SshEnabled", "PhysicalPasswordLogin", "AppTerminalEnabled", "ApiEnabled", "ApiHost")
+# Agent methods for the read role. Every other agent method and the terminal need the write role.
+READ_METHODS = frozenset({"echo", "getCapabilities", "getSoftware", "getDeviceName", "getSettings", "getNetworkState", "getTimeChallenge", "syncTime"})
 # Methods that can take long. Transports run them outside their receive loop.
 BLOCKING_METHODS = {"installSoftware", "checkOsUpdate", "getSoftwareBranches", "uninstallSoftware", "connectNetwork", "configureTailscale", "setGithubUsername", "factoryReset",
                     "installOsUpdate", "refreshNetworks"}
@@ -87,11 +88,6 @@ dispatcher.add_method(lambda s: s, method_name="echo", s=_json_value)
 
 
 @dispatcher.add_method
-def getCapabilities() -> dict[str, Any]:
-  return {"os": {"version": os_version(), "methods": agent_methods()}, "program": program.info(), "software": software.installed()}
-
-
-@dispatcher.add_method
 def getSoftware() -> dict[str, Any]:
   return software.state()
 
@@ -130,9 +126,13 @@ def setDeviceName(name: str) -> dict[str, str]:
   return {"name": name}
 
 
+def _peer(app: dict[str, Any]) -> dict[str, Any]:
+  return {"publicKey": app["publicKey"], "label": app.get("label"), "createdAt": app.get("createdAt"), "role": app["role"]}
+
+
 @dispatcher.add_method
 def getAuthorizedPeers() -> dict[str, Any]:
-  return {"peers": [{"publicKey": key, "label": app.get("label"), "createdAt": app.get("createdAt")} for key, app in load_authorized_apps().items()]}
+  return {"peers": [_peer(app) for app in load_authorized_apps().values()]}
 
 
 @dispatcher.add_method(publicKey=_string)
@@ -140,10 +140,21 @@ def removeAuthorizedPeer(publicKey: str) -> dict[str, Any]:
   return {"removed": forget_app(publicKey)}
 
 
-@dispatcher.add_method
-def getPairingUrl() -> str:
+@dispatcher.add_method(publicKey=_string, role=one_of(*ROLES))
+def setPeerRole(publicKey: str, role: str) -> dict[str, Any]:
+  return _peer(set_app_role(publicKey, role))
+
+
+@dispatcher.add_method(publicKey=_string, storagePublicKey=_string, label=regex(r"[^\x00-\x1f]{1,80}"))
+def addStoragePeer(publicKey: str, storagePublicKey: str, label: str) -> dict[str, Any]:
+  """Recording access only, for a key that never connects (for example "Share with Asius")."""
+  return _peer(add_storage_app(publicKey, storagePublicKey, label))
+
+
+@dispatcher.add_method(role=one_of(*sorted(CONNECTING_ROLES)))
+def getPairingUrl(role: str) -> str:
   program.require_idle()
-  return pairing_url(get_device_identity())
+  return pairing_url(get_device_identity(), role)
 
 
 @dispatcher.add_method(username=regex(r'\s*(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?)?\s*'))
@@ -252,21 +263,27 @@ def set_service_hosts(sender: str, transport: str, api: str, storage: str) -> di
   settings.put("ApiEnabled", False)
   settings.put("ApiHost", api_host)
   settings.put("ApiEnabled", bool(api_host))
-  result = program.call(sender, transport, "setServiceHosts", {"storage": storage}) if program.provides("setServiceHosts") else None
+  result = program.call(sender, "write", transport, "setServiceHosts", {"storage": storage}) if program.provides("setServiceHosts") else None
   return {"api": api_host, "storage": result.get("storage") if isinstance(result, dict) else None}
 
 
-def methods_for(sender: str, transport: str) -> dict[str, Any]:
+def get_capabilities(role: str) -> dict[str, Any]:
+  """Methods that this app's role may call: agent methods in os.methods, program methods in program.methods."""
+  return {"role": role, "os": {"version": os_version(), "methods": agent_methods(role)}, "program": program.info(role), "software": software.installed()}
+
+
+def methods_for(sender: str, transport: str, role: str = "write") -> dict[str, Any]:
   return dispatcher | {
+    "getCapabilities": lambda: get_capabilities(role),
     "setServiceHosts": lambda api, storage: set_service_hosts(sender, transport, api, storage),
     "getTimeChallenge": lambda: clock_challenges.challenge(sender),
     "syncTime": lambda challenge, unixTimeMs: clock_challenges.sync(sender, challenge, unixTimeMs),
   }
 
 
-def agent_methods() -> list[str]:
-  """Methods the agent serves itself. getCapabilities returns them as os.methods."""
-  return sorted(methods_for("", ""))
+def agent_methods(role: str = "write") -> list[str]:
+  """Agent methods that the role may call. getCapabilities returns them as os.methods."""
+  return sorted(name for name in methods_for("", "") if role == "write" or name in READ_METHODS)
 
 
 _CHECKS = {"setServiceHosts": {"api": _string, "storage": _string}}
@@ -277,20 +294,25 @@ def _error(request_id: Any, code: int, message: str) -> dict:
 
 
 def route(sender: str, transport: str, body: dict) -> dict:
-  """Run one JSON-RPC request from an authorized app. Return the JSON-RPC reply."""
+  """Run one JSON-RPC request from an authorized app. The app's role decides which methods it may call. Return the JSON-RPC reply."""
   method = body.get("method")
   request_id = body.get("id")
-  table = methods_for(sender, transport)
+  role = app_role(sender)
+  if role not in CONNECTING_ROLES:
+    return _error(request_id, NOT_AUTHORIZED, "App is not authorized")
+  table = methods_for(sender, transport, role)
   if isinstance(method, str) and method not in table and program.provides(method):
     params = body.get("params") or {}
     if not isinstance(params, dict):
       return _error(request_id, INVALID_PARAMS, "Invalid params")
     try:
-      return {"jsonrpc": "2.0", "id": request_id, "result": program.call(sender, transport, method, params)}
+      return {"jsonrpc": "2.0", "id": request_id, "result": program.call(sender, role, transport, method, params)}
     except ProgramError as e:
       return {"jsonrpc": "2.0", "id": request_id, "error": error_object(e)}
   if isinstance(method, str) and method not in table:
     return _error(request_id, METHOD_NOT_FOUND, "Method not available: no program provides it")
+  if role != "write" and method not in READ_METHODS:
+    return _error(request_id, NOT_ALLOWED, "This app's role does not allow this method")
   checks = _CHECKS.get(method or "")
   if checks:
     params = body.get("params") or {}

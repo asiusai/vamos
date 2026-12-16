@@ -15,7 +15,7 @@ from typing import Any
 
 from vamos.agent import keys
 from vamos.agent.log import log
-from vamos.agent.rpc import BUSY, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, SERVER_ERROR, RpcError
+from vamos.agent.rpc import BUSY, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, NOT_ALLOWED, SERVER_ERROR, RpcError
 from vamos.agent.settings import RUN_ROOT, atomic_write
 
 PROTOCOL = 1
@@ -51,6 +51,7 @@ class ProgramConnection:
     self.name: str | None = None
     self.version: str | None = None
     self.methods: frozenset[str] = frozenset()
+    self.read_methods: frozenset[str] = frozenset()
     self.state: dict[str, Any] = {}
     self.busy: str | None = None
     self.leds: list[list[float]] | None = None
@@ -87,9 +88,13 @@ class ProgramConnection:
       methods = message.get("methods") or []
       if not isinstance(methods, list) or not all(isinstance(m, str) for m in methods):
         raise ValueError("methods must be a list of names")
+      read_methods = message.get("readMethods") or []
+      if not isinstance(read_methods, list) or not set(read_methods) <= set(methods):
+        raise ProtocolError("readMethods must be a list of registered methods")
       self.name = str(message.get("name") or "program")[:64]
       self.version = str(message.get("version") or "")[:128]
       self.methods = frozenset(methods)
+      self.read_methods = frozenset(read_methods)
       self.ready = True
       try:
         device = keys.public_keys()
@@ -159,11 +164,11 @@ class ProgramConnection:
                 purpose=params.get("purpose") if isinstance(params, dict) else None, error=reply["error"]["message"])
     self.send(reply)
 
-  def call(self, call_id: int, sender: str, transport: str, method: str, params: dict) -> Any:
+  def call(self, call_id: int, sender: str, role: str, transport: str, method: str, params: dict) -> Any:
     pending = _Pending()
     self.pending[call_id] = pending
     try:
-      self.send({"type": "call", "id": call_id, "sender": sender, "transport": transport, "method": method, "params": params})
+      self.send({"type": "call", "id": call_id, "sender": sender, "role": role, "transport": transport, "method": method, "params": params})
       if not pending.event.wait(CALL_TIMEOUT_S) or pending.reply is None:
         raise ProgramError(SERVER_ERROR, "The program did not answer")
       if "error" in pending.reply:
@@ -203,11 +208,12 @@ class Program:
     connections = self.active()
     return next((c for c in connections if c.name is not None), connections[0] if connections else None)
 
-  def info(self) -> dict | None:
+  def info(self, role: str = "write") -> dict | None:
+    """The program and the methods that the role may call."""
     named = [c for c in self.active() if c.name is not None]
     if not named:
       return None
-    methods = sorted({m for c in named for m in c.methods})
+    methods = sorted({m for c in named for m in (c.methods if role == "write" else c.read_methods)})
     # Connections that only use device keys or LEDs register no methods: name the program after a method provider.
     primary = next((c for c in named if c.methods), named[0])
     return {"name": primary.name, "version": primary.version, "methods": methods}
@@ -218,11 +224,17 @@ class Program:
   def provides(self, method: str) -> bool:
     return self._provider(method) is not None
 
-  def call(self, sender: str, transport: str, method: str, params: dict) -> Any:
+  def allows(self, method: str, role: str) -> bool:
+    connection = self._provider(method)
+    return connection is not None and (role == "write" or method in connection.read_methods)
+
+  def call(self, sender: str, role: str, transport: str, method: str, params: dict) -> Any:
     connection = self._provider(method)
     if connection is None:
       raise ProgramError(METHOD_NOT_FOUND, "Method not available: no program provides it")
-    return connection.call(next(self.ids), sender, transport, method, params)
+    if not self.allows(method, role):
+      raise ProgramError(NOT_ALLOWED, "This app's role does not allow this method")
+    return connection.call(next(self.ids), sender, role, transport, method, params)
 
   def state(self) -> dict[str, Any]:
     state: dict[str, Any] = {}

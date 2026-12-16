@@ -19,6 +19,7 @@ BUSY = -32001  # busy lock; data {"reason"}
 NOT_AUTHORIZED = -32002  # the app is not paired with the device
 PAIRING_MODE_OFF = -32003  # Bluetooth pairing needs pairing mode (hold the button)
 PAIRING_NOT_CONFIRMED = -32004  # Bluetooth is bonded, but the pairing was not confirmed on the device: forget the bond and pair again
+NOT_ALLOWED = -32005  # the app's role does not allow the method
 
 
 class RpcError(Exception):

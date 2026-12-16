@@ -29,7 +29,7 @@ from vamos.agent.device_type import device_type
 from vamos.agent.pairing_confirmation import Confirmation
 from vamos.agent.terminal import TerminalManager
 from vamos.agent.pairing_mode import disable_pairing_mode, enable_pairing_mode, pairing_mode_active
-from vamos.agent.relayd import authorize_app, load_authorized_apps
+from vamos.agent.relayd import app_role, authorize_app, connecting_apps
 from vamos.agent.rpc import NOT_AUTHORIZED, PAIRING_MODE_OFF, PAIRING_NOT_CONFIRMED, RpcError, error_object
 
 BLUEZ_SERVICE = "org.bluez"
@@ -414,7 +414,7 @@ class BlePeerEngine:
       return False
     if expected_sid is not None and session.session_id(recipient) != expected_sid:
       return False
-    if not allow_unauthorized and recipient not in load_authorized_apps():
+    if not allow_unauthorized and recipient not in connecting_apps():
       return False
     return await self.tx.send_text(wrap_peer(session.encrypt(recipient, json.dumps(body), expected_sid=expected_sid)))
 
@@ -467,7 +467,7 @@ class BlePeerEngine:
         storage_public_key = body.get("storagePublicKey")
         if not isinstance(storage_public_key, str):
           raise ValueError("Invalid recording public key")
-        authorize_app(sender, storage_public_key, label)
+        authorize_app(sender, storage_public_key, "write", label)
       except Exception:
         self.pairing_confirmation.failed(device)
         raise
@@ -479,6 +479,7 @@ class BlePeerEngine:
       "publicKey": self.dongle_id,
       "deviceType": device_type(),
       "name": get_device_name(),
+      "role": app_role(sender),
     })
 
   async def handle_rpc(self, sender: str, body: dict[str, Any]) -> None:
@@ -532,15 +533,17 @@ class BlePeerEngine:
       else:
         await self.send_error(sender, error, body.get('id'))
     finally:
-      if sender not in load_authorized_apps():
+      if sender not in connecting_apps():
         session.forget(sender)
         self.peer_devices.pop(sender, None)
         self.terminal_manager.close_peer(sender)
 
   async def handle_authenticated(self, sender: str, body: dict[str, Any], device: str) -> None:
-    authorized = sender in load_authorized_apps()
+    role = app_role(sender)
+    authorized = role in ("write", "read")
     if body.get('type') == 'ble-pair-request':
-      await self.handle_pair_request(sender, body, device, authorized)
+      # Bluetooth pairing grants the write role. A read app pairs again with the button to get it.
+      await self.handle_pair_request(sender, body, device, role == "write")
       return
     if not authorized:
       raise RpcError(NOT_AUTHORIZED, 'App is not authorized')
@@ -556,7 +559,9 @@ class BlePeerEngine:
       await self.handle_rpc(sender, body)
     elif message_type == "event":
       if body.get("name") == "terminal":
-        self.terminal_manager.handle(sender, body.get("payload"))
+        # The terminal is a root-capable shell: write role only.
+        if role == "write":
+          self.terminal_manager.handle(sender, body.get("payload"))
       else:
         log.event("asius.bluetooth.event", sender=sender, name=body.get("name"), payload=body.get("payload"))
 
@@ -564,7 +569,7 @@ class BlePeerEngine:
     while not stop.is_set():
       try:
         peer, body = await asyncio.wait_for(self.terminal_output.get(), timeout=0.5)
-        if peer not in load_authorized_apps():
+        if peer not in connecting_apps():
           self.terminal_manager.close_peer(peer)
           continue
         await self.send_body(peer, body)
@@ -613,7 +618,7 @@ class BlePeerEngine:
         if self.tx.notifying and self.active_peers:
           snapshot = methods.live_snapshot()
           for peer in list(self.active_peers):
-            if peer in load_authorized_apps():
+            if peer in connecting_apps():
               session = self.sessions.get(self.peer_devices.get(peer, ''))
               sid = session.session_id(peer) if session else None
               if sid is None:

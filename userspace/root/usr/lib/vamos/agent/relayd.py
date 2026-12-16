@@ -21,6 +21,10 @@ from vamos.agent.session import b64, canonical, unb64
 
 AUTHORIZED_APPS_PATH = DATA_ROOT / "authorized-apps.json"
 PAIR_TOKEN_SECONDS = 300
+# Roles of authorized apps (docs/agent.md, "Roles"). write: every method and the terminal. read: the methods in
+# READ_METHODS and the program's readMethods, live state, recordings. storage: recording keys only, no connection.
+ROLES = ("write", "read", "storage")
+CONNECTING_ROLES = frozenset({"write", "read"})
 
 
 def backoff(retries: int) -> int:
@@ -79,6 +83,7 @@ def load_authorized_apps(*, strict: bool = False) -> dict[str, dict[str, str | i
           record["label"] = app["label"]
         if isinstance(app.get("createdAt"), (int, float)):
           record["createdAt"] = int(app["createdAt"])
+        record["role"] = app["role"] if app.get("role") in ROLES else "write"
       apps[public_key] = record
     _authorized_cache = (version, apps)
     return {key: dict(record) for key, record in apps.items()}
@@ -86,6 +91,16 @@ def load_authorized_apps(*, strict: bool = False) -> dict[str, dict[str, str | i
     if strict:
       raise
     return {}
+
+
+def connecting_apps() -> dict[str, dict[str, str | int]]:
+  """Apps that may open a session (relay or Bluetooth). Storage-only apps never connect."""
+  return {key: app for key, app in load_authorized_apps().items() if app["role"] in CONNECTING_ROLES}
+
+
+def app_role(public_key: str) -> str | None:
+  app = load_authorized_apps().get(public_key)
+  return str(app["role"]) if app else None
 
 
 def save_authorized_apps(apps: dict[str, dict[str, str | int]]) -> None:
@@ -101,8 +116,12 @@ def authorized_apps_lock():
     yield
 
 
-def authorize_app(public_key: str, storage_public_key: str, label: str | None = None) -> dict[str, str | int]:
-  program.require_idle()
+def authorize_app(public_key: str, storage_public_key: str, role: str, label: str | None = None) -> dict[str, str | int]:
+  """Save an app with a role. A new pairing replaces the role of an app that was already paired."""
+  if role not in ROLES:
+    raise ValueError("Invalid role")
+  if role in CONNECTING_ROLES:
+    program.require_idle()
   if not is_identity(public_key):
     raise ValueError("invalid app peer key")
   decode_storage_public_key(storage_public_key)
@@ -112,11 +131,33 @@ def authorize_app(public_key: str, storage_public_key: str, label: str | None = 
     apps = load_authorized_apps(strict=True)
     app = apps.get(public_key, {"publicKey": public_key, "createdAt": int(wall_time())})
     app['storagePublicKey'] = storage_public_key
+    app["role"] = role
     if label:
       app["label"] = label
     apps[public_key] = app
     save_authorized_apps(apps)
     return app
+
+
+def add_storage_app(public_key: str, storage_public_key: str, label: str) -> dict[str, str | int]:
+  """Give a key recording access only (for example "Share with Asius"). The key needs no session with the device."""
+  existing = load_authorized_apps(strict=True).get(public_key)
+  if existing and existing["role"] != "storage":
+    raise ValueError("This key already has device access. Change its role instead.")
+  return authorize_app(public_key, storage_public_key, "storage", label)
+
+
+def set_app_role(public_key: str, role: str) -> dict[str, str | int]:
+  if role not in ROLES:
+    raise ValueError("Invalid role")
+  program.require_idle()
+  with authorized_apps_lock():
+    apps = load_authorized_apps(strict=True)
+    if public_key not in apps:
+      raise ValueError("This app is not authorized")
+    apps[public_key]["role"] = role
+    save_authorized_apps(apps)
+    return apps[public_key]
 
 
 def forget_app(public_key: str) -> bool:
@@ -138,25 +179,32 @@ def sign_jwt(payload: dict, expiry_seconds: int) -> str:
   return f"{signed}.{b64(key.sign(signed.encode()))}"
 
 
-def pairing_url(recipient: str) -> str:
-  token = sign_jwt({"type": "pair", "to": recipient, "jti": pairing_invitation.issue(recipient, PAIR_TOKEN_SECONDS)}, PAIR_TOKEN_SECONDS)
+def pairing_url(recipient: str, role: str) -> str:
+  """A one-time invitation for another app. The signed token holds the role that the device grants."""
+  if role not in CONNECTING_ROLES:
+    raise ValueError("Invalid role")
+  token = sign_jwt({"type": "pair", "to": recipient, "role": role, "jti": pairing_invitation.issue(recipient, PAIR_TOKEN_SECONDS)}, PAIR_TOKEN_SECONDS)
   return f"https://app.asius.ai/pair#token={token}"
 
 
-def verify_pair_token(token: str | None, recipient: str) -> bool:
+def verify_pair_token(token: str | None, recipient: str) -> str | None:
+  """Consume a valid invitation. Return its role, or None."""
   try:
     if not isinstance(token, str) or len(token) > 16384:
-      return False
+      return None
     header, payload, signature = token.split('.')
     algorithm = json.loads(unb64(header))
     if algorithm.get('alg') != 'ML-DSA-65':
-      return False
+      return None
     verify_signature(recipient, unb64(algorithm['key']), unb64(signature), f"{header}.{payload}".encode())
     verified = json.loads(unb64(payload))
-    return (verified.get("type") == "pair" and verified.get("to") == recipient and
-            pairing_invitation.consume(verified.get("jti"), recipient))
+    role = verified.get("role")
+    if (verified.get("type") == "pair" and verified.get("to") == recipient and role in CONNECTING_ROLES and
+        pairing_invitation.consume(verified.get("jti"), recipient)):
+      return role
+    return None
   except Exception:
-    return False
+    return None
 
 
 def run() -> None:
