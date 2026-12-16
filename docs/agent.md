@@ -63,9 +63,8 @@ A compromised program can use these operations while it runs. It cannot copy the
 
 | Request | Params | Result |
 | --- | --- | --- |
-| `sign` | `{"purpose":"navigation"\|"turn","claims":{"method","path"}}` | `{"token"}`: ML-DSA-65 JWT, `type` = purpose, `aud` `asius-navigation` or `asius-turn`, `identity`, 60 s. |
-| `sign` | `{"purpose":"storage-home","claims":{"storage"}}` | `{"token"}`: JWT, `aud` `asius-services`, `device`, 300 s. |
-| `sign` | `{"purpose":"storage-request"\|"storage-access"\|"storage-index","document":{…}}` | `{"signature"}` over the canonical JSON of `document`. Storage protocol 2: the document names this device and its signing key. `storage-request` has exactly `v`, `identity`, `signingKey`, `method`, `path`, `bodyHash`, `scope` (`asius-storage-request-pq-v1`), `timestamp`. `storage-access` has exactly `v`, `owner`, `signingKey`, `version`, `updatedAt`, `activeKey`, `authorizedApps`, `keys`. `storage-index` has at least `alg`, `owner`, `path`, `signingKey`, `encryptedLength`, `fragments`, and no `signature`. |
+| `sign` | `{"purpose":"request","request":{"aud","method","path","bodyHash"}}` | `{"authorization"}`: `Asius <token>`, the Asius request signature (API `schema/request-proof.ts`): scope `asius-request-v1`, this device, 60 s, random nonce. `aud` is an https origin. For the API origin (`ApiHost`) only `GET /v1/nav/…`, `POST /v1/turn/credentials`, and `PUT /v1/devices/<this device>/storage`; for any other origin only paths under `/v1/<this device>/` (storage). Never registration. |
+| `sign` | `{"purpose":"storage-access"\|"storage-index","document":{…}}` | `{"signature"}` over the canonical JSON of `document`. Storage protocol 2: the document names this device and its signing key. `storage-access` has exactly `v`, `owner`, `signingKey`, `version`, `updatedAt`, `activeKey`, `authorizedApps`, `keys`. `storage-index` has at least `alg`, `owner`, `path`, `signingKey`, `storedLength`, `fragments`, and no `signature`. |
 | `unwrapRecordingKey` | `{"keyId","grant"}` | `{"key"}`: the recording folder key of a grant from this device to itself (`XWING-HKDF-SHA384-A256GCM`). |
 
 Errors: `-32602` for a request that the rules above refuse, `-32601` for an unknown request, `-32000` when the identity is unavailable.
@@ -96,7 +95,7 @@ Agent methods:
 | `installSoftware(url, branch?)` / `uninstallSoftware` | `<software.json>` / `{"removed": path \| null}`. See install flow. |
 | `getSoftwareBranches(url)` | `{"url", "default", "branches"}`: the branches of a repository (`git ls-remote`, default branch first, at most 500). `url` is an https Git URL or `owner/repository` (GitHub). |
 | `factoryReset` | `null`. Wipes `/data` on the next boot. |
-| `getServiceRegistration(challenge, terms)` | Signed device proof for Asius service registration: device key, challenge, Asius terms version (`2026-12-15`), hardware serial |
+| `getServiceRegistration(terms)` | `{"authorization","body"}`: the signed `POST /v1/devices/<this device>/registration` request. `body` is the exact JSON to send (`{"terms"}`; the Asius terms version is `2026-12-15`). The app adds the verification token. |
 | `setServiceHosts(api, storage)` | `{"api", "storage"}`. The agent sets `ApiHost`/`ApiEnabled` and sends `setServiceHosts(storage)` to the program (when it provides the method). `storage` is the program's reply, or `null`. |
 
 All other methods go to the program that registered them, unchanged (for example `getVersion`, `getParams(names)`, `saveParams(params)`). Without one, the agent returns error `-32601`.

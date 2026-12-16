@@ -1,6 +1,7 @@
 """Agent app methods and the router to the program's methods. Both transports (relay and Bluetooth) use route()."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -12,15 +13,17 @@ from typing import Any
 import requests
 
 from vamos.agent import network as _network  # noqa: F401  registers the network methods
-from vamos.agent import software
+from vamos.agent import keys, software
 from vamos.agent.clock import ClockChallenges
 from vamos.agent.device_name import DEFAULT_NAME, get_device_name
 from vamos.agent.dispatch import _json_value, _string, dispatcher
 from vamos.agent.identity import get_device_identity
 from vamos.agent.log import log
 from vamos.agent.program import ProgramError, program
-from vamos.agent.relayd import forget_app, load_authorized_apps, pairing_url, sign_jwt
+from vamos.agent.relayd import forget_app, load_authorized_apps, pairing_url
 from vamos.agent.rpc import INVALID_PARAMS, METHOD_NOT_FOUND, dict_of, either, error_object, handle, list_of, one_of, regex
+from vamos.agent.service_hosts import api_origin
+from vamos.agent.session import b64
 from vamos.agent.settings import KEYS, Settings
 
 OS_VERSION_FILE = Path("/VERSION")
@@ -28,7 +31,6 @@ OS_UPDATE_STATE_FILE = Path("/data/vamos-update/state.json")
 OS_UPDATE_MANIFEST = "https://dist.asius.ai/vamos/vamos.json"
 BOOT_ID_FILE = Path("/proc/sys/kernel/random/boot_id")
 RESET_MARKER = Path("/data/__system_reset__")
-SERIAL_FILE = Path("/sys/devices/soc0/serial_number")
 # Version of the Asius Terms of Service that registration accepts. The API and the app use the same value.
 SERVICE_TERMS = "2026-12-15"
 LIVE_STATE_INTERVAL_S = 0.2
@@ -163,19 +165,16 @@ def setGithubUsername(username: str) -> dict[str, str | None]:
   return {"username": username}
 
 
-@dispatcher.add_method(challenge=regex(r"[a-f0-9]{64}"), terms=_string)
-def getServiceRegistration(challenge: str, terms: str) -> str:
-  """A signed device proof for Asius service registration. It names only the Asius terms."""
+@dispatcher.add_method(terms=_string)
+def getServiceRegistration(terms: str) -> dict[str, str]:
+  """The signed registration request of this device: the app sends `body` with `authorization` to the API.
+  The body names only the Asius terms."""
   if terms != SERVICE_TERMS:
     raise ValueError("Service terms changed. Update the app and the device.")
-  payload: dict[str, Any] = {"type": "service-registration", "aud": "asius-services", "device": get_device_identity(), "challenge": challenge, "terms": terms}
-  try:
-    serial = SERIAL_FILE.read_text().strip()
-    if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", serial):
-      payload["serial"] = serial
-  except OSError:
-    pass
-  return sign_jwt(payload, expiry_seconds=300)
+  body = json.dumps({"terms": terms}, separators=(",", ":"))
+  path = f"/v1/devices/{get_device_identity()}/registration"
+  digest = b64(hashlib.sha256(body.encode()).digest())
+  return {"authorization": keys.authorization(api_origin(), "POST", path, digest), "body": body}
 
 
 @dispatcher.add_method

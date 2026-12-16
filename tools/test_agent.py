@@ -293,7 +293,7 @@ class ProgramProtocolTest(unittest.TestCase):
     self.assertIsNone(self.bridge.info())
 
   def test_requires_hello_first(self):
-    self.fake.send({"type": "request", "id": 1, "method": "sign", "params": {"purpose": "turn"}})
+    self.fake.send({"type": "request", "id": 1, "method": "sign", "params": {"purpose": "request"}})
     self.assertEqual(self.fake.receive()["type"], "error")
     self.assertEqual(self.fake.file.readline(), b"")
 
@@ -303,32 +303,53 @@ class ProgramProtocolTest(unittest.TestCase):
     self.assertEqual(device["signingKey"], self.own()["signingKey"])
     self.assertEqual(len(device["storageKey"]), 1622)
 
-  def test_signs_tokens(self):
-    from vamos.agent.session import unb64
+  def request_claims(self, authorization: str) -> dict:
+    from vamos.agent.session import canonical, unb64
+    self.assertTrue(authorization.startswith("Asius "))
+    signed = json.loads(unb64(authorization.removeprefix("Asius ")))
+    claims = {key: value for key, value in signed.items() if key != "signature"}
+    self.verify(canonical(claims), signed["signature"])
+    return claims
+
+  def test_signs_requests(self):
     self.fake.hello({"name": "demo", "methods": []})
-    for purpose, claims, audience in (("navigation", {"method": "GET", "path": "/directions/v5/x"}, "asius-navigation"),
-                                      ("turn", {"method": "POST", "path": "/v1/turn/credentials"}, "asius-turn"),
-                                      ("storage-home", {"storage": "https://storage.asius.ai"}, "asius-services")):
-      token = self.request("sign", {"purpose": purpose, "claims": claims})["result"]["token"]
-      header, body, signature = token.split(".")
-      self.verify(f"{header}.{body}".encode(), signature)
-      payload = json.loads(unb64(body))
-      self.assertEqual((payload["type"], payload["aud"]), (purpose, audience))
-      self.assertEqual(payload.get("identity", payload.get("device")), self.identity.identity())
-      self.assertLessEqual(payload["exp"] - payload["iat"], 300)
+    own = self.own()
+    body = "A" * 43
+    for aud, method, path in (("https://api.asius.ai", "GET", "/v1/nav/search?q=a&session=0123456789abcdef"),
+                              ("https://api.asius.ai", "POST", "/v1/turn/credentials"),
+                              ("https://api.asius.ai", "PUT", f"/v1/devices/{own['identity']}/storage"),
+                              ("https://storage.example", "PUT", f"/v1/{own['identity']}/recordings/x")):
+      reply = self.request("sign", {"purpose": "request", "request": {"aud": aud, "method": method, "path": path, "bodyHash": body}})
+      claims = self.request_claims(reply["result"]["authorization"])
+      self.assertEqual({k: claims[k] for k in ("scope", "aud", "identity", "signingKey", "method", "path", "bodyHash")},
+                       {"scope": "asius-request-v1", "aud": aud, "identity": own["identity"], "signingKey": own["signingKey"],
+                        "method": method, "path": path, "bodyHash": body})
+      self.assertEqual(claims["exp"] - claims["iat"], 60)
+      self.assertEqual(len(claims["nonce"]), 22)
 
   def test_refuses_other_messages(self):
     self.fake.hello({"name": "demo", "methods": []})
     own = self.own()
+    body = "A" * 43
+    request = lambda aud, method, path: {"purpose": "request", "request": {"aud": aud, "method": method, "path": path, "bodyHash": body}}
     for params in ({"purpose": "pair", "claims": {"to": "x"}},
                    {"purpose": "service-registration", "claims": {}},
-                   {"purpose": "turn", "claims": {"method": "GET", "path": "/x", "identity": "other"}},
-                   {"purpose": "turn", "claims": {"method": "GET", "path": "relative"}},
-                   {"purpose": "storage-request", "document": own | {"v": 2, "method": "GET", "path": "/", "bodyHash": "x",
-                                                                       "scope": "asius-session-xwing-v1", "timestamp": 1}},
+                   {"purpose": "turn", "claims": {"method": "POST", "path": "/v1/turn/credentials"}},
+                   request("https://api.asius.ai", "POST", f"/v1/devices/{own['identity']}/registration"),
+                   request("https://api.asius.ai", "PUT", "/v1/devices/other/storage"),
+                   request("https://api.asius.ai", "GET", f"/v1/{own['identity']}/recordings"),
+                   request("https://storage.example", "GET", "/v1/other/recordings"),
+                   request("https://storage.example", "POST", f"/v1/devices/{own['identity']}/registration"),
+                   request("http://storage.example", "GET", f"/v1/{own['identity']}/storage"),
+                   request("https://storage.example/path", "GET", f"/v1/{own['identity']}/storage"),
+                   request("https://storage.example", "GET", "relative"),
+                   {"purpose": "request", "request": {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/x", "bodyHash": "x"}},
+                   {"purpose": "request", "request": {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/x", "bodyHash": body, "iat": 1}},
                    {"purpose": "storage-access", "document": {"v": 2, "owner": "other", "signingKey": own["signingKey"], "version": 1,
                                                               "updatedAt": 1, "activeKey": "k_a", "authorizedApps": [], "keys": []}},
                    {"purpose": "storage-index", "document": {"anything": 1}},
+                   {"purpose": "storage-index", "document": {"alg": "none", "owner": own["identity"], "signingKey": own["signingKey"],
+                                                             "path": "x", "encryptedLength": 10, "fragments": []}},
                    {"purpose": "raw", "document": "asius-room-auth-pq-v1"}):
       reply = self.request("sign", params)
       self.assertEqual(reply["error"]["code"], -32602, params)
@@ -339,12 +360,10 @@ class ProgramProtocolTest(unittest.TestCase):
     self.fake.hello({"name": "demo", "methods": []})
     own = self.own()
     documents = {
-      "storage-request": {"v": 2, **own, "method": "PUT", "path": "/v1/x/access", "bodyHash": "h",
-                          "scope": "asius-storage-request-pq-v1", "timestamp": 1},
       "storage-access": {"v": 2, "owner": own["identity"], "signingKey": own["signingKey"], "version": 3, "updatedAt": 1,
                          "activeKey": "k_a", "authorizedApps": [], "keys": []},
-      "storage-index": {"alg": "none", "owner": own["identity"], "signingKey": own["signingKey"], "path": "r/0/qcamera.mp4",
-                        "encryptedLength": 10, "fragments": []},
+      "storage-index": {"alg": "none", "owner": own["identity"], "signingKey": own["signingKey"], "path": "recordings/r/files/0/qcamera.mp4",
+                        "storedLength": 10, "fragments": []},
     }
     for purpose, document in documents.items():
       signature = self.request("sign", {"purpose": purpose, "document": document})["result"]["signature"]
@@ -427,21 +446,25 @@ class SpeechTest(unittest.TestCase):
 
 
 class RegistrationTest(unittest.TestCase):
-  def test_proof_names_only_asius_terms(self):
-    import base64
+  def test_request_names_only_asius_terms(self):
+    import hashlib
     import secrets
     from vamos.agent.pqc import RootIdentity
+    from vamos.agent.session import b64, canonical, unb64
     key = RootIdentity(secrets.token_bytes(64))
-    with mock.patch("vamos.agent.relayd.get_device_private_key", return_value=key), \
-         mock.patch("vamos.agent.methods.get_device_identity", return_value=key.identity()):
-      reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "getServiceRegistration",
-                                             "params": {"challenge": "a" * 64, "terms": methods.SERVICE_TERMS}})
-      body = reply["result"].split(".")[1]
-      payload = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
-      self.assertEqual({k: payload[k] for k in ("type", "aud", "device", "terms")},
-                       {"type": "service-registration", "aud": "asius-services", "device": key.identity(), "terms": methods.SERVICE_TERMS})
-      self.assertNotIn("openpilotTerms", payload)
-      old = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 2, "method": "getServiceRegistration", "params": {"challenge": "a" * 64, "terms": "2026-10-22"}})
+    with mock.patch("vamos.agent.keys.device_key", return_value=key), \
+         mock.patch("vamos.agent.methods.get_device_identity", return_value=key.identity()), \
+         mock.patch("vamos.agent.methods.api_origin", return_value="https://api.asius.ai"):
+      reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "getServiceRegistration", "params": {"terms": methods.SERVICE_TERMS}})
+      result = reply["result"]
+      self.assertEqual(json.loads(result["body"]), {"terms": methods.SERVICE_TERMS})
+      signed = json.loads(unb64(result["authorization"].removeprefix("Asius ")))
+      claims = {name: value for name, value in signed.items() if name != "signature"}
+      key.public_key().verify(unb64(signed["signature"]), canonical(claims))
+      self.assertEqual({k: claims[k] for k in ("aud", "identity", "method", "path", "bodyHash")},
+                       {"aud": "https://api.asius.ai", "identity": key.identity(), "method": "POST",
+                        "path": f"/v1/devices/{key.identity()}/registration", "bodyHash": b64(hashlib.sha256(result["body"].encode()).digest())})
+      old = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 2, "method": "getServiceRegistration", "params": {"terms": "2026-10-22"}})
       self.assertIn("terms changed", old["error"]["message"])
 
 

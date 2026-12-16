@@ -6,6 +6,7 @@ formats: the program can never sign them, and it can never export a key.
 """
 from __future__ import annotations
 
+import os
 import re
 import time
 from functools import cache
@@ -17,20 +18,18 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from vamos.agent.identity import get_device_private_key
 from vamos.agent.pqc import RootIdentity
+from vamos.agent.service_hosts import api_origin, service_host
 from vamos.agent.session import b64, canonical, unb64
 
-# Asius tokens (JWT) that the program may request. The agent sets type, audience, identity, and lifetime.
-TOKENS: dict[str, tuple[str, int]] = {
-  "navigation": ("asius-navigation", 60),
-  "turn": ("asius-turn", 60),
-  "storage-home": ("asius-services", 300),
-}
+# Asius request signature (api/schema/request-proof.ts): one format for the API and storage.
+REQUEST_SCOPE = "asius-request-v1"
+REQUEST_LIFETIME = 60
+REQUEST_KEYS = frozenset({"aud", "method", "path", "bodyHash"})
+BODY_HASH = re.compile(r"[A-Za-z0-9_-]{43}")
 # Storage protocol 2 (storage-recordings skill): signed canonical JSON objects.
 STORAGE_VERSION = 2
-STORAGE_REQUEST_SCOPE = "asius-storage-request-pq-v1"
-STORAGE_REQUEST_KEYS = frozenset({"v", "identity", "signingKey", "method", "path", "bodyHash", "scope", "timestamp"})
 STORAGE_ACCESS_KEYS = frozenset({"v", "owner", "signingKey", "version", "updatedAt", "activeKey", "authorizedApps", "keys"})
-STORAGE_INDEX_KEYS = frozenset({"alg", "owner", "path", "signingKey", "encryptedLength", "fragments"})
+STORAGE_INDEX_KEYS = frozenset({"alg", "owner", "path", "signingKey", "storedLength", "fragments"})
 GRANT_ALGORITHM = "XWING-HKDF-SHA384-A256GCM"
 METHODS = ("GET", "POST", "PUT", "DELETE")
 MAX_PATH = 2048
@@ -59,32 +58,45 @@ def _string(value: Any, name: str, limit: int = MAX_PATH) -> str:
   return value
 
 
-def _request_line(claims: Any) -> tuple[str, str]:
-  if not isinstance(claims, dict) or set(claims) != {"method", "path"}:
-    raise KeyRequestError("claims must contain only method and path")
-  if claims["method"] not in METHODS:
-    raise KeyRequestError("Unsupported method")
-  path = _string(claims["path"], "path")
-  if not path.startswith("/"):
-    raise KeyRequestError("path must start with /")
-  return claims["method"], path
-
-
-def sign_token(purpose: str, claims: Any) -> str:
-  audience, lifetime = TOKENS[purpose]
+def authorization(aud: str, method: str, path: str, body_hash: str) -> str:
+  """`Authorization` header value for one request. The agent uses it directly (service registration)."""
   key = device_key()
-  identity = key.identity()
-  if purpose == "storage-home":
-    if not isinstance(claims, dict) or set(claims) != {"storage"}:
-      raise KeyRequestError("claims must contain only storage")
-    payload = {"type": purpose, "aud": audience, "device": identity, "storage": _string(claims["storage"], "storage")}
-  else:
-    method, path = _request_line(claims)
-    payload = {"type": purpose, "aud": audience, "identity": identity, "method": method, "path": path}
   now = int(time.time())
-  header = {"alg": "ML-DSA-65", "typ": "JWT", "key": b64(key.public_key().public_bytes_raw())}
-  signed = f"{b64(canonical(header))}.{b64(canonical(payload | {'iat': now, 'nbf': now, 'exp': now + lifetime}))}"
-  return f"{signed}.{b64(key.sign(signed.encode()))}"
+  claims = {"scope": REQUEST_SCOPE, "aud": aud, "identity": key.identity(), "signingKey": b64(key.public_key().public_bytes_raw()),
+            "method": method, "path": path, "bodyHash": body_hash, "iat": now, "exp": now + REQUEST_LIFETIME, "nonce": b64(os.urandom(16))}
+  return "Asius " + b64(canonical(claims | {"signature": b64(key.sign(canonical(claims)))}))
+
+
+def _api_request_allowed(method: str, path: str, identity: str) -> bool:
+  """The program reaches navigation, TURN, and its storage pointer. Never registration, which only the agent signs."""
+  route = path.split("?", 1)[0]
+  return ((method == "GET" and route.startswith("/v1/nav/")) or (method == "POST" and route == "/v1/turn/credentials")
+          or (method == "PUT" and route == f"/v1/devices/{identity}/storage"))
+
+
+def sign_request(request: Any) -> str:
+  if not isinstance(request, dict) or set(request) != REQUEST_KEYS:
+    raise KeyRequestError("request must contain only aud, method, path, and bodyHash")
+  try:
+    aud = service_host(request["aud"], "https")
+  except ValueError:
+    aud = ""
+  if not aud or aud != request["aud"]:
+    raise KeyRequestError("aud must be an https origin")
+  method, path = request["method"], _string(request["path"], "path")
+  if method not in METHODS or not path.startswith("/") or any(c.isspace() or c in "#\\" for c in path):
+    raise KeyRequestError("Invalid method or path")
+  if not isinstance(request["bodyHash"], str) or not BODY_HASH.fullmatch(request["bodyHash"]):
+    raise KeyRequestError("Invalid body hash")
+  identity = public_keys()["identity"]
+  try:
+    api = api_origin()
+  except RuntimeError:
+    api = ""
+  allowed = _api_request_allowed(method, path, identity) if aud == api else path.startswith(f"/v1/{identity}/")
+  if not allowed:
+    raise KeyRequestError("The program cannot sign this request")
+  return authorization(aud, method, path, request["bodyHash"])
 
 
 def _own(document: dict, field: str) -> None:
@@ -97,11 +109,7 @@ def sign_storage(purpose: str, document: Any) -> str:
   """Sign a storage object. The signed bytes are always a canonical JSON object, unlike every agent message."""
   if not isinstance(document, dict):
     raise KeyRequestError("document must be an object")
-  if purpose == "storage-request":
-    if set(document) != STORAGE_REQUEST_KEYS or document["scope"] != STORAGE_REQUEST_SCOPE:
-      raise KeyRequestError("Invalid storage request claims")
-    _own(document, "identity")
-  elif purpose == "storage-access":
+  if purpose == "storage-access":
     if set(document) != STORAGE_ACCESS_KEYS:
       raise KeyRequestError("Invalid storage access document")
     _own(document, "owner")
@@ -123,10 +131,10 @@ def sign(params: Any) -> dict[str, str]:
   if not isinstance(params, dict):
     raise KeyRequestError("params must be an object")
   purpose = params.get("purpose")
-  if purpose in TOKENS:
-    return {"token": sign_token(purpose, params.get("claims"))}
-  if isinstance(purpose, str) and purpose.startswith("storage-"):
-    return {"signature": sign_storage(purpose, params.get("document"))}
+  if purpose == "request" and set(params) == {"purpose", "request"}:
+    return {"authorization": sign_request(params["request"])}
+  if purpose in ("storage-access", "storage-index") and set(params) == {"purpose", "document"}:
+    return {"signature": sign_storage(purpose, params["document"])}
   raise KeyRequestError("Unknown purpose")
 
 
