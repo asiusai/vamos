@@ -121,7 +121,7 @@ RUN for svc in \
   tailscaled \
   bluetoothd \
   github-runner \
-  main vamos-agent init-qcom sound vamos-boot-commit vamos-hypervisor-reboot \
+  main vamosd init-qcom sound vamos-boot-commit vamos-hypervisor-reboot \
   agetty-ttyMSM0 agetty-ttyAMA0; do \
     ln -sf /etc/sv/$svc /etc/runit/runsvdir/default/; \
   done

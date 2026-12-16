@@ -143,13 +143,13 @@ fi
 useradd -m -u 1010 -U -s /usr/bin/bash program
 test "$(id -u program):$(id -g program)" = 1010:1010
 usermod -aG video,audio,dialout,gpio,gpu program
-# vamos-agent runs the agent. Only it (and root) reads /persist/asius/identity.seed.
-useradd -M -u 1020 -U -d /var/lib/vamos-agent -s /usr/bin/nologin vamos-agent
-test "$(id -u vamos-agent):$(id -g vamos-agent)" = 1020:1020
-install -d -o vamos-agent -g vamos-agent -m 0700 /var/lib/vamos-agent
-usermod -aG audio,gpio vamos-agent
+# vamosd runs the VamOS daemon. Only it (and root) reads /persist/asius/identity.seed.
+useradd -M -u 1020 -U -d /var/lib/vamosd -s /usr/bin/nologin vamosd
+test "$(id -u vamosd):$(id -g vamosd)" = 1020:1020
+install -d -o vamosd -g vamosd -m 0700 /var/lib/vamosd
+usermod -aG audio,gpio vamosd
 if getent group bluetooth >/dev/null; then
-  usermod -aG bluetooth vamos-agent
+  usermod -aG bluetooth vamosd
 fi
 
 # Set kernel params

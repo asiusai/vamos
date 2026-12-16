@@ -32,7 +32,7 @@ SOC_SERIAL = Path("/sys/devices/soc0/serial_number")
 MTD_ROOT = Path("/sys/class/mtd")
 MTD_NAME = "qcom_scm_storage"
 # A program holds the busy lock while it must not be interrupted. The file exists while it is set.
-BUSY = Path("/run/vamos/agent/busy")
+BUSY = Path("/run/vamos/vamosd/busy")
 LOCK_FILE = Path("/run/lock/vamos-boot-firmware.lock")
 HYPERVISOR_REBOOT_MARKER = Path("/run/vamos-hypervisor-reboot-required")
 MEMERASE = 0x40084D02

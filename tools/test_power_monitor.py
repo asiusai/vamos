@@ -23,7 +23,7 @@ class PowerMonitorTests(unittest.TestCase):
     self.temporary = tempfile.TemporaryDirectory()
     self.addCleanup(self.temporary.cleanup)
     self.root = Path(self.temporary.name)
-    for sub in ("var/tmp", "data", "run/vamos/agent", "proc/net"):
+    for sub in ("var/tmp", "data", "run/vamos/vamosd", "proc/net"):
       (self.root / sub).mkdir(parents=True)
     self.marker = self.root / "poweroff.called"
     self.poweroff = self.root / "fake-poweroff"
@@ -49,7 +49,7 @@ class PowerMonitorTests(unittest.TestCase):
     self.assertIn("SHUTDOWN", log.read_text())
 
   def test_busy_lock_prevents_shutdown(self):
-    (self.root / "run/vamos/agent/busy").write_text("engaged")
+    (self.root / "run/vamos/vamosd/busy").write_text("engaged")
     proc = self.run_monitor(threshold="0.3", interval="1")
     time.sleep(1.5)
     self.assertIsNone(proc.poll())

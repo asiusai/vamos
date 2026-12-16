@@ -18,9 +18,9 @@ BACKGROUND = {"cpuset.cpus": "0-1", "cpu.weight": "6",
               "memory.max": str(512 * 1024 * 1024), "memory.swap.max": "0", "pids.max": "512"}
 SERVICE = {"memory.max": str(128 * 1024 * 1024), "memory.oom.group": "1", "pids.max": "128"}
 # Supervisors stay outside service groups. Recovery and explicitly enabled builds
-# must also survive a background service exhausting its budget; the agent runs app terminal sessions and software installs. A kill of the
+# must also survive a background service exhausting its budget; vamosd runs app terminal sessions and software installs. A kill of the
 # boot firmware writer in the middle of its write leaves a device that starts in EDL.
-UNLIMITED = {"main", "vamos-agent", "github-runner", "agetty-ttyMSM0", "agetty-ttyAMA0",
+UNLIMITED = {"main", "vamosd", "github-runner", "agetty-ttyMSM0", "agetty-ttyAMA0",
              "vamos-boot-commit", "vamos-hypervisor-reboot", "vamos-boot-firmware"}
 TOOL = "/usr/bin/vamos-resources"
 IONICE = "ionice"

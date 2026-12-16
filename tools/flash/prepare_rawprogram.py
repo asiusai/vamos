@@ -16,7 +16,7 @@ from xml.etree import ElementTree
 
 SUPPORTED_SECTOR_SIZES = (4096,)
 CACHE_VERSION = 2
-# Flash manifest version. Writer: tools/build/package_flash.py MANIFEST_VERSION. Registry: docs/agent.md.
+# Flash manifest version. Writer: tools/build/package_flash.py MANIFEST_VERSION. Registry: docs/vamosd.md.
 MANIFEST_VERSION = 3
 CACHE_MARKER = ".prepared.json"
 

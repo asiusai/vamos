@@ -392,7 +392,7 @@ selected slot.
 Install a signed HTTP manifest:
 
 ```bash
-sudo vamos-update install https://dist.asius.ai/vamos/vamos.json --reboot
+sudo vamos-update install https://dist.asius.ai/vamos/releases/<version>/vamos.json --reboot
 ```
 
 Install local recovery files without a manifest:
@@ -434,8 +434,8 @@ sudo reboot
 ## OTA Publishing
 
 Signed OTA manifests and content-addressed images use `https://dist.asius.ai`.
-The stable OTA manifest is `vamos/vamos.json`; the stable factory manifest is `vamos/flash-ufs.json`.
-A program can pin a VamOS version in its own repository.
+Versioned OTA manifests live at `vamos/releases/<version>/vamos.json`; the stable factory manifest is `vamos/flash-ufs.json`.
+Programs (such as openpilot) pin their required VamOS release manifest in their own repository.
 Devices with the retired signing key need an explicit trust-key update or a factory flash.
 
 The `build and publish vamOS images` workflow runs when `master` is promoted to `release`.

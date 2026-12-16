@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 # Services that run on every VamOS device. Service main waits while no program is installed.
-SERVICES = ("vamos-agent", "main", "sshd", "NetworkManager", "bluetoothd")
+SERVICES = ("vamosd", "main", "sshd", "NetworkManager", "bluetoothd")
 BOOT_HEALTHY = Path("/run/vamos-boot-healthy")
 
 

@@ -1,8 +1,0 @@
-#!/bin/sh
-# App connection, pairing, device settings, button and LEDs, and the program socket (docs/agent.md).
-# User vamos-agent: only it (and root) reads the device root secret. Group program may use the socket.
-exec 2>&1
-install -d -o root -g root -m 0755 /run/vamos
-install -d -o vamos-agent -g program -m 2750 /run/vamos/agent
-install -d -o vamos-agent -g vamos-agent -m 0700 /var/lib/vamos-agent
-exec runuser -u vamos-agent -- /usr/bin/vamos-agent

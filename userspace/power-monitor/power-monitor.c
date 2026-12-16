@@ -3,7 +3,7 @@
  * Activity is one of these:
  *   - a program heartbeat: the program writes its CLOCK_MONOTONIC seconds to
  *     /var/tmp/power_watchdog,
- *   - the busy lock: /run/vamos/agent/busy exists,
+ *   - the busy lock: /run/vamos/vamosd/busy exists,
  *   - an established SSH connection.
  * A native daemon: no resident Python process and no shell forks.
  */
@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
     if (ssh_active()) {
       ssh = now;
     }
-    if (file_exists("/run/vamos/agent/busy")) {
+    if (file_exists("/run/vamos/vamosd/busy")) {
       busy = now;
     }
 

@@ -8,10 +8,10 @@ It contains no program. The user installs one program from the app.
 | User | UID | Runs | Privileges |
 | --- | --- | --- | --- |
 | `vamos` | 1000 | SSH, USB NCM and UART login, app terminal, tmux server of `main` | The owner. Passwordless sudo (`/etc/sudoers.d/vamos`). |
-| `vamos-agent` | 1020 | `vamos-agent` | Reads the device root secret. Sudo allowlist `/etc/sudoers.d/vamos-agent`. |
+| `vamosd` | 1020 | `vamosd` | Reads the device root secret. Sudo allowlist `/etc/sudoers.d/vamosd`. |
 | `program` | 1010 | The installed program (service `main`) | Groups `video`, `audio`, `dialout`, `gpio`, `gpu`. No capabilities. Sudo allowlist `/etc/sudoers.d/program`. |
 
-- The program never reads `/persist/asius/identity.seed` (owner `vamos-agent`, `0400`, directory `0700`). It asks the agent for signatures ([agent](agent.md#device-keys)).
+- The program never reads `/persist/asius/identity.seed` (owner `vamosd`, `0400`, directory `0700`). It asks `vamosd` for signatures ([`vamosd`](vamosd.md#device-keys)).
 - The program has no general sudo and no capabilities. It is not in `wheel`, `disk`, or `bluetooth`. Only `wheel` members may use `su`.
 - The owner keeps full sudo. The owner never runs program files as `vamos`: use `sudo -iu program` or `tmux a -t main`.
 - Root SSH login is disabled. Only `vamos` may log in over SSH.
@@ -70,9 +70,9 @@ VamOS has no `/data/params`.
 | Resources | cgroup `/sys/fs/cgroup/main`: all CPUs, CPU weight 100, best-effort I/O 4, OOM score -500, no memory limit. |
 | Stop | `sv down main` kills the complete cgroup. |
 | Start-up | `/usr/lib/vamos/main-prepare` runs first: it empties `/data/tmp`. |
-| Busy lock | `/run/vamos/agent/busy` exists while a program holds the lock through the agent socket. Boot firmware installation waits. |
+| Busy lock | `/run/vamos/vamosd/busy` exists while a program holds the lock through the `vamosd` socket. Boot firmware installation waits. |
 | Stay awake | `vamos-power-monitor` turns the device off after 1 h without activity: a heartbeat in `/var/tmp/power_watchdog` (CLOCK_MONOTONIC seconds), the busy lock, or an SSH connection. It runs only while `/data/launch.sh` exists at boot. |
-| Agent socket | `/run/vamos/agent/agent.sock`, protocol 1. See [the agent](agent.md). |
+| `vamosd` socket | `/run/vamos/vamosd/vamosd.sock`, protocol 1. See [`vamosd`](vamosd.md). |
 
 VamOS never uses the cameras or the Panda.
 

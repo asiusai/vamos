@@ -176,12 +176,17 @@ jobs:
 
       - name: package content-addressed update
         run: |
-          # Devices on the live release download a delta; all others take the full images.
+          # Devices on the previous release download a delta; all others take the full images.
           tools/build/hdiffpatch.sh build/hdiffpatch hdiffz
+          prev_tag=$(git tag -l 'vamos-v*' --sort=-v:refname | grep -v "^vamos-v${VAMOS_VERSION}$" | head -n 1 || true)
+          delta_args=()
+          if [ -n "$prev_tag" ]; then
+            delta_args=(--delta-from "${VAMOS_PUBLIC_URL%/}/vamos/releases/${prev_tag#vamos-v}/vamos.json")
+          fi
           python3 tools/build/package_ota.py \
             --version "$VAMOS_VERSION" \
             --base-url "${VAMOS_PUBLIC_URL%/}/vamos/objects" \
-            --delta-from "${VAMOS_PUBLIC_URL%/}/vamos/vamos.json"
+            "${delta_args[@]}"
           PYTHONPATH=userspace/root/usr/lib python3 -c \
             'from vamos.update import load_manifest; load_manifest("build/ota/vamos.json", allow_unsigned=True)'
 
@@ -244,11 +249,6 @@ jobs:
             tools/build/r2_put.sh "$manifest" "vamos/releases/${VAMOS_VERSION}/$(basename "$manifest")" \
               "public,max-age=300" "$content_type"
           done
-
-      - name: publish stable R2 manifest last
-        run: |
-          tools/build/r2_put.sh build/ota/vamos.json.sig vamos/vamos.json.sig no-cache application/octet-stream
-          tools/build/r2_put.sh build/ota/vamos.json vamos/vamos.json no-cache application/json
 
       - name: publish stable factory manifest
         if: ${{ !inputs.ota_only }}

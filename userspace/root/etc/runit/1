@@ -285,7 +285,7 @@ vamos_data_dir() {
 for entry in etc:root:root:0755 home:root:root:0755 bluetooth:root:root:0700 tailscale:root:root:0700 \
         vamos-update:root:root:0755 vamos-clock:root:root:0755 vamos-boot:root:root:0755 vamos-boot-firmware:root:root:0700 \
         vamos-hypervisor:root:root:0755 vamos-wifi:root:root:0700 chrony:chrony:chrony:0750 ssh:vamos:vamos:0700 \
-        github-runner:vamos:vamos:0755 vamos:vamos-agent:program:2750; do
+        github-runner:vamos:vamos:0755 vamos:vamosd:program:2750; do
     old_ifs=$IFS
     IFS=:
     set -- $entry
@@ -293,9 +293,9 @@ for entry in etc:root:root:0755 home:root:root:0755 bluetooth:root:root:0700 tai
     vamos_data_dir "$1" "$2" "$3" "$4" || echo "ERROR: cannot prepare /data/$1"
 done
 mkdir -p /data/etc/NetworkManager/system-connections 2>/dev/null || true
-# Agent state: owner vamos-agent, readable by the program (docs/agent.md).
-install -d -m 2750 -o vamos-agent -g program /data/vamos/settings 2>/dev/null || true
-chown -R vamos-agent:program /data/vamos && chmod -R u+rwX,g+rX,g-w,o-rwx /data/vamos ||
+# vamosd state: owner vamosd, readable by the program (docs/vamosd.md).
+install -d -m 2750 -o vamosd -g program /data/vamos/settings 2>/dev/null || true
+chown -R vamosd:program /data/vamos && chmod -R u+rwX,g+rX,g-w,o-rwx /data/vamos ||
     echo "ERROR: cannot set /data/vamos permissions"
 # A recursive chown changes every inode: 0.5 s for 20,000 files at each boot.
 # New files have the correct owner. Repair other files outside the boot path,
