@@ -128,6 +128,7 @@ class ProgramSocketTest(unittest.TestCase):
     self.assertEqual(snapshot["params"], {"IsMetric": True})
     self.assertIn("SshEnabled", snapshot["settings"])
     self.assertIsNone(snapshot["busy"])
+    self.assertGreater(methods.live_snapshot()["sampledAt"], snapshot["sampledAt"])
     channels = leds.system_channels(10., 0., False, None, self.bridge.leds(), True)
     self.assertEqual(channels[2][:3], [255., 0., 0.])
     self.assertEqual(len(channels[2]) + len(channels[3]), 24)

@@ -302,6 +302,8 @@ def live_snapshot() -> dict[str, Any]:
     **program.state(),
     "bootId": boot_id(),
     "ts": time.time(),  # noqa: TID251
+    # Apps order snapshots by bootId and sampledAt (monotonic seconds) and drop a snapshot without them.
+    "sampledAt": time.monotonic(),
     "deviceName": get_device_name(),
     "os": {"version": os_version()},
     "osUpdate": os_update_state(),

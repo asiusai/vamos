@@ -119,7 +119,7 @@ The device type in Bluetooth `hello` and `pair-response` (`deviceType`) is `asiu
 
 ## Live state
 
-The agent publishes one snapshot per subscriber interval (0.2 s). Agent keys: `bootId`, `ts`, `deviceName`, `os` (`{"version"}`), `osUpdate` (OS update state or null), `settings` (`SshEnabled`, `PhysicalPasswordLogin`, `AppTerminalEnabled`, `ApiEnabled`, `ApiHost`), `software` (installed software record or null), `softwareInstall` (`{"state":"idle"|"installing"|"installed"|"failed", "url", "branch", "error"}`), `program` (`{"name","version"}` or null), `busy` (reason or null). The program's `state` keys come first; agent keys win. The agent does not change the program's keys (for example its `params`). The openpilot program sends its updater state as `softwareUpdate`.
+The agent publishes one snapshot per subscriber interval (0.2 s). Agent keys: `bootId`, `ts`, `sampledAt` (monotonic seconds; apps drop a snapshot without `bootId` and `sampledAt`), `deviceName`, `os` (`{"version"}`), `osUpdate` (OS update state or null), `settings` (`SshEnabled`, `PhysicalPasswordLogin`, `AppTerminalEnabled`, `ApiEnabled`, `ApiHost`), `software` (installed software record or null), `softwareInstall` (`{"state":"idle"|"installing"|"installed"|"failed", "url", "branch", "error"}`), `program` (`{"name","version"}` or null), `busy` (reason or null). The program's `state` keys come first; agent keys win. The agent does not change the program's keys (for example its `params`). The openpilot program sends its updater state as `softwareUpdate`.
 
 ## Install flow
 
