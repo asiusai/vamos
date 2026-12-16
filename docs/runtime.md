@@ -43,6 +43,7 @@ Never add a helper that runs program files or reads a program-chosen path withou
 - VamOS folders on `/data` (`etc`, `home`, `vamos`, `vamos-*`, `tailscale`, `bluetooth`, `chrony`, `ssh`, `github-runner`) never belong to the program.
   Stage 1 moves a link or a program-owned entry with such a name to `/data/.vamos-quarantine/` and creates the folder again.
 - Program files belong to `program`. The agent clones, installs, and removes them as `program`.
+- The owner is not in group `program`: create entries in `/data` with `sudo`.
 - Existing installs from before VamOS 18.18 belong to `vamos`. Reinstall the program, or run `sudo chown -R program:program` on its folders (for example `/data/openpilot`, `/data/params`, `/data/media`).
 
 ## Settings
