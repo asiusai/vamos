@@ -62,7 +62,7 @@ def _decode(key: str, raw: bytes) -> Any:
 
 
 def atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
-  path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+  path.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
   fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
   try:
     with os.fdopen(fd, "wb") as output:
@@ -89,7 +89,7 @@ class Settings:
     return bool(self.get(key, return_default=True))
 
   def put(self, key: str, value: Any) -> None:
-    atomic_write(_path(key), _encode(key, value))
+    atomic_write(_path(key), _encode(key, value), 0o640)  # the program may read settings
 
   def put_bool(self, key: str, value: bool) -> None:
     self.put(key, bool(value))

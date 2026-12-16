@@ -25,7 +25,7 @@ def announce(outcome: str, root: Path = RUNTIME, now: float | None = None) -> No
   if outcome not in ANNOUNCEMENTS:
     raise ValueError('Invalid pairing announcement')
   now = time.monotonic() if now is None else now
-  root.mkdir(mode=0o700, parents=True, exist_ok=True)
+  root.mkdir(mode=0o750, parents=True, exist_ok=True)
   atomic_write(root / 'speech.json', json.dumps({'id': secrets.token_hex(16), 'outcome': outcome, 'created': now, 'expires': now + 8.}).encode(), 0o644)
 
 
@@ -86,7 +86,7 @@ class Confirmation:
     self.on_reject = on_reject
     self.pending: Pending | None = None
     self.approved: tuple[str, float] | None = None
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.mkdir(mode=0o750, parents=True, exist_ok=True)
     os.chmod(root, 0o700)
     self.publish(None)
 

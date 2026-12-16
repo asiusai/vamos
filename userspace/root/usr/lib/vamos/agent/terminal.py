@@ -3,7 +3,6 @@ import contextlib
 import fcntl
 import os
 import pty
-import pwd
 import select
 import signal
 import struct
@@ -22,6 +21,8 @@ from vamos.agent.program import program
 
 MAX_INPUT_BYTES = 16 * 1024
 SESSION_TIMEOUT_SECONDS = 30 * 60
+# A login shell of the owner (/etc/sudoers.d/vamos-agent).
+OWNER_SHELL = ("sudo", "-n", "-u", "vamos", "-i")
 Send = Callable[[str, dict[str, Any]], None]
 
 
@@ -53,24 +54,21 @@ class TerminalManager:
     self.send(peer, {"type": "event", "name": "terminal", "payload": {"action": action, "sessionId": session_id, **payload}})
 
   def _spawn(self, cols: Any, rows: Any) -> tuple[int, subprocess.Popen]:
-    account = pwd.getpwnam("vamos") if os.geteuid() == 0 else pwd.getpwuid(os.geteuid())
-    shell = account.pw_shell if os.path.exists(account.pw_shell) else "/bin/bash"
-    env = {**os.environ, "HOME": account.pw_dir, "LOGNAME": account.pw_name, "SHELL": shell, "TERM": "xterm-256color", "USER": account.pw_name}
+    # The terminal is an owner shell (user vamos, with sudo), never an agent or program shell.
+    env = {"PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "LANG": os.environ.get("LANG", "C.UTF-8")}
     master_fd, slave_fd = pty.openpty()
     os.set_blocking(master_fd, False)
     fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", _size(rows, 24), _size(cols, 80), 0, 0))
     try:
       process = subprocess.Popen(
-        [shell, "-l"],
-        cwd=account.pw_dir,
+        [*OWNER_SHELL],
+        cwd="/",
         env=env,
         stdin=slave_fd,
         stdout=slave_fd,
         stderr=slave_fd,
         close_fds=True,
         start_new_session=True,
-        user=account.pw_uid if os.geteuid() == 0 else None,
-        group=account.pw_gid if os.geteuid() == 0 else None,
       )
       return master_fd, process
     except Exception:

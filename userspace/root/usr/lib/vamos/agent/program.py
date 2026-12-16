@@ -13,10 +13,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from vamos.agent import keys
 from vamos.agent.log import log
-from vamos.agent.rpc import BUSY, METHOD_NOT_FOUND, SERVER_ERROR, RpcError
+from vamos.agent.rpc import BUSY, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, SERVER_ERROR, RpcError
 from vamos.agent.settings import RUN_ROOT, atomic_write
 
+PROTOCOL = 1
 SOCKET_PATH = RUN_ROOT / "agent.sock"
 BUSY_PATH = RUN_ROOT / "busy"
 CALL_TIMEOUT_S = 60.
@@ -31,6 +33,10 @@ class BusyError(RpcError):
 
 class ProgramError(RpcError):
   pass
+
+
+class ProtocolError(Exception):
+  """The connection does not speak this protocol. The agent answers with an error and closes it."""
 
 
 class _Pending:
@@ -52,6 +58,7 @@ class ProgramConnection:
     self.send_lock = threading.Lock()
     self.pending: dict[int, _Pending] = {}
     self.closed = threading.Event()
+    self.ready = False
 
   def send(self, message: dict) -> None:
     data = json.dumps(message, separators=(",", ":"), default=str).encode() + b"\n"
@@ -70,15 +77,31 @@ class ProgramConnection:
       pending.event.set()
 
   def handle(self, message: dict) -> None:
+    if not isinstance(message, dict):
+      raise ValueError("A message must be a JSON object")
     kind = message.get("type")
     if kind == "hello":
+      protocol = message.get("protocol")
+      if protocol != PROTOCOL or isinstance(protocol, bool):
+        raise ProtocolError(f"Unsupported program protocol {protocol!r}: this VamOS speaks protocol {PROTOCOL}")
       methods = message.get("methods") or []
       if not isinstance(methods, list) or not all(isinstance(m, str) for m in methods):
         raise ValueError("methods must be a list of names")
       self.name = str(message.get("name") or "program")[:64]
       self.version = str(message.get("version") or "")[:128]
       self.methods = frozenset(methods)
+      self.ready = True
+      try:
+        device = keys.public_keys()
+      except (OSError, ValueError):
+        log.exception("agent.program.identity_unavailable")
+        device = None
+      self.send({"type": "hello", "protocol": PROTOCOL, "device": device})
       log.event("agent.program.hello", name=self.name, version=self.version, methods=len(self.methods))
+    elif not self.ready:
+      raise ProtocolError("Send hello first")
+    elif kind == "request":
+      self.answer(message)
     elif kind == "result":
       pending = self.pending.get(message.get("id"))
       if pending is not None:
@@ -110,6 +133,29 @@ class ProgramConnection:
       events = message.get("events") or []
       if isinstance(events, list):
         self.events = frozenset(str(e) for e in events)
+
+  def answer(self, message: dict) -> None:
+    """Device key requests (keys.py). The reply carries the request ID."""
+    request_id = message.get("id")
+    if not isinstance(request_id, int) or isinstance(request_id, bool):
+      raise ValueError("A request needs an integer id")
+    method = message.get("method")
+    reply: dict[str, Any] = {"type": "reply", "id": request_id}
+    handler = keys.REQUESTS.get(method) if isinstance(method, str) else None
+    try:
+      if handler is None:
+        raise RpcError(METHOD_NOT_FOUND, f"Unknown request {method!r}")
+      reply["result"] = handler(message.get("params"))
+    except RpcError as error:
+      reply["error"] = {"code": error.rpc_code, "message": str(error)}
+    except keys.KeyRequestError as error:
+      reply["error"] = {"code": INVALID_PARAMS, "message": str(error)}
+    except (OSError, ValueError):
+      log.exception("agent.program.key_request_failed method=%s", method)
+      reply["error"] = {"code": SERVER_ERROR, "message": "Device identity unavailable"}
+    log.event("agent.program.request", name=self.name, method=method, purpose=(message.get("params") or {}).get("purpose")
+              if isinstance(message.get("params"), dict) else None, ok="error" not in reply)
+    self.send(reply)
 
   def call(self, call_id: int, sender: str, transport: str, method: str, params: dict) -> Any:
     pending = _Pending()
@@ -266,6 +312,10 @@ class Program:
           if line.strip():
             try:
               connection.handle(json.loads(line))
+            except ProtocolError as error:
+              log.event("agent.program.rejected", error=str(error))
+              connection.send({"type": "error", "error": {"code": INVALID_REQUEST, "message": str(error)}})
+              return
             except (ValueError, TypeError):
               log.exception("agent.program.bad_message")
     except (OSError, ValueError):

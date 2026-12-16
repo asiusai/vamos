@@ -1,6 +1,6 @@
 # VamOS agent
 
-`vamos-agent` is an always-on VamOS service. It keeps the device reachable and owned with or without an installed program. It runs as user `vamos` and uses `sudo -n` for system changes.
+`vamos-agent` is an always-on VamOS service. It keeps the device reachable and owned with or without an installed program. It runs as user `vamos-agent`. Only it (and root) can read the device root secret. Its system changes use `sudo -n` with the allowlist in `/etc/sudoers.d/vamos-agent`.
 
 ## Responsibilities
 
@@ -15,7 +15,7 @@ The agent never uses the cameras or the Panda.
 
 ## State
 
-Directory `/data/vamos/`, owned by `vamos`, mode `0700`.
+Directory `/data/vamos/`, owner `vamos-agent`, group `program`, mode `2750`. Files are `0640` or `0644`: the program reads them, only the agent writes them.
 
 | Path | Content |
 | --- | --- |
@@ -29,13 +29,16 @@ VamOS settings and program parameters are separate: apps use `getSettings`/`setS
 
 ## Program socket
 
-Unix stream socket `/run/vamos/agent/agent.sock` (directory owned by `vamos`), mode `0660`. One JSON object per line (UTF-8, `\n`). A program may open several connections (for example one per process). The registrations of a connection end when it closes. Methods, state, and button subscriptions combine over all connections; the busy lock holds while any connection sets it; the LEDs follow the connection that set them last.
+Unix stream socket `/run/vamos/agent/agent.sock` (directory: owner `vamos-agent`, group `program`, mode `2750`), mode `0660`. Only the program user (and root) can connect. One JSON object per line (UTF-8, `\n`).
+
+Protocol version: 1. The first message on each connection is `hello`. The agent answers `hello` with its own `hello`. A missing or unknown `protocol`, or another message before `hello`, gets `{"type":"error","error":{"code":-32600,"message":"…"}}` and the agent closes the connection. A program may open several connections (for example one per process). The registrations of a connection end when it closes. Methods, state, and button subscriptions combine over all connections; the busy lock holds while any connection sets it; the LEDs follow the connection that set them last.
 
 Program to agent:
 
 | Message | Meaning |
 | --- | --- |
-| `{"type":"hello","name":"openpilot","version":"…","methods":["getMessage", …]}` | Register app methods that the agent forwards to the program. Agent methods win on name clashes. |
+| `{"type":"hello","protocol":1,"name":"openpilot","version":"…","methods":["getMessage", …]}` | First message. Register app methods that the agent forwards to the program (`[]` for none). Agent methods win on name clashes. |
+| `{"type":"request","id":3,"method":"sign","params":{…}}` | Device key request. See [Device keys](#device-keys). The agent answers with `reply` and the same `id`. |
 | `{"type":"result","id":7,"result":…}` / `{"type":"result","id":7,"error":{"code":-32000,"message":"…"}}` | Reply to a `call`. |
 | `{"type":"state","state":{…}}` | Program part of the live state. The agent merges these top-level keys into each snapshot until the next `state` message. Send at most 5 times a second. |
 | `{"type":"send","to":"<app public key>","body":{…}}` | Send a payload to one connected app. |
@@ -47,8 +50,25 @@ Agent to program:
 
 | Message | Meaning |
 | --- | --- |
+| `{"type":"hello","protocol":1,"device":{"identity","signingKey","storageKey"} \| null}` | Answer to `hello`. `signingKey` (ML-DSA-65) and `storageKey` (X-Wing) are base64url public keys. `null`: the identity is missing or damaged. |
+| `{"type":"reply","id":3,"result":{…}}` / `{"type":"reply","id":3,"error":{"code":-32602,"message":"…"}}` | Answer to a `request`. |
 | `{"type":"call","id":7,"sender":"<app public key>","transport":"relay"\|"bluetooth","method":"…","params":{…}}` | Forwarded app RPC. Reply with `result` within 60 s. |
 | `{"type":"button","action":"press"\|"hold"\|"release","started":<monotonic s>}` | Button event. The agent handles the 3 s hold for pairing itself. |
+
+## Device keys
+
+The program never reads the root secret (`/persist/asius/identity.seed`, mode `0400`, owner `vamos-agent`). It asks the agent for the operations below.
+The agent builds or checks every signed message. It never signs agent messages for the program (relay authentication, sessions, pairing invitations, service registration) and never exports a key.
+A compromised program can use these operations while it runs. It cannot copy the identity.
+
+| Request | Params | Result |
+| --- | --- | --- |
+| `sign` | `{"purpose":"navigation"\|"turn","claims":{"method","path"}}` | `{"token"}`: ML-DSA-65 JWT, `type` = purpose, `aud` `asius-navigation` or `asius-turn`, `identity`, 60 s. |
+| `sign` | `{"purpose":"storage-home","claims":{"storage"}}` | `{"token"}`: JWT, `aud` `asius-services`, `device`, 300 s. |
+| `sign` | `{"purpose":"storage-request"\|"storage-access"\|"storage-index","document":{…}}` | `{"signature"}` over the canonical JSON of `document`. Storage protocol 2: the document names this device and its signing key. `storage-request` has exactly `v`, `identity`, `signingKey`, `method`, `path`, `bodyHash`, `scope` (`asius-storage-request-pq-v1`), `timestamp`. `storage-access` has exactly `v`, `owner`, `signingKey`, `version`, `updatedAt`, `activeKey`, `authorizedApps`, `keys`. `storage-index` has at least `alg`, `owner`, `path`, `signingKey`, `encryptedLength`, `fragments`, and no `signature`. |
+| `unwrapRecordingKey` | `{"keyId","grant"}` | `{"key"}`: the recording folder key of a grant from this device to itself (`XWING-HKDF-SHA384-A256GCM`). |
+
+Errors: `-32602` for a request that the rules above refuse, `-32601` for an unknown request, `-32000` when the identity is unavailable.
 
 ## App methods
 
@@ -124,7 +144,7 @@ The agent publishes one snapshot per subscriber interval (0.2 s). Agent keys: `b
 ## Install flow
 
 1. No `/data/launch.sh`: service `main` waits. The app calls `installSoftware`.
-2. The agent clones `git clone --depth 1 --recurse-submodules --shallow-submodules [-b <branch>] <url> /data/<repo name>` as `vamos`.
+2. The agent clones `git clone --depth 1 --recurse-submodules --shallow-submodules [-b <branch>] <url> /data/<repo name>` as user `program`. All program files belong to `program`.
 3. No `launch.sh` in the clone root: the agent deletes the clone and returns an error.
 4. The agent copies `launch.sh` to `/data/launch.sh` (mode `0755`), writes `software.json`, and starts `main`.
 5. `uninstallSoftware` stops `main`, deletes `/data/<repo name>`, `/data/launch.sh`, and `software.json`.

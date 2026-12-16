@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import threading
 import time
@@ -18,6 +17,8 @@ DATA = Path("/data")
 LAUNCH = DATA / "launch.sh"
 SOFTWARE_PATH = DATA_ROOT / "software.json"
 CLONE_TIMEOUT_S = 30 * 60
+# The program owns its files: the agent creates and removes them as user program (/etc/sudoers.d/vamos-agent).
+AS_PROGRAM = ["sudo", "-n", "-H", "-u", "program"]
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 # Folders in /data that belong to VamOS or its services.
@@ -84,6 +85,16 @@ def _sv(action: str) -> None:
   subprocess.run(["sudo", "-n", "sv", action, "main"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
 
 
+def _as_program(*command: str, timeout: float = 600) -> subprocess.CompletedProcess:
+  return subprocess.run([*AS_PROGRAM, *command], capture_output=True, text=True, timeout=timeout)
+
+
+def _remove(*paths: Path) -> None:
+  result = _as_program("rm", "-rf", "--one-file-system", "--", *map(str, paths))
+  if result.returncode != 0:
+    raise RuntimeError("Cannot remove the program files: " + result.stderr.strip()[-300:])
+
+
 def _set_install(**values: Any) -> None:
   with _lock:
     _install.clear()
@@ -108,19 +119,20 @@ def install(url: str, branch: str | None = None) -> dict[str, Any]:
   try:
     if target.exists():
       raise RuntimeError(f"/data/{name} already exists. Remove it or uninstall the old software first.")
-    shutil.rmtree(staging, ignore_errors=True)
-    command = ["git", "clone", "--depth", "1", "--recurse-submodules", "--shallow-submodules"]
+    _remove(staging)
+    command = ["env", "GIT_TERMINAL_PROMPT=0", "git", "clone", "--depth", "1", "--recurse-submodules", "--shallow-submodules"]
     if branch is not None:
       command += ["--branch", branch]
-    result = subprocess.run([*command, "--", url, str(staging)], capture_output=True, text=True, timeout=CLONE_TIMEOUT_S,
-                            env={"GIT_TERMINAL_PROMPT": "0", "PATH": "/usr/bin:/bin", "HOME": str(Path.home())})
+    result = _as_program(*command, "--", url, str(staging), timeout=CLONE_TIMEOUT_S)
     if result.returncode != 0:
       raise RuntimeError("git clone failed: " + (result.stderr.strip().splitlines() or ["unknown error"])[-1][:300])
     launch = staging / "launch.sh"
     if not launch.is_file() or launch.is_symlink():
       raise RuntimeError("The repository has no launch.sh in its root folder")
-    staging.rename(target)
-    atomic_write(LAUNCH, (target / "launch.sh").read_bytes(), 0o755)
+    for step in (("mv", "-T", "--", str(staging), str(target)), ("install", "-m", "0755", "--", str(target / "launch.sh"), str(LAUNCH))):
+      result = _as_program(*step)
+      if result.returncode != 0:
+        raise RuntimeError("Cannot install the program: " + result.stderr.strip()[-300:])
     record = {"url": url, "branch": branch, "path": str(target), "installedAt": int(time.time())}  # noqa: TID251
     atomic_write(SOFTWARE_PATH, json.dumps(record).encode(), 0o644)
     _set_install(state="installed", url=url, branch=branch)
@@ -128,7 +140,10 @@ def install(url: str, branch: str | None = None) -> dict[str, Any]:
     _sv("up")
     return record
   except Exception as e:
-    shutil.rmtree(staging, ignore_errors=True)
+    try:
+      _remove(staging)
+    except Exception:
+      log.exception("agent.software.cleanup_failed")
     _set_install(state="failed", url=url, branch=branch, error=str(e))
     log.event("agent.software.install_failed", url=url, error=str(e))
     raise
@@ -138,13 +153,12 @@ def uninstall() -> dict[str, Any]:
   program.require_idle()
   record = installed()
   _sv("down")
-  LAUNCH.unlink(missing_ok=True)
+  _remove(LAUNCH)
   removed = None
   if record is not None:
     path = Path(str(record.get("path", "")))
     if path.parent == DATA and NAME.fullmatch(path.name) and path.name not in RESERVED and path.is_dir():
-      # The program files can belong to root after a build with sudo.
-      subprocess.run(["sudo", "-n", "rm", "-rf", "--one-file-system", "--", str(path)], check=True, timeout=600)
+      _remove(path)
       removed = str(path)
   SOFTWARE_PATH.unlink(missing_ok=True)
   _set_install(state="idle")

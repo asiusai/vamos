@@ -38,6 +38,12 @@ class FakeProgram:
   def receive(self) -> dict:
     return json.loads(self.file.readline())
 
+  def hello(self, message: dict) -> dict:
+    self.send({"type": "hello", "protocol": 1, **message})
+    reply = self.receive()
+    assert reply["type"] == "hello" and reply["protocol"] == 1, reply
+    return reply
+
   def close(self) -> None:
     self.file.close()
     self.sock.close()
@@ -73,7 +79,7 @@ class ProgramSocketTest(unittest.TestCase):
     self.thread.join(3)
 
   def test_forwarded_call(self):
-    self.fake.send({"type": "hello", "name": "demo", "version": "1", "methods": ["startStream", "getParams"]})
+    self.fake.hello({"name": "demo", "version": "1", "methods": ["startStream", "getParams"]})
     wait_for(lambda: self.bridge.provides("startStream"))
     reply = {}
 
@@ -93,7 +99,7 @@ class ProgramSocketTest(unittest.TestCase):
     self.assertNotIn("getParams", capabilities["os"]["methods"])
 
   def test_program_error_code(self):
-    self.fake.send({"type": "hello", "name": "demo", "methods": ["boom"]})
+    self.fake.hello({"name": "demo", "methods": ["boom"]})
     wait_for(lambda: self.bridge.provides("boom"))
     out = {}
     caller = threading.Thread(target=lambda: out.update(methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "boom"})))
@@ -104,6 +110,7 @@ class ProgramSocketTest(unittest.TestCase):
     self.assertEqual(out["error"], {"code": -32050, "message": "nope", "data": {"x": 1}})
 
   def test_busy_lock(self):
+    self.fake.hello({"name": "demo", "methods": []})
     self.fake.send({"type": "busy", "busy": True, "reason": "engaged"})
     wait_for(lambda: self.bridge.busy() == "engaged")
     self.assertEqual(self.bridge.busy_path.read_text(), "engaged")
@@ -117,7 +124,7 @@ class ProgramSocketTest(unittest.TestCase):
     wait_for(lambda: self.bridge.busy() is None and not self.bridge.busy_path.exists())
 
   def test_state_leds_and_params(self):
-    self.fake.send({"type": "hello", "name": "demo", "methods": ["getParams"]})
+    self.fake.hello({"name": "demo", "methods": ["getParams"]})
     self.fake.send({"type": "state", "state": {"services": {"a": 1}, "params": {"IsMetric": True}}})
     self.fake.send({"type": "leds", "colors": [[255, 0, 0]] * 8})
     wait_for(lambda: self.bridge.leds() is not None and self.bridge.state())
@@ -149,6 +156,7 @@ class ProgramSocketTest(unittest.TestCase):
     self.assertEqual(out["result"], {"IsMetric": True})
 
   def test_button_events(self):
+    self.fake.hello({"name": "demo", "methods": []})
     self.fake.send({"type": "subscribe", "events": ["button"]})
     wait_for(lambda: "button" in (self.bridge.current().events if self.bridge.current() else ()))
     self.bridge.emit("button", {"action": "press", "started": 1.5})
@@ -237,6 +245,132 @@ class NetworkTest(unittest.TestCase):
       self.assertEqual(reply["error"]["code"], -32000)
 
 
+class ProgramProtocolTest(unittest.TestCase):
+  """Protocol version and purpose-bound device key requests."""
+
+  def setUp(self):
+    from vamos.agent import keys
+    from vamos.agent.pqc import RootIdentity
+    self.keys = keys
+    self.identity = RootIdentity(os.urandom(64))
+    self.key_patch = mock.patch.object(keys, "device_key", return_value=self.identity)
+    self.key_patch.start()
+    self.stop = threading.Event()
+    self.bridge = Program(ROOT / "run" / f"protocol-{id(self)}.sock", ROOT / "run" / f"protocol-busy-{id(self)}")
+    self.thread = threading.Thread(target=self.bridge.serve, args=(self.stop,), daemon=True)
+    self.thread.start()
+    self.fake = FakeProgram(self.bridge.path)
+
+  def tearDown(self):
+    self.fake.close()
+    self.stop.set()
+    self.thread.join(3)
+    self.key_patch.stop()
+
+  def request(self, method: str, params) -> dict:
+    self.fake.send({"type": "request", "id": 5, "method": method, "params": params})
+    reply = self.fake.receive()
+    self.assertEqual((reply["type"], reply["id"]), ("reply", 5))
+    return reply
+
+  def own(self) -> dict:
+    from vamos.agent.session import b64
+    return {"identity": self.identity.identity(), "signingKey": b64(self.identity.public_key().public_bytes_raw())}
+
+  def verify(self, message: bytes, signature: str) -> None:
+    from vamos.agent.session import unb64
+    self.identity.public_key().verify(unb64(signature), message)
+
+  def test_rejects_unknown_protocol(self):
+    for protocol in (None, 2, True, "1"):
+      fake = FakeProgram(self.bridge.path)
+      fake.send({"type": "hello", "name": "old", "methods": [], **({} if protocol is None else {"protocol": protocol})})
+      reply = fake.receive()
+      self.assertEqual(reply["type"], "error")
+      self.assertIn("protocol", reply["error"]["message"])
+      self.assertEqual(fake.file.readline(), b"")  # closed
+      fake.close()
+    self.assertIsNone(self.bridge.info())
+
+  def test_requires_hello_first(self):
+    self.fake.send({"type": "request", "id": 1, "method": "sign", "params": {"purpose": "turn"}})
+    self.assertEqual(self.fake.receive()["type"], "error")
+    self.assertEqual(self.fake.file.readline(), b"")
+
+  def test_hello_returns_public_keys(self):
+    device = self.fake.hello({"name": "demo", "methods": []})["device"]
+    self.assertEqual(device["identity"], self.identity.identity())
+    self.assertEqual(device["signingKey"], self.own()["signingKey"])
+    self.assertEqual(len(device["storageKey"]), 1622)
+
+  def test_signs_tokens(self):
+    from vamos.agent.session import unb64
+    self.fake.hello({"name": "demo", "methods": []})
+    for purpose, claims, audience in (("navigation", {"method": "GET", "path": "/directions/v5/x"}, "asius-navigation"),
+                                      ("turn", {"method": "POST", "path": "/v1/turn/credentials"}, "asius-turn"),
+                                      ("storage-home", {"storage": "https://storage.asius.ai"}, "asius-services")):
+      token = self.request("sign", {"purpose": purpose, "claims": claims})["result"]["token"]
+      header, body, signature = token.split(".")
+      self.verify(f"{header}.{body}".encode(), signature)
+      payload = json.loads(unb64(body))
+      self.assertEqual((payload["type"], payload["aud"]), (purpose, audience))
+      self.assertEqual(payload.get("identity", payload.get("device")), self.identity.identity())
+      self.assertLessEqual(payload["exp"] - payload["iat"], 300)
+
+  def test_refuses_other_messages(self):
+    self.fake.hello({"name": "demo", "methods": []})
+    own = self.own()
+    for params in ({"purpose": "pair", "claims": {"to": "x"}},
+                   {"purpose": "service-registration", "claims": {}},
+                   {"purpose": "turn", "claims": {"method": "GET", "path": "/x", "identity": "other"}},
+                   {"purpose": "turn", "claims": {"method": "GET", "path": "relative"}},
+                   {"purpose": "storage-request", "document": own | {"v": 2, "method": "GET", "path": "/", "bodyHash": "x",
+                                                                       "scope": "asius-session-xwing-v1", "timestamp": 1}},
+                   {"purpose": "storage-access", "document": {"v": 2, "owner": "other", "signingKey": own["signingKey"], "version": 1,
+                                                              "updatedAt": 1, "activeKey": "k_a", "authorizedApps": [], "keys": []}},
+                   {"purpose": "storage-index", "document": {"anything": 1}},
+                   {"purpose": "raw", "document": "asius-room-auth-pq-v1"}):
+      reply = self.request("sign", params)
+      self.assertEqual(reply["error"]["code"], -32602, params)
+    self.assertEqual(self.request("export", {})["error"]["code"], -32601)
+
+  def test_signs_storage_documents(self):
+    from vamos.agent.session import canonical
+    self.fake.hello({"name": "demo", "methods": []})
+    own = self.own()
+    documents = {
+      "storage-request": {"v": 2, **own, "method": "PUT", "path": "/v1/x/access", "bodyHash": "h",
+                          "scope": "asius-storage-request-pq-v1", "timestamp": 1},
+      "storage-access": {"v": 2, "owner": own["identity"], "signingKey": own["signingKey"], "version": 3, "updatedAt": 1,
+                         "activeKey": "k_a", "authorizedApps": [], "keys": []},
+      "storage-index": {"alg": "none", "owner": own["identity"], "signingKey": own["signingKey"], "path": "r/0/qcamera.mp4",
+                        "encryptedLength": 10, "fragments": []},
+    }
+    for purpose, document in documents.items():
+      signature = self.request("sign", {"purpose": purpose, "document": document})["result"]["signature"]
+      self.verify(canonical(document), signature)
+
+  def test_unwraps_own_recording_grant(self):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    from vamos.agent.session import b64, canonical, unb64
+    self.fake.hello({"name": "demo", "methods": []})
+    owner, key_id, folder_key = self.identity.identity(), "k_test", os.urandom(32)
+    shared, kem = self.identity.storage_key().public_key().encapsulate()
+    iv = os.urandom(12)
+    aad = {"v": 2, "alg": "XWING-HKDF-SHA384-A256GCM", "from": owner, "to": owner, "owner": owner, "keyId": key_id,
+           "kem": b64(kem), "iv": b64(iv)}
+    wrap_key = HKDF(algorithm=hashes.SHA384(), length=32, salt=f"asius-data-access-xwing-v1:{owner}:{key_id}".encode(),
+                    info=f"{owner}:{owner}".encode()).derive(shared)
+    grant = {k: v for k, v in aad.items() if k != "owner"} | {"ciphertext": b64(AESGCM(wrap_key).encrypt(iv, folder_key, canonical(aad)))}
+    result = self.request("unwrapRecordingKey", {"keyId": key_id, "grant": grant})["result"]
+    self.assertEqual(unb64(result["key"]), folder_key)
+    tampered = grant | {"ciphertext": b64(os.urandom(48))}
+    self.assertEqual(self.request("unwrapRecordingKey", {"keyId": key_id, "grant": tampered})["error"]["code"], -32602)
+    self.assertEqual(self.request("unwrapRecordingKey", {"keyId": "k_other", "grant": grant})["error"]["code"], -32602)
+
+
 class FramingTest(unittest.TestCase):
   def test_interleaved_messages_reassemble(self):
     from vamos.agent.bluetoothd import FrameAssembler, FrameError, encode_frames
@@ -320,6 +454,7 @@ class SoftwareTest(unittest.TestCase):
       mock.patch.object(software, "SOFTWARE_PATH", self.data / "software.json"),
       mock.patch.object(software, "_normalize_url", lambda url: url),
       mock.patch.object(software, "_sv", lambda action: None),
+      mock.patch.object(software, "AS_PROGRAM", []),
     ]
     for patch in self.patches:
       patch.start()
@@ -355,10 +490,7 @@ class SoftwareTest(unittest.TestCase):
     self.assertEqual(software.installed()["branch"], "main")
     with self.assertRaisesRegex(RuntimeError, "already installed"):
       software.install(self.repository("other", launch=True))
-    real_run = subprocess.run
-    with mock.patch.object(software.subprocess, "run") as run:
-      run.side_effect = lambda command, **kwargs: real_run(command[2:], check=True)
-      self.assertEqual(software.uninstall()["removed"], str(self.data / "robot"))
+    self.assertEqual(software.uninstall()["removed"], str(self.data / "robot"))
     self.assertFalse((self.data / "robot").exists())
     self.assertFalse((self.data / "launch.sh").exists())
     self.assertIsNone(software.installed())
