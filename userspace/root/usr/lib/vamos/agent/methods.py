@@ -17,11 +17,11 @@ from vamos.agent.clock import ClockChallenges
 from vamos.agent.device_name import DEFAULT_NAME, get_device_name
 from vamos.agent.dispatch import _json_value, _string, dispatcher
 from vamos.agent.identity import get_device_identity
-from vamos.agent.log import cloudlog
+from vamos.agent.log import log
 from vamos.agent.program import ProgramError, program
 from vamos.agent.relayd import forget_app, load_authorized_apps, pairing_url, sign_jwt
 from vamos.agent.rpc import dict_of, either, handle, list_of, one_of, regex
-from vamos.agent.settings import KEYS, Params
+from vamos.agent.settings import KEYS, Settings
 
 OS_VERSION_FILE = Path("/VERSION")
 OS_UPDATE_STATE_FILE = Path("/data/vamos-update/state.json")
@@ -104,12 +104,12 @@ def setDeviceName(name: str) -> dict[str, str]:
   name = name.strip()
   if not name or len(name) > 40 or not name.isprintable():
     raise ValueError("device name must be 1-40 printable characters")
-  Params().put("DeviceName", name)
+  Settings().put("DeviceName", name)
   from vamos.agent.device_name import sync_device_hostname
   try:
     sync_device_hostname(name)
   except Exception:
-    cloudlog.exception("agent.hostname_failed")
+    log.exception("agent.hostname_failed")
   return {"name": name}
 
 
@@ -132,7 +132,7 @@ def getPairingUrl() -> str:
 @dispatcher.add_method(username=regex(r'\s*(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?)?\s*'))
 def setGithubUsername(username: str) -> dict[str, str]:
   program.require_idle()
-  params = Params()
+  params = Settings()
   username = username.strip()
   if not username:
     params.remove("GithubUsername")
@@ -191,7 +191,7 @@ dispatcher.add_method(factory_reset, method_name="factoryReset")
 
 
 def _settings_values(names: list[str]) -> dict[str, Any]:
-  params = Params()
+  params = Settings()
   return {name: params.get(name, return_default=True) for name in names if name in KEYS and name not in ("GithubSshKeys", "BluetoothPairingUntil")}
 
 
@@ -229,7 +229,7 @@ def save_params(sender: str, transport: str, params_to_update: dict[str, Any]) -
   if rest:
     value = _program_call(sender, transport, "saveParams", {"params_to_update": rest})
     results.update(value if isinstance(value, dict) else {key: "error: no program" for key in rest})
-  settings = Params()
+  settings = Settings()
   for key, value in own.items():
     try:
       if key not in WRITABLE_SETTINGS:
@@ -252,7 +252,7 @@ def set_service_hosts(sender: str, transport: str, api: str, storage: str) -> di
   from vamos.agent.service_hosts import service_host
   program.require_idle()
   api_host = service_host(api, "https")
-  settings = Params()
+  settings = Settings()
   settings.put("ApiEnabled", False)
   settings.put("ApiHost", api_host)
   settings.put("ApiEnabled", bool(api_host))
@@ -308,7 +308,7 @@ def route(sender: str, transport: str, body: dict) -> dict:
 def live_snapshot() -> dict[str, Any]:
   state = program.state()
   params = dict(state.get("params") or {}) if isinstance(state.get("params"), dict) else {}
-  settings = Params()
+  settings = Settings()
   for key in LIVE_SETTINGS:
     params[key] = settings.get(key, return_default=True)
   info = program.info()

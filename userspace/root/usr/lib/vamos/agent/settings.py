@@ -77,7 +77,7 @@ def atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
 
 
 class Settings:
-  """Small subset of the openpilot Params API, for code moved from openpilot."""
+  """Typed VamOS settings in /data/vamos/settings, one file per key."""
 
   def get(self, key: str, return_default: bool = False) -> Any:
     try:
@@ -88,18 +88,11 @@ class Settings:
   def get_bool(self, key: str) -> bool:
     return bool(self.get(key, return_default=True))
 
-  def put(self, key: str, value: Any, block: bool = True) -> None:
+  def put(self, key: str, value: Any) -> None:
     atomic_write(_path(key), _encode(key, value))
 
-  def put_bool(self, key: str, value: bool, block: bool = True) -> None:
+  def put_bool(self, key: str, value: bool) -> None:
     self.put(key, bool(value))
 
   def remove(self, key: str) -> None:
     _path(key).unlink(missing_ok=True)
-
-  def get_param_path(self, key: str) -> str:
-    return str(_path(key))
-
-
-def Params() -> Settings:  # noqa: N802  keeps moved call sites readable
-  return Settings()

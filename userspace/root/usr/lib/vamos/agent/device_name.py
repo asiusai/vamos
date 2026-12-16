@@ -20,5 +20,5 @@ DEFAULT_NAME = 'Asius v0'
 
 
 def get_device_name() -> str:
-  from vamos.agent.settings import Params
-  return Params().get('DeviceName') or DEFAULT_NAME
+  from vamos.agent.settings import Settings
+  return Settings().get('DeviceName') or DEFAULT_NAME

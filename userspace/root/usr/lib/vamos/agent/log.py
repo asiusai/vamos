@@ -26,8 +26,4 @@ class _Log:
   def debug(self, message: str, *args) -> None:
     _logger.debug(message, *args)
 
-  def bind(self, **fields) -> None:
-    pass
-
-
-cloudlog = _Log()
+log = _Log()

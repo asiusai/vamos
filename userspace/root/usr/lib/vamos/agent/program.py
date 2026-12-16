@@ -13,7 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from vamos.agent.log import cloudlog
+from vamos.agent.log import log
 from vamos.agent.settings import RUN_ROOT, atomic_write
 
 SOCKET_PATH = RUN_ROOT / "agent.sock"
@@ -80,7 +80,7 @@ class ProgramConnection:
       self.name = str(message.get("name") or "program")[:64]
       self.version = str(message.get("version") or "")[:128]
       self.methods = frozenset(methods)
-      cloudlog.event("agent.program.hello", name=self.name, version=self.version, methods=len(self.methods))
+      log.event("agent.program.hello", name=self.name, version=self.version, methods=len(self.methods))
     elif kind == "result":
       pending = self.pending.get(message.get("id"))
       if pending is not None:
@@ -218,7 +218,7 @@ class Program:
       else:
         atomic_write(self.busy_path, reason.encode(), 0o644)
     except OSError:
-      cloudlog.exception("agent.program.busy_file_failed")
+      log.exception("agent.program.busy_file_failed")
     if self.on_change is not None:
       self.on_change()
 
@@ -239,7 +239,7 @@ class Program:
       except TimeoutError:
         continue
       except OSError:
-        cloudlog.exception("agent.program.accept_failed")
+        log.exception("agent.program.accept_failed")
         continue
       connection = ProgramConnection(self, sock)
       with self.lock:
@@ -267,7 +267,7 @@ class Program:
             try:
               connection.handle(json.loads(line))
             except (ValueError, TypeError):
-              cloudlog.exception("agent.program.bad_message")
+              log.exception("agent.program.bad_message")
     except (OSError, ValueError):
       pass
     finally:
@@ -275,7 +275,7 @@ class Program:
       with self.lock:
         if connection in self.connections:
           self.connections.remove(connection)
-      cloudlog.event("agent.program.closed", name=connection.name)
+      log.event("agent.program.closed", name=connection.name)
       self.update_busy()
 
 

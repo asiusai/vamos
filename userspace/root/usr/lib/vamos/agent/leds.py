@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from vamos.agent import software
-from vamos.agent.log import cloudlog
+from vamos.agent.log import log
 from vamos.agent.pairing_confirmation import read_confirmation, send_button
 from vamos.agent.pairing_mode import pairing_mode_active
 from vamos.agent.program import program
@@ -120,7 +120,7 @@ class CameraLeds:
       except OSError:
         board.next_retry = now + CAM_LED_RETRY_INTERVAL
         board.initialized = False
-        cloudlog.exception("agent.leds.write_failed camera=%d", board.camera_num)
+        log.exception("agent.leds.write_failed camera=%d", board.camera_num)
     if success:
       self.last, self.last_sent = channels, now
 
@@ -268,7 +268,7 @@ def run(stop: threading.Event) -> None:
       for event in buttons.poll(now):
         # The Bluetooth service handles the 3 s hold (pairing) and confirmations.
         if not send_button(event.action, event.started):
-          cloudlog.warning("agent.button.bluetooth_unavailable")
+          log.warning("agent.button.bluetooth_unavailable")
         program.emit("button", {"action": event.action, "started": event.started})
       if now >= next_state_read:
         pairing = pairing_mode_active()

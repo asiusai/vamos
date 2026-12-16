@@ -1,7 +1,7 @@
 """The selected Asius API host. It serves the relay, registration, navigation and TURN."""
 from urllib.parse import urlsplit
 
-from vamos.agent.settings import Params
+from vamos.agent.settings import Settings
 
 DISABLED = 'Asius API is disabled. Use Bluetooth or select an API server in the app.'
 
@@ -20,7 +20,7 @@ def service_host(value: str, scheme: str) -> str:
 
 
 def api_origin(params=None) -> str:
-  params = params if params is not None else Params()
+  params = params if params is not None else Settings()
   if not params.get('ApiEnabled', return_default=True):
     raise RuntimeError(DISABLED)
   origin = service_host(params.get('ApiHost', return_default=True) or '', 'https')

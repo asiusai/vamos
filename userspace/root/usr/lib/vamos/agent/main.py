@@ -8,7 +8,7 @@ import threading
 
 from vamos.agent import bluetoothd, leds, relay, relayd, speech
 from vamos.agent.device_name import get_device_name, sync_device_hostname
-from vamos.agent.log import cloudlog
+from vamos.agent.log import log
 from vamos.agent.program import program
 
 
@@ -24,7 +24,7 @@ def _thread(target, *args, name: str) -> threading.Thread:
     try:
       target(*args)
     except Exception:
-      cloudlog.exception("agent.thread_failed name=%s", name)
+      log.exception("agent.thread_failed name=%s", name)
       raise
   thread = threading.Thread(target=run, daemon=True, name=name)
   thread.start()
@@ -37,7 +37,7 @@ def main() -> int:
   try:
     sync_device_hostname(get_device_name())
   except Exception:
-    cloudlog.exception("agent.hostname_failed")
+    log.exception("agent.hostname_failed")
 
   threads = [
     _thread(program.serve, stop, name="program"),
@@ -53,7 +53,7 @@ def main() -> int:
       loop.add_signal_handler(sig, done.set)
     await bluetoothd.run_bluez(done)
 
-  cloudlog.event("agent.started")
+  log.event("agent.started")
   try:
     asyncio.run(bluetooth())
   finally:

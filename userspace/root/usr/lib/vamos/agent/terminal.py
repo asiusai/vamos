@@ -16,7 +16,7 @@ from typing import Any
 from collections.abc import Callable
 
 
-from vamos.agent.settings import Params
+from vamos.agent.settings import Settings
 from vamos.agent.program import program
 
 
@@ -45,7 +45,7 @@ def _size(value: Any, default: int) -> int:
 class TerminalManager:
   def __init__(self, send: Send, params=None):
     self.send = send
-    self.params = params if params is not None else Params()
+    self.params = params if params is not None else Settings()
     self.sessions: dict[str, TerminalSession] = {}
     self.lock = threading.Lock()
 
@@ -143,7 +143,7 @@ class TerminalManager:
       program.require_idle()
       fd, process = self._spawn(cols, rows)
       try:
-        self.params.put_bool("AppTerminalEnabled", True, block=True)
+        self.params.put_bool("AppTerminalEnabled", True)
       except Exception:
         with contextlib.suppress(OSError):
           os.close(fd)

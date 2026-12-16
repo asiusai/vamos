@@ -9,11 +9,11 @@ import time
 from vamos.agent.pqc import verify_signature
 from websocket import create_connection
 
-from vamos.agent.settings import Params
+from vamos.agent.settings import Settings
 from vamos.agent import pairing_invitation, xwing
 from vamos.agent.program import program
 from vamos.agent.settings import DATA_ROOT, RUN_ROOT, atomic_write
-from vamos.agent.log import cloudlog
+from vamos.agent.log import log
 from vamos.agent.identity import get_device_identity, get_device_private_key, is_identity
 from vamos.agent.service_hosts import relay_url
 from vamos.agent.session import b64, canonical, unb64
@@ -162,7 +162,7 @@ def verify_pair_token(token: str | None, recipient: str) -> bool:
 def run() -> None:
   from vamos.agent import relay
 
-  params = Params()
+  params = Settings()
   dongle_id = get_device_identity()
   conn_start = None
   conn_retries = 0
@@ -177,7 +177,7 @@ def run() -> None:
         conn_start = time.monotonic()
 
       ws_uri = relay_url(relay_host) + "/v1/room/" + dongle_id + "/" + dongle_id
-      cloudlog.event("relayd.main.connecting_ws", ws_uri=ws_uri, retries=conn_retries)
+      log.event("relayd.main.connecting_ws", ws_uri=ws_uri, retries=conn_retries)
       tls = ssl.create_default_context()
       ws = create_connection(ws_uri, enable_multithread=True, timeout=30.0, sslopt={"context": tls})
       challenge = json.loads(ws.recv())
@@ -188,14 +188,14 @@ def run() -> None:
       ws.send(json.dumps({"type": "authenticate", "signature": signature, "key": b64(get_device_private_key().public_key().public_bytes_raw())}))
       if json.loads(ws.recv()).get("type") != "ready":
         raise ValueError("relay authentication failed")
-      cloudlog.event("relayd.main.connected_ws", ws_uri=ws_uri, retries=conn_retries, duration=time.monotonic() - conn_start)
+      log.event("relayd.main.connected_ws", ws_uri=ws_uri, retries=conn_retries, duration=time.monotonic() - conn_start)
       conn_start = None
       conn_retries = 0
       relay.handle_long_poll(ws, relay_host, dongle_id)
     except (KeyboardInterrupt, SystemExit):
       break
     except Exception:
-      cloudlog.exception("relayd.main.exception")
+      log.exception("relayd.main.exception")
       conn_retries += 1
     finally:
       if ws is not None:

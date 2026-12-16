@@ -155,7 +155,7 @@ class RouteTest(unittest.TestCase):
     reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "saveParams",
                                            "params": {"params_to_update": {"SshEnabled": True, "DeviceName": "x"}}})
     self.assertEqual(reply["result"], {"SshEnabled": "ok", "DeviceName": "error: blocked"})
-    self.assertTrue(methods.Params().get_bool("SshEnabled"))
+    self.assertTrue(methods.Settings().get_bool("SshEnabled"))
 
 
 class FramingTest(unittest.TestCase):

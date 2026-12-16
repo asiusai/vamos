@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from vamos.agent.log import cloudlog
+from vamos.agent.log import log
 from vamos.agent.program import program
 from vamos.agent.settings import DATA_ROOT, atomic_write
 
@@ -124,13 +124,13 @@ def install(url: str, branch: str | None = None) -> dict[str, Any]:
     record = {"url": url, "branch": branch, "path": str(target), "installedAt": int(time.time())}  # noqa: TID251
     atomic_write(SOFTWARE_PATH, json.dumps(record).encode(), 0o644)
     _set_install(state="installed", url=url, branch=branch)
-    cloudlog.event("agent.software.installed", url=url, branch=branch, path=str(target))
+    log.event("agent.software.installed", url=url, branch=branch, path=str(target))
     _sv("up")
     return record
   except Exception as e:
     shutil.rmtree(staging, ignore_errors=True)
     _set_install(state="failed", url=url, branch=branch, error=str(e))
-    cloudlog.event("agent.software.install_failed", url=url, error=str(e))
+    log.event("agent.software.install_failed", url=url, error=str(e))
     raise
 
 
@@ -149,5 +149,5 @@ def uninstall() -> dict[str, Any]:
   SOFTWARE_PATH.unlink(missing_ok=True)
   _set_install(state="idle")
   _sv("up")
-  cloudlog.event("agent.software.uninstalled", path=removed)
+  log.event("agent.software.uninstalled", path=removed)
   return {"success": 1, "removed": removed}

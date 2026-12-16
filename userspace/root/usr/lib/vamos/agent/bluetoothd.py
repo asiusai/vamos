@@ -17,8 +17,8 @@ from dbus_fast.annotations import DBusBool, DBusBytes, DBusDict, DBusObjectPath,
 from dbus_fast.aio import MessageBus
 from dbus_fast.service import ServiceInterface, dbus_method, dbus_property
 
-from vamos.agent.settings import Params
-from vamos.agent.log import cloudlog
+from vamos.agent.settings import Settings
+from vamos.agent.log import log
 from vamos.agent import methods
 from vamos.agent.device_name import get_device_name
 from vamos.agent.program import program
@@ -312,7 +312,7 @@ class Advertisement(ServiceInterface):
 
   @dbus_method()
   def Release(self):
-    cloudlog.warning("asius.bluetooth.advertisement_released")
+    log.warning("asius.bluetooth.advertisement_released")
 
 
 class PairingAgent(ServiceInterface):
@@ -358,7 +358,7 @@ class BlePeerEngine:
     self.pairing_confirmation: Confirmation | None = None
     self.active_peers: dict[str, float] = {}
     self.rpc_active = 0
-    self.params = Params()
+    self.params = Settings()
     self.dongle_id = get_device_identity()
     self.loop: asyncio.AbstractEventLoop | None = None
     self.terminal_output: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(maxsize=TERMINAL_OUTPUT_QUEUE_SIZE)
@@ -372,7 +372,7 @@ class BlePeerEngine:
       try:
         self.terminal_output.put_nowait((peer, body))
       except asyncio.QueueFull:
-        cloudlog.event("asius.bluetooth.terminal_output_full", peer=peer, error=True)
+        log.event("asius.bluetooth.terminal_output_full", peer=peer, error=True)
 
     self.loop.call_soon_threadsafe(enqueue)
 
@@ -389,7 +389,7 @@ class BlePeerEngine:
       if payload is not None:
         self.incoming.put_nowait((device, payload))
     except (FrameError, asyncio.QueueFull) as error:
-      cloudlog.event("asius.bluetooth.invalid_frame", device=device, error=str(error))
+      log.event("asius.bluetooth.invalid_frame", device=device, error=str(error))
 
   def clear_active_peers(self) -> None:
     self.active_peers.clear()
@@ -459,7 +459,7 @@ class BlePeerEngine:
       if not pairing_mode_active():
         raise PermissionError("pairing mode is not active")
       if self.pairing_confirmation is None or not self.pairing_confirmation.consume(device):
-        cloudlog.event("asius.bluetooth.pairing_missing_comparison")
+        log.event("asius.bluetooth.pairing_missing_comparison")
         confirm = "Match the six digits, then hold the device button for three seconds."
         raise PermissionError("Bluetooth is connected, but this app needs a new pairing. " +
                               "Forget this device in your phone's Bluetooth settings and pair again in Asius. " +
@@ -473,7 +473,7 @@ class BlePeerEngine:
         self.pairing_confirmation.failed(device)
         raise
       disable_pairing_mode(completed=True)
-      cloudlog.event("asius.bluetooth.paired", sender=sender, request_id=request_id)
+      log.event("asius.bluetooth.paired", sender=sender, request_id=request_id)
     self.active_peers[sender] = time.monotonic()
     await self.send_body(sender, {
       "type": "pair-response",
@@ -559,7 +559,7 @@ class BlePeerEngine:
       if body.get("name") == "terminal":
         self.terminal_manager.handle(sender, body.get("payload"))
       else:
-        cloudlog.event("asius.bluetooth.event", sender=sender, name=body.get("name"), payload=body.get("payload"))
+        log.event("asius.bluetooth.event", sender=sender, name=body.get("name"), payload=body.get("payload"))
 
   async def send_terminal_output(self, stop: asyncio.Event) -> None:
     while not stop.is_set():
@@ -572,7 +572,7 @@ class BlePeerEngine:
       except TimeoutError:
         pass
       except Exception:
-        cloudlog.exception("asius.bluetooth.terminal_output_failed")
+        log.exception("asius.bluetooth.terminal_output_failed")
 
   async def process_messages(self, stop: asyncio.Event) -> None:
     pending = set()
@@ -587,20 +587,20 @@ class BlePeerEngine:
         else:
           # Disk/HTTP RPCs must not block other control requests.
           if len(pending) >= 32:
-            cloudlog.warning("Bluetooth request queue is full")
+            log.warning("Bluetooth request queue is full")
           else:
             async def process(data, device):
               try:
                 await self.handle_encrypted(data, device)
               except Exception as error:
-                cloudlog.warning("Bluetooth request rejected: %s", type(error).__name__)
+                log.warning("Bluetooth request rejected: %s", type(error).__name__)
             task = asyncio.create_task(process(payload, device))
             pending.add(task)
             task.add_done_callback(pending.discard)
       except TimeoutError:
         pass
       except Exception:
-        cloudlog.exception("asius.bluetooth.message_failed")
+        log.exception("asius.bluetooth.message_failed")
 
     if pending:
       await asyncio.gather(*pending, return_exceptions=True)
@@ -623,7 +623,7 @@ class BlePeerEngine:
                 encoders[peer] = (sid, LiveStateEncoder())
               await self.send_body(peer, {"type": "event", "name": "liveState", "payload": encoders[peer][1].encode(snapshot)})
       except Exception:
-        cloudlog.exception("asius.bluetooth.live_state_failed")
+        log.exception("asius.bluetooth.live_state_failed")
       encoders = {peer: encoder for peer, encoder in encoders.items() if peer in self.active_peers}
       await asyncio.sleep(max(0.01, methods.LIVE_STATE_INTERVAL_S - (time.monotonic() - started)))
 
@@ -725,13 +725,13 @@ async def keep_advertising(bus: MessageBus, adapter: str, stop: asyncio.Event, w
         pairing = current_pairing
         name = current_name
         retry_seconds = 0.25 if pairing else 1.0
-        cloudlog.event("asius.bluetooth.advertisement_refreshed", connected=current, pairing=current_pairing)
+        log.event("asius.bluetooth.advertisement_refreshed", connected=current, pairing=current_pairing)
     except Exception:
       # A failed refresh removes the old advertisement. Retry even if the
       # connection count returns to its previous value after disconnect.
       connected = -1
       retry_seconds = REGISTER_RETRY_SECONDS
-      cloudlog.exception("asius.bluetooth.advertisement_refresh_failed")
+      log.exception("asius.bluetooth.advertisement_refresh_failed")
     stop_task = asyncio.create_task(stop.wait())
     wake_task = asyncio.create_task(wake.wait())
     try:
@@ -805,7 +805,7 @@ async def run_bluez(stop: asyncio.Event) -> None:
         try:
           await checked_call(connection, method_call(path, ADAPTER, 'RemoveDevice', 'o', [device]))
         except Exception:
-          cloudlog.exception('asius.bluetooth.remove_failed_pairing')
+          log.exception('asius.bluetooth.remove_failed_pairing')
       engine.pairing_confirmation = Confirmation(pairing_mode_active, allow_ui=False,
                                                  on_reject=lambda device: asyncio.create_task(discard_unpaired(device)))
       rx = RxCharacteristic(engine.receive_frame)
@@ -822,7 +822,7 @@ async def run_bluez(stop: asyncio.Event) -> None:
       wake = asyncio.Event()
       await watch_bluez(bus, adapter, lost, wake, engine)
       await register_bluez(bus, adapter)
-      cloudlog.event("asius.bluetooth.ready", adapter=adapter, service_uuid=BLE_SERVICE_UUID)
+      log.event("asius.bluetooth.ready", adapter=adapter, service_uuid=BLE_SERVICE_UUID)
 
       def _open_pairing(event: asyncio.Event = wake) -> None:
         enable_pairing_mode()
@@ -838,7 +838,7 @@ async def run_bluez(stop: asyncio.Event) -> None:
           task.result()
         raise RuntimeError("Bluetooth registration was lost; registering the service again")
     except Exception:
-      cloudlog.exception("asius.bluetooth.service_failed")
+      log.exception("asius.bluetooth.service_failed")
       with contextlib.suppress(TimeoutError):
         await asyncio.wait_for(stop.wait(), timeout=REGISTER_RETRY_SECONDS)
     finally:

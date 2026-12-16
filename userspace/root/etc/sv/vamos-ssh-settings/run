@@ -4,7 +4,7 @@ exec 2>&1
 
 WATCH_FILE="/data/vamos/settings/SshEnabled"
 WATCH_DIR=$(dirname "$WATCH_FILE")
-STATE_FILE="/run/ssh-param-watcher.last"
+STATE_FILE="/run/vamos-ssh-settings.last"
 
 # Get current value (empty string if file doesn't exist)
 get_value() {

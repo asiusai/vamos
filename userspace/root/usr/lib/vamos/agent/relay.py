@@ -12,12 +12,12 @@ from websocket import ABNF, WebSocket, WebSocketTimeoutException
 from vamos.agent import methods
 from vamos.agent.device_name import get_device_name
 from vamos.agent.identity import get_device_private_key
-from vamos.agent.log import cloudlog
+from vamos.agent.log import log
 from vamos.agent.pairing_invitation import permits_admission
 from vamos.agent.program import program
 from vamos.agent.relay_room import RelayRoom
 from vamos.agent.relayd import authorize_app, load_authorized_apps, verify_pair_token
-from vamos.agent.settings import Params
+from vamos.agent.settings import Settings
 from vamos.agent.terminal import TerminalManager
 
 RECONNECT_TIMEOUT_S = 70
@@ -92,7 +92,7 @@ def handle_peer_message(connection: str, sender: str, body: dict, sid: str, owne
     elif body.get("method"):
       handle_rpc(sender, body, connection, sid)
   except Exception:
-    cloudlog.exception("relayd.websocket.handle_peer_message_failed")
+    log.exception("relayd.websocket.handle_peer_message_failed")
 
 
 def ws_recv(ws: WebSocket, end_event: threading.Event) -> None:
@@ -112,15 +112,15 @@ def ws_recv(ws: WebSocket, end_event: threading.Event) -> None:
           try:
             relay_room.receive(message)
           except (ValueError, KeyError, TypeError):
-            cloudlog.warning("Rejected invalid encrypted relay message")
+            log.warning("Rejected invalid encrypted relay message")
       elif opcode in (ABNF.OPCODE_PING, ABNF.OPCODE_PONG):
         last_ping = time.monotonic()
     except WebSocketTimeoutException:
       if time.monotonic() - last_ping > RECONNECT_TIMEOUT_S:
-        cloudlog.exception("relayd.ws_recv.timeout")
+        log.exception("relayd.ws_recv.timeout")
         end_event.set()
     except Exception:
-      cloudlog.exception("relayd.ws_recv.exception")
+      log.exception("relayd.ws_recv.exception")
       end_event.set()
 
 
@@ -142,7 +142,7 @@ def ws_send(ws: WebSocket, end_event: threading.Event) -> None:
         opcode = ABNF.OPCODE_TEXT if i == 0 else ABNF.OPCODE_CONT
         ws.send_frame(ABNF.create_frame(frame, opcode, last))
     except Exception:
-      cloudlog.exception("relayd.ws_send.exception")
+      log.exception("relayd.ws_send.exception")
       end_event.set()
 
 
@@ -154,13 +154,13 @@ def live_state_handler(end_event: threading.Event) -> None:
       if room is not None and room.has_subscribers():
         room.publish(methods.live_snapshot())
     except Exception:
-      cloudlog.exception("relayd.live_state_handler.exception")
+      log.exception("relayd.live_state_handler.exception")
     end_event.wait(max(0., methods.LIVE_STATE_INTERVAL_S - (time.monotonic() - started)))
 
 
 def handle_long_poll(ws: WebSocket, relay_host: str, owner: str) -> None:
   global relay_room
-  params = Params()
+  params = Settings()
   relay_room = RelayRoom(get_device_private_key(), load_authorized_apps,
                          lambda admission: permits_admission(admission, owner),
                          lambda connection, sender, body, sid: handle_peer_message(connection, sender, body, sid, owner),

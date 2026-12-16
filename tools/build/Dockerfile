@@ -54,9 +54,14 @@ COPY ./userspace/reboot-edl/reboot-edl.c /tmp/vamos/reboot-edl.c
 RUN clang -Wall -Wextra -Werror -O2 -o /usr/bin/reboot-edl /tmp/vamos/reboot-edl.c && \
     rm /tmp/vamos/reboot-edl.c
 
-# Asius Connect uses Tailscale for remote access. dnsmasq provides DHCP on the
-# USB NCM recovery link.
-RUN xbps-install -Sy tailscale dnsmasq
+# dnsmasq provides DHCP on the USB NCM recovery link. Tailscale is not in the
+# image: vamos-tailscale downloads the pinned release when the user enables it.
+RUN xbps-install -Sy dnsmasq
+
+# hpatchz applies delta OS updates (HDiffPatch, pinned source, no codecs).
+COPY ./tools/build/hdiffpatch.sh /tmp/vamos/hdiffpatch.sh
+RUN CC=clang CXX=clang++ sh /tmp/vamos/hdiffpatch.sh /usr/bin hpatchz && rm /tmp/vamos/hdiffpatch.sh && \
+    hpatchz -v | grep -q 'v5.1.3'
 
 # Python packages via uv
 ARG XDG_DATA_HOME="/usr/local"
@@ -65,7 +70,7 @@ COPY ./userspace/uv /tmp/vamos/uv
 RUN cd /tmp/vamos/uv && \
     MAKEFLAGS="-j$(nproc)" UV_CONCURRENT_BUILDS=4 UV_NO_CACHE=1 UV_PROJECT_ENVIRONMENT=$XDG_DATA_HOME/venv \
     uv sync --frozen --inexact && \
-    python -c 'import acados, av, capnproto, certifi, dbus_fast, ffmpeg, json11, libdatachannel, ncurses, PIL, pip, zstd' && \
+    python -c 'import acados, capnproto, certifi, dbus_fast, ffmpeg, json11, libdatachannel, ncurses, PIL, pip, zstd' && \
     python -c 'import setuptools, eigen, libusb_package, nanobind, sympy, usb1; from Crypto.Cipher import AES'
 
 # Install the firmware with the VamOS-owned manifest and verify every blob.
@@ -107,7 +112,7 @@ RUN mkdir -p /root/.config
 # Enable the minimal Dragon services.
 RUN for svc in \
   sshd rsyslogd chronyd vamos-clock nftables dnsmasq vamos-usb-role vamos-boot-firmware vamos-wifi-scan vamos-ethernet \
-  avahi-ssh-publish ssh-param-watcher varwatch power_monitor \
+  avahi-ssh-publish vamos-ssh-settings varwatch power_monitor \
   tailscaled \
   bluetoothd \
   github-runner \
@@ -123,7 +128,7 @@ RUN rm -f /etc/runit/runsvdir/default/udevd
 RUN sed -i 's/FileCreateMode 0640/FileCreateMode 0644/' /etc/rsyslog.conf
 
 # Set executable permissions
-RUN chmod +x /usr/lib/vamos/main-prepare /usr/lib/vamos/factory-reset /etc/sv/main/run /usr/lib/vamos/get-serial.sh /usr/lib/vamos/set_ssh.sh /usr/lib/vamos/set_ncm.sh /usr/bin/journalctl /usr/bin/systemctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/tailscaled/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware
+RUN chmod +x /usr/lib/vamos/main-prepare /usr/lib/vamos/factory-reset /etc/sv/main/run /usr/lib/vamos/get-serial.sh /usr/lib/vamos/set_ssh.sh /usr/lib/vamos/set_ncm.sh /usr/bin/journalctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /usr/bin/vamos-tailscale /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/tailscaled/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware
 RUN chmod +x /etc/runit/1 /etc/runit/2 /etc/runit/3
 RUN chmod +x /usr/lib/vamos/root-init && \
     ln -sfn /usr/lib/vamos/root-init /usr/bin/init

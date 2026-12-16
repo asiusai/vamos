@@ -11,12 +11,12 @@ from typing import Any, cast
 
 from vamos.agent.device_name import device_hostname, get_device_name
 from vamos.agent.dispatch import _string, dispatcher
-from vamos.agent.log import cloudlog
+from vamos.agent.log import log
 from vamos.agent.program import program
 from vamos.agent.rpc import boolean, one_of
 
 VAMOS_WIFI_COMMAND = Path("/usr/bin/vamos-wifi")
-TAILSCALE_COMMAND = ["sudo", "-n", "tailscale"]
+TAILSCALE_COMMAND = ["sudo", "-n", "/data/tailscale/bin/tailscale"]
 TAILSCALE_SOCKET = Path("/var/run/tailscale/tailscaled.sock")
 TAILSCALE_ENABLED = Path("/data/tailscale/enabled")
 TAILSCALE_SERVICE = Path("/var/service/tailscaled")
@@ -60,6 +60,11 @@ def configureTailscale(disconnect: bool = False) -> str | None:
     return None
 
   subprocess.run(["sudo", "-n", "install", "-d", "-m", "700", str(TAILSCALE_ENABLED.parent)], check=True)
+  # The image has no Tailscale binaries: download the pinned, verified release first.
+  installed = subprocess.run(["sudo", "-n", "vamos-tailscale", "ensure"], check=False, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE, encoding="utf-8", timeout=300)
+  if installed.returncode != 0:
+    raise RuntimeError(f"Tailscale download failed: {installed.stderr.strip() or installed.returncode}")
   subprocess.run(["sudo", "-n", "touch", str(TAILSCALE_ENABLED)], check=True)
   subprocess.run(["sudo", "-n", "rm", "-f", "/var/service/tailscaled/down"], check=True)
   subprocess.run(["sudo", "-n", "rm", "-f", "/var/service/tailscaled/log/down"], check=True)
@@ -100,7 +105,7 @@ def _local_ips() -> list[dict[str, str]]:
       if addr.get("family") == "inet" and addr.get("local")
     ]
   except Exception:
-    cloudlog.exception("relayd.local_ips.exception")
+    log.exception("relayd.local_ips.exception")
     return []
 
 
@@ -253,7 +258,7 @@ def _start_network_operation(action: str, ssid: str, callback: Callable[[], None
       callback()
       state, error = "succeeded", ""
     except Exception as e:
-      cloudlog.exception("app.network_operation_failed action=%s ssid=%s", action, ssid)
+      log.exception("app.network_operation_failed action=%s ssid=%s", action, ssid)
       state, error = "failed", str(e)
     with _network_operation_lock:
       _network_operation = {"action": action, "ssid": ssid, "state": state, "error": error, "updatedAt": time.time()}  # noqa: TID251

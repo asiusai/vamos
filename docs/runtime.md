@@ -18,8 +18,8 @@ OS services read these keys:
 | Key | Reader |
 | --- | --- |
 | `DeviceName` | `set-hostname.sh` (hostname at boot), `avahi-publish-service.sh` (alias) |
-| `SshEnabled` | `set_ssh.sh` through `ssh-param-watcher` |
-| `PhysicalPasswordLogin` | `physical_login.py` through `ssh-param-watcher` |
+| `SshEnabled` | `set_ssh.sh` through `vamos-ssh-settings` |
+| `PhysicalPasswordLogin` | `physical_login.py` through `vamos-ssh-settings` |
 | `GithubSshKeys` | `sshd` (`AuthorizedKeysFile`) |
 
 VamOS has no `/data/params`.

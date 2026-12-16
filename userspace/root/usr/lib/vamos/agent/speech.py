@@ -11,7 +11,7 @@ import time
 import wave
 from pathlib import Path
 
-from vamos.agent.log import cloudlog
+from vamos.agent.log import log
 from vamos.agent.pairing_confirmation import RUNTIME, read_announcement, read_confirmation
 from vamos.agent.program import program
 
@@ -65,7 +65,7 @@ class Speech:
       write_clip(names, OUTPUT, self.root)
       self.player = subprocess.Popen(["aplay", "-q", str(OUTPUT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, wave.Error, EOFError):
-      cloudlog.exception("agent.speech.play_failed")
+      log.exception("agent.speech.play_failed")
 
   def update(self, now: float) -> None:
     if self.player is not None and self.player.poll() is not None:
@@ -99,7 +99,7 @@ def run(stop: threading.Event) -> None:
       try:
         speech.update(time.monotonic())
       except Exception:
-        cloudlog.exception("agent.speech.failed")
+        log.exception("agent.speech.failed")
       stop.wait(.1)
   finally:
     speech.stop()

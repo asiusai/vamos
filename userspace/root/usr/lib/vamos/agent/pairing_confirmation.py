@@ -1,4 +1,4 @@
-"""Physical Bluetooth comparison approval. All state lives in tmpfs, never Params."""
+"""Physical Bluetooth comparison approval. All state lives in tmpfs, never in settings files."""
 from __future__ import annotations
 
 import asyncio
@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from vamos.agent.log import cloudlog
+from vamos.agent.log import log
 from vamos.agent.settings import RUN_ROOT, atomic_write
 
 RUNTIME = RUN_ROOT / 'pairing'
@@ -104,7 +104,7 @@ class Confirmation:
     now = self.clock()
     pending = Pending(device, secrets.token_hex(16), now, now + CONFIRM_SECONDS, asyncio.get_running_loop().create_future())
     self.pending = pending
-    cloudlog.event('asius.pairing.confirmation_requested', device=device)
+    log.event('asius.pairing.confirmation_requested', device=device)
     # The code stays on the device. Only soundd and the local device UI read it.
     self.publish({'phase': 'confirm', 'id': pending.request_id, 'digits': f'{passkey:06d}', 'created': now, 'expires': pending.expires})
     try:
@@ -112,7 +112,7 @@ class Confirmation:
       if not accepted or self.pending is not pending or not self.enabled() or self.clock() >= pending.expires:
         raise PermissionError('Pairing confirmation was canceled or expired')
       self.approved = (device, self.clock() + PAIR_REQUEST_SECONDS)
-      cloudlog.event('asius.pairing.confirmation_accepted', device=device)
+      log.event('asius.pairing.confirmation_accepted', device=device)
     except BaseException:
       if self.pending is pending:
         self.cancel(device)
@@ -134,7 +134,7 @@ class Confirmation:
         return True
       return False
     now = self.clock()
-    cloudlog.event('asius.pairing.button', action=action, elapsed=now - started)
+    log.event('asius.pairing.button', action=action, elapsed=now - started)
     if not math.isfinite(started) or not pending.created <= started <= now:
       return True
     if action == 'press':
@@ -155,7 +155,7 @@ class Confirmation:
       rejected = self.approved[0]
       self.approved = None
     if rejected:
-      cloudlog.event('asius.pairing.cancelled', device=rejected)
+      log.event('asius.pairing.cancelled', device=rejected)
       self.failed(rejected)
 
   def failed(self, device: str) -> None:
@@ -185,7 +185,7 @@ class Confirmation:
     if not self.approved or self.approved[0] != device:
       return False
     self.approved = None
-    cloudlog.event('asius.pairing.approved', device=device)
+    log.event('asius.pairing.approved', device=device)
     return True
 
   async def buttons(self, open_window: Callable[[], object]) -> None:

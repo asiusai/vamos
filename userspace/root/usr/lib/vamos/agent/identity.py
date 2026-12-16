@@ -3,7 +3,7 @@ from pathlib import Path
 from vamos.agent.pqc import BASE58, ROOT_FILE_BYTES, RootIdentity
 
 IDENTITY_HASH_BYTES = 32
-DONGLE_ID_LEN = 44
+IDENTITY_LEN = 44
 PRIVATE_KEY_PATH = Path("/persist/asius/identity.seed")
 
 
@@ -20,7 +20,7 @@ def base58_decode(value: str) -> int:
 
 
 def identity_to_bytes(value: str) -> bytes:
-  if len(value) != DONGLE_ID_LEN or not all(char in BASE58 for char in value):
+  if len(value) != IDENTITY_LEN or not all(char in BASE58 for char in value):
     raise ValueError("invalid identity")
 
   decoded = base58_decode(value)
