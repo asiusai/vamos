@@ -45,6 +45,20 @@ jobs:
              tools.test_stage1_helper \
             tools.build.test_package_ota
 
+  cbmc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: install CBMC 6.11.0
+        run: |
+          curl -fsSL https://github.com/diffblue/cbmc/releases/download/cbmc-6.11.0/ubuntu-24.04-cbmc-6.11.0-Linux.deb -o /tmp/cbmc.deb
+          echo "b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8  /tmp/cbmc.deb" | sha256sum -c -
+          sudo dpkg -i /tmp/cbmc.deb
+          rm -f /tmp/cbmc.deb
+      - name: run userspace C CBMC proofs
+        run: ./userspace/cbmc/run_cbmc.sh
+
   build-kernel:
     runs-on: ubuntu-24.04-arm
     steps:
