@@ -83,7 +83,8 @@ def handle_peer_message(connection: str, sender: str, body: dict, sid: str, owne
       if not isinstance(storage_public_key, str):
         raise ValueError("Invalid recording public key")
       authorize_app(sender, storage_public_key, role, label=body.get("label") if isinstance(body.get("label"), str) else None)
-      room.send(connection, {"type": "pair-response", "publicKey": owner, "deviceType": device_type(), "name": get_device_name(), "role": role}, sid)
+      room.send(connection, {"type": "pair-response", "publicKey": owner, "deviceType": device_type(), "name": get_device_name(), "role": role}, sid,
+                pairing=True)
       return
     role = app_role(sender)
     if role not in ("write", "read"):

@@ -229,22 +229,27 @@ class RoleTest(unittest.TestCase):
 
   def test_invitation_carries_the_role(self):
     owner = self.device.identity()
-    for role in ("read", "write"):
+    for role in ("read", "write", "storage"):
       token = relayd.pairing_url(owner, role).split("#token=")[1]
       self.assertEqual(relayd.verify_pair_token(token, owner), role)
       self.assertIsNone(relayd.verify_pair_token(token, owner), "an invitation works once")
     with self.assertRaises(ValueError):
-      relayd.pairing_url(owner, "storage")
+      relayd.pairing_url(owner, "admin")
 
   def test_roles(self):
+    phone, phone_storage = self.app()
+    relayd.authorize_app(phone, phone_storage, "write", "Phone")
     screen, screen_storage = self.app()
     relayd.authorize_app(screen, screen_storage, "read", "Car screen")
     self.assertEqual(relayd.app_role(screen), "read")
+    with self.assertRaisesRegex(ValueError, "full access"):
+      relayd.set_app_role(phone, "read")
     self.assertEqual(relayd.set_app_role(screen, "write")["role"], "write")
+    self.assertEqual(relayd.set_app_role(phone, "read")["role"], "read")
     asius, asius_storage = self.app()
     self.assertEqual(relayd.add_storage_app(asius, asius_storage, "Asius")["role"], "storage")
-    self.assertEqual(set(relayd.connecting_apps()), {screen})
-    self.assertEqual(set(relayd.load_authorized_apps()), {screen, asius})
+    self.assertEqual(set(relayd.connecting_apps()), {phone, screen})
+    self.assertEqual(set(relayd.load_authorized_apps()), {phone, screen, asius})
     with self.assertRaises(ValueError):
       relayd.add_storage_app(screen, screen_storage, "Asius")
     with self.assertRaises(ValueError):

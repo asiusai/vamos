@@ -151,7 +151,7 @@ def addStoragePeer(publicKey: str, storagePublicKey: str, label: str) -> dict[st
   return _peer(add_storage_app(publicKey, storagePublicKey, label))
 
 
-@dispatcher.add_method(role=one_of(*sorted(CONNECTING_ROLES)))
+@dispatcher.add_method(role=one_of(*ROLES))
 def getPairingUrl(role: str) -> str:
   program.require_idle()
   return pairing_url(get_device_identity(), role)

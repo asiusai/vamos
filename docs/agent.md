@@ -77,11 +77,12 @@ Each authorized app has one role. The agent checks it for every request on both 
 | --- | --- | --- |
 | `write` | Every method, the terminal, live state, recordings. | Bluetooth pairing (button), or an invitation with role `write`. |
 | `read` | Agent methods `echo`, `getCapabilities`, `getSoftware`, `getDeviceName`, `getSettings`, `getNetworkState`, `getTimeChallenge`, `syncTime`; the program's `readMethods`; live state; recordings. No terminal. | An invitation with role `read` (for example a car screen). |
-| `storage` | Recording keys only. The key never opens a session: the relay does not admit it and Bluetooth refuses it. | `addStoragePeer` (for example "Share with Asius"). |
+| `storage` | Recording keys only. The key never opens a session: the relay does not admit it and Bluetooth refuses it. | An invitation with role `storage` (the device still sends its `pair-response`), or `addStoragePeer` (for example "Share with Asius"). |
 
 - Only `write` apps manage access: `getPairingUrl(role)`, `setPeerRole`, `addStoragePeer`, `removeAuthorizedPeer`.
 - The invitation token holds the role. The device saves the app with that role after it consumes the invitation. A new pairing replaces the role of a paired app.
 - A record without `role` has role `write`.
+- `setPeerRole` refuses a change that leaves no `write` app.
 - `getCapabilities` returns the caller's `role` and only the methods that the role may call.
 
 ## App methods
@@ -98,8 +99,8 @@ Agent methods:
 | `getSettings(names?)` | `{<key>: value}`. Readable keys: `ApiEnabled`, `ApiHost`, `AppTerminalEnabled`, `DeviceName`, `GithubSshKeys`, `GithubUsername`, `PhysicalPasswordLogin`, `SshEnabled`. Without `names`: all of them. |
 | `setSettings(settings)` | `{<key>: new value}`. Writable keys: `SshEnabled`, `PhysicalPasswordLogin`, `ApiEnabled`. `null` restores the default. All keys or none: an unknown key fails with `-32602`, a wrong type with `-32000`. `SshEnabled` and `PhysicalPasswordLogin` need an idle device. |
 | `getAuthorizedPeers` / `removeAuthorizedPeer(publicKey)` | `{"peers":[{"publicKey","label","createdAt","role"}]}` / `{"removed": bool}` |
-| `getPairingUrl(role)` | One-time invitation URL for another app, 5 minutes. `role`: `write` or `read`. Needs an idle device. |
-| `setPeerRole(publicKey, role)` | The peer record. `role`: `write`, `read`, or `storage`. Needs an idle device. |
+| `getPairingUrl(role)` | One-time invitation URL for another app, 5 minutes. `role`: `write`, `read`, or `storage`. Needs an idle device. |
+| `setPeerRole(publicKey, role)` | The peer record. `role`: `write`, `read`, or `storage`. Needs an idle device. Refuses to leave no `write` app. |
 | `addStoragePeer(publicKey, storagePublicKey, label)` | The peer record, role `storage`. Fails for a key with another role. |
 | `setGithubUsername(username)` | `{"username": name \| null}`. An empty name removes the keys. |
 | `getTailscaleState` / `configureTailscale(disconnect?)` | state / login URL or `null` |

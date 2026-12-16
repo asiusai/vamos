@@ -155,6 +155,8 @@ def set_app_role(public_key: str, role: str) -> dict[str, str | int]:
     apps = load_authorized_apps(strict=True)
     if public_key not in apps:
       raise ValueError("This app is not authorized")
+    if role != "write" and not any(app["role"] == "write" for key, app in apps.items() if key != public_key):
+      raise ValueError("Keep at least one app with full access")
     apps[public_key]["role"] = role
     save_authorized_apps(apps)
     return apps[public_key]
@@ -181,7 +183,7 @@ def sign_jwt(payload: dict, expiry_seconds: int) -> str:
 
 def pairing_url(recipient: str, role: str) -> str:
   """A one-time invitation for another app. The signed token holds the role that the device grants."""
-  if role not in CONNECTING_ROLES:
+  if role not in ROLES:
     raise ValueError("Invalid role")
   token = sign_jwt({"type": "pair", "to": recipient, "role": role, "jti": pairing_invitation.issue(recipient, PAIR_TOKEN_SECONDS)}, PAIR_TOKEN_SECONDS)
   return f"https://app.asius.ai/pair#token={token}"
@@ -199,7 +201,7 @@ def verify_pair_token(token: str | None, recipient: str) -> str | None:
     verify_signature(recipient, unb64(algorithm['key']), unb64(signature), f"{header}.{payload}".encode())
     verified = json.loads(unb64(payload))
     role = verified.get("role")
-    if (verified.get("type") == "pair" and verified.get("to") == recipient and role in CONNECTING_ROLES and
+    if (verified.get("type") == "pair" and verified.get("to") == recipient and role in ROLES and
         pairing_invitation.consume(verified.get("jti"), recipient)):
       return role
     return None

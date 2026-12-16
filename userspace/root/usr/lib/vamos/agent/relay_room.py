@@ -136,13 +136,15 @@ class RelayRoom:
       sid = member.session.session_id(member.peer)
     self.dispatch(connection, member.peer, body, sid)
 
-  def send(self, recipient, body, expected_sid=None):
+  def send(self, recipient, body, expected_sid=None, *, pairing=False):
+    """pairing: the pair-response to the invited connection. A storage app gets it although it may not connect."""
     with self.lock:
       if self.closed:
         return
       authorized = self.authorized()
       for connection, member in list(self.members.items()):
-        if recipient not in (connection, member.peer) or member.peer not in authorized or not member.session.ready(member.peer):
+        if (recipient not in (connection, member.peer) or (member.peer not in authorized and not (pairing and recipient == connection))
+            or not member.session.ready(member.peer)):
           continue
         sid = member.session.session_id(member.peer)
         if expected_sid is None or sid == expected_sid:
