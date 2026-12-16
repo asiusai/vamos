@@ -12,9 +12,18 @@ cp /usr/share/xbps.d/*-repository-*.conf /etc/xbps.d/
 # The tarball's base-files is good enough for our purposes; skip the upgrade.
 xbps-pkgdb -m hold base-files
 
+# Never install packages that only unused features need: git pulls perl through
+# its send-email modules, and base-container pulls the nvi editor.
+cat > /etc/xbps.d/vamos-ignore.conf <<'EOF'
+ignorepkg=perl-Authen-SASL
+ignorepkg=perl-MIME-tools
+ignorepkg=perl-Net-SMTP-SSL
+ignorepkg=nvi
+EOF
+
 # Update xbps first, then full system upgrade (base-files held)
 xbps-install -Syu xbps -y
-xbps-install -Syu
+xbps-install -Syu -y
 
 # Install only the runtime, operator, debug, and clang-based build packages.
 # Unwrap base-container-full so unused filesystems/docs (btrfs/xfs/f2fs/kbd/man-pages/dhcpcd/nvi)
@@ -80,16 +89,30 @@ xbps-install -y \
   kitty-terminfo \
   ncurses-term
 
-# Mark kept packages from base-container-full as manual, then remove base-container-full
-# so unused filesystem/doc/dhcpcd tools (btrfs-progs, xfsprogs, f2fs-tools, kbd,
-# man-pages, mdocml, dhcpcd, traceroute) are cleanly orphaned and removed.
+# Mark kept packages from base-container-full as manual, then remove base-container-full.
+# xbps-remove -O does not see its old dependencies as orphans, so remove them by name.
 xbps-pkgdb -m manual \
   base-minimal runit-void bash coreutils glibc-locales ncurses file less \
   e2fsprogs dosfstools eudev openssh pciutils sudo shadow iproute2 iputils iw kmod
-if xbps-query base-container-full >/dev/null 2>&1; then
-  xbps-remove -y base-container-full
+xbps-remove -y base-container-full
+unused=""
+for package in btrfs-progs xfsprogs f2fs-tools kbd man-pages mdocml dhcpcd traceroute nvi \
+  perl perl-Authen-SASL perl-MIME-tools perl-Net-SMTP-SSL; do
+  if xbps-query "$package" >/dev/null 2>&1; then
+    unused="$unused $package"
+  fi
+done
+if [ -n "$unused" ]; then
+  # -F: base-container and git still name nvi and the perl modules (ignored above).
+  xbps-remove -Fy $unused
 fi
 xbps-remove -Oy
+for package in btrfs-progs xfsprogs kbd man-pages nvi perl; do
+  if xbps-query "$package" >/dev/null 2>&1; then
+    echo "ERROR: unused package $package is still installed" >&2
+    exit 1
+  fi
+done
 
 # Use clang/clang++ as the system C/C++ compiler (no gcc/base-devel installed).
 ln -sf clang /usr/bin/cc
