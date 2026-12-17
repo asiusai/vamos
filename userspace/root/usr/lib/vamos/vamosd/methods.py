@@ -42,7 +42,7 @@ LIVE_SETTINGS = ("SshEnabled", "PhysicalPasswordLogin", "AppTerminalEnabled", "A
 # vamosd methods for the read role. Every other vamosd method and the terminal need the write role.
 READ_METHODS = frozenset({"echo", "getCapabilities", "getSettings", "getNetworkState", "getTimeChallenge", "syncTime"})
 # Methods that can take long. Transports run them outside their receive loop.
-BLOCKING_METHODS = {"installStack", "getStackBranches", "uninstallStack", "connectNetwork", "configureTailscale", "setGithubUsername", "factoryReset",
+BLOCKING_METHODS = {"installStack", "getStackBranches", "uninstallStack", "connectNetwork", "setGithubUsername", "factoryReset",
                     "getNetworkState"}
 
 clock_challenges = ClockChallenges()

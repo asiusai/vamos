@@ -43,11 +43,6 @@ if [ ! -x /data/launch.sh ]; then
     rm -rf /run/runit/service/power_monitor
 fi
 
-# Tailscale is opt-in. Authenticated devices create this persistent marker.
-if [ -e /data/tailscale/enabled ]; then
-    rm -f /run/runit/service/tailscaled/down /run/runit/service/tailscaled/log/down
-fi
-
 # A registered runner is an explicit opt-in. New production devices should not
 # wake a shell every 30 seconds waiting for CI configuration.
 if [ -f /data/github-runner/.runner ]; then

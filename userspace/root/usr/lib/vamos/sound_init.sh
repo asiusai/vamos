@@ -1,10 +1,5 @@
 #!/bin/bash
 
-# The speaker is on the Panda: the Dragon sends I2S audio and the Panda firmware drives the amplifier.
-# A Panda that lost its heartbeat while the Dragon was off (power-off, EDL) stays in deep sleep and plays
-# nothing. Reset it once at boot, as a program's Panda daemon does at its start. VamOS never talks to the Panda.
-/usr/bin/vamos-hardware panda-reset || echo "Panda reset failed; the speaker may stay silent until a program resets it"
-
 echo "waiting for Dragon sound card to come online"
 while [ ! -e /dev/snd/controlC0 ]; do
   sleep 0.01

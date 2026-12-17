@@ -282,7 +282,7 @@ vamos_data_dir() {
     fi
     install -d -o "$2" -g "$3" -m "$4" "$path"
 }
-for entry in etc:root:root:0755 home:root:root:0755 bluetooth:root:root:0700 tailscale:root:root:0700 \
+for entry in etc:root:root:0755 home:root:root:0755 bluetooth:root:root:0700 \
         vamos-update:root:root:0755 vamos-clock:root:root:0755 vamos-boot:root:root:0755 vamos-boot-firmware:root:root:0700 \
         vamos-hypervisor:root:root:0755 vamos-wifi:root:root:0700 chrony:chrony:chrony:0750 ssh:vamos:vamos:0700 \
         github-runner:vamos:vamos:0755 vamos:vamosd:stack:2750; do

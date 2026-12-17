@@ -147,7 +147,7 @@ def synchronize(target, source, sample_mono=None):
   runtime.update(source=source, monotonic=mono, offset=offset, correction=correction)
   atomic_json(RUNTIME, runtime)
   checkpoint(source=source, authenticated_target=target if source == 'nts' else None)
-  # Tailscale may now attempt TLS even when a small negative correction is pending.
+  # Mark the clock synchronized even when a small negative correction is pending.
   SYNCED.touch()
   print(f'clock: {source} {correction} {offset:+.3f}s', file=sys.stderr, flush=True)
   return {'accepted': True, 'correction': correction}

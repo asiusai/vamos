@@ -8,13 +8,8 @@ vamosd ALL=(vamos) NOPASSWD: /usr/bin/bash
 vamosd ALL=(root) NOPASSWD: \
   /usr/bin/vamos-clock ^sync --source app --unix-ms [0-9]+$, \
   /usr/bin/hostname ^[A-Za-z0-9][A-Za-z0-9-]*$, \
-  /usr/bin/sv ^(up|down) (stack|tailscaled|tailscaled/log)$, \
+  /usr/bin/sv ^(up|down) stack$, \
   /usr/bin/nmcli, \
   /usr/bin/vamos-wifi, \
   /usr/bin/touch /data/__system_reset__, \
-  /usr/local/sbin/reboot "", \
-  /usr/bin/vamos-tailscale ensure, \
-  /data/tailscale/bin/tailscale, \
-  /usr/bin/install -d -m 700 /data/tailscale, \
-  /usr/bin/touch /data/tailscale/enabled, \
-  /usr/bin/rm ^-f (/data/tailscale/enabled|/var/service/tailscaled/down|/var/service/tailscaled/log/down)$
+  /usr/local/sbin/reboot ""

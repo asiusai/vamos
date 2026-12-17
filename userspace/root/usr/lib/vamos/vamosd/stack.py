@@ -22,7 +22,7 @@ AS_STACK = ["sudo", "-n", "-H", "-u", "stack"]
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 # Folders in /data that belong to VamOS or its services.
-RESERVED = {"vamos", "media", "tmp", "etc", "tailscale", "vamos-update", "persist", "lost+found", "params", "home", "launch.sh"}
+RESERVED = {"vamos", "media", "tmp", "etc", "vamos-update", "persist", "lost+found", "params", "home", "launch.sh"}
 
 _lock = threading.Lock()
 _install: dict[str, Any] = {"state": "idle"}

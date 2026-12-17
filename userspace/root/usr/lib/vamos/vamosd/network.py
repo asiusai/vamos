@@ -1,4 +1,4 @@
-"""Network and Tailscale methods."""
+"""Network methods."""
 from __future__ import annotations
 
 import json
@@ -7,119 +7,14 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
-from vamos.vamosd.device_name import device_hostname, get_device_name
 from vamos.vamosd.dispatch import _string, dispatcher
 from vamos.vamosd.log import log
 from vamos.vamosd import relayd
 from vamos.vamosd.rpc import boolean, one_of
 
 VAMOS_WIFI_COMMAND = Path("/usr/bin/vamos-wifi")
-TAILSCALE_COMMAND = ["sudo", "-n", "/data/tailscale/bin/tailscale"]
-TAILSCALE_SOCKET = Path("/var/run/tailscale/tailscaled.sock")
-TAILSCALE_ENABLED = Path("/data/tailscale/enabled")
-TAILSCALE_SERVICE = Path("/var/service/tailscaled")
-
-
-@dispatcher.add_method
-def getTailscaleState() -> dict[str, Any]:
-  if not TAILSCALE_SOCKET.exists():
-    return {"running": False, "connected": False, "user": None}
-  try:
-    raw = subprocess.check_output([*TAILSCALE_COMMAND, "status", "--json"], stderr=subprocess.STDOUT, encoding="utf-8", timeout=5)
-    status = json.loads(raw)
-  except (FileNotFoundError, subprocess.CalledProcessError, subprocess.TimeoutExpired, json.JSONDecodeError) as e:
-    return {"running": False, "connected": False, "user": None, "error": str(e)}
-
-  connected = status.get("BackendState") == "Running"
-  self_state = status.get("Self", {})
-  user_id = str(self_state.get("UserID", ""))
-  user = status.get("User", {}).get(user_id, {}).get("LoginName") or status.get("CurrentTailnet", {}).get("Name") if connected else None
-
-  return {
-    "running": True,
-    "connected": connected,
-    "user": user,
-    "authUrl": status.get("AuthURL") or None,
-    "ips": status.get("TailscaleIPs") or [],
-    "hostname": self_state.get("HostName") or None,
-    "dnsName": self_state.get("DNSName") or None,
-  }
-
-
-@dispatcher.add_method(disconnect=boolean)
-def configureTailscale(disconnect: bool = False) -> str | None:
-  if not TAILSCALE_SERVICE.is_dir():
-    raise RuntimeError("Tailscale is not available on this device.")
-  if disconnect:
-    subprocess.run([*TAILSCALE_COMMAND, "logout"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-    subprocess.run(["sudo", "-n", "rm", "-f", str(TAILSCALE_ENABLED)], check=True)
-    subprocess.run(["sudo", "-n", "sv", "down", "tailscaled"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.run(["sudo", "-n", "sv", "down", "tailscaled/log"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return None
-
-  subprocess.run(["sudo", "-n", "install", "-d", "-m", "700", str(TAILSCALE_ENABLED.parent)], check=True)
-  # The image has no Tailscale binaries: download the pinned, verified release first.
-  installed = subprocess.run(["sudo", "-n", "vamos-tailscale", "ensure"], check=False, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.PIPE, encoding="utf-8", timeout=300)
-  if installed.returncode != 0:
-    raise RuntimeError(f"Tailscale download failed: {installed.stderr.strip() or installed.returncode}")
-  subprocess.run(["sudo", "-n", "touch", str(TAILSCALE_ENABLED)], check=True)
-  subprocess.run(["sudo", "-n", "rm", "-f", "/var/service/tailscaled/down"], check=True)
-  subprocess.run(["sudo", "-n", "rm", "-f", "/var/service/tailscaled/log/down"], check=True)
-  subprocess.run(["sudo", "-n", "sv", "up", "tailscaled/log"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-  subprocess.run(["sudo", "-n", "sv", "up", "tailscaled"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-  for _ in range(200):
-    if TAILSCALE_SOCKET.exists():
-      break
-    time.sleep(0.1)
-  if not TAILSCALE_SOCKET.exists():
-    raise RuntimeError("Tailscale daemon did not start")
-
-  state = getTailscaleState()
-  if state["connected"]:
-    return None
-  if state.get("authUrl"):
-    return cast(str, state["authUrl"])
-
-  login = subprocess.Popen(
-    [*TAILSCALE_COMMAND, "login", f"--hostname={device_hostname(get_device_name())}", "--accept-dns=false", "--ssh=false"],
-    stdout=subprocess.DEVNULL,
-    stderr=subprocess.PIPE,
-    encoding="utf-8",
-  )
-  try:
-    deadline = time.monotonic() + 15.0
-    while time.monotonic() < deadline:
-      state = getTailscaleState()
-      if state["connected"]:
-        return None
-      if state.get("authUrl"):
-        return cast(str, state["authUrl"])
-      if login.poll() is not None:
-        err = (login.stderr.read() if login.stderr else "").strip()
-        if err:
-          raise RuntimeError(f"Tailscale login failed: {err}")
-        break
-      time.sleep(0.3)
-  finally:
-    if login.poll() is None:
-      login.terminate()
-      try:
-        login.wait(timeout=2)
-      except subprocess.TimeoutExpired:
-        login.kill()
-        login.wait(timeout=2)
-    if login.stderr:
-      login.stderr.close()
-
-  state = getTailscaleState()
-  if state["connected"]:
-    return None
-  if state.get("authUrl"):
-    return cast(str, state["authUrl"])
-  raise RuntimeError("Tailscale did not provide a login URL. Check internet access.")
 
 
 def _interface_has_link(iface: dict[str, Any]) -> bool:

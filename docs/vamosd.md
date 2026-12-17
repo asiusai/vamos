@@ -102,7 +102,6 @@ Agent methods:
 | `getPairingUrl(role)` | One-time invitation URL for another app, 5 minutes. `role`: `write`, `read`, or `storage`. Needs an idle device. |
 | `setAuthorizedPeer(publicKey, role, storagePublicKey?, label?)` | The peer record. `role`: `write`, `read`, or `storage`. Changes an existing peer's role (needs an idle device, refuses to leave no `write` app) or adds a `storage`-only peer when `storagePublicKey` and `label` are provided. |
 | `setGithubUsername(username)` | `{"username": name \| null}`. An empty name removes the keys. |
-| `getTailscaleState` / `configureTailscale(disconnect?)` | state / login URL or `null` |
 | `getNetworkState(scan?)` | See network state below. `scan: true` triggers a fresh Wi-Fi scan first. |
 | `connectNetwork(ssid, password?, hidden?)`, `disconnectNetwork(ssid?)`, `forgetNetwork(ssid)` | `null`. The change runs in the background; `operation` in the network state reports it. |
 | `setNetworkMetered(metered)` | `null`. `metered`: `"metered"`, `"unmetered"`, or `"default"` (NetworkManager decides). Applies to the active Wi-Fi connection. |

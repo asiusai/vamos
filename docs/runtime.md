@@ -40,7 +40,7 @@ Never add a helper that runs stack files or reads a stack-chosen path without ve
 ## Data folder
 
 - Root owns `/data` (group `stack`, mode `1775`). The stack may add entries. The sticky bit stops it from renaming or deleting other entries.
-- VamOS folders on `/data` (`etc`, `home`, `vamos`, `vamos-*`, `tailscale`, `bluetooth`, `chrony`, `ssh`, `github-runner`) never belong to the stack.
+- VamOS folders on `/data` (`etc`, `home`, `vamos`, `vamos-*`, `bluetooth`, `chrony`, `ssh`, `github-runner`) never belong to the stack.
   Stage 1 moves a link or a stack-owned entry with such a name to `/data/.vamos-quarantine/` and creates the folder again.
 - Stack files belong to `stack`. `vamosd` clones, installs, and removes them as `stack`.
 - The owner is not in group `stack`: create entries in `/data` with `sudo`.
