@@ -24,7 +24,6 @@ from vamos.vamosd.stream import SSH, RateLimit, Stream
 CONTEXT = "asius-ssh-v1"
 NAMESPACE = "asius-ssh"
 SSHD = ("127.0.0.1", 22)
-MAX_TUNNELS = 4
 # The relay allows 8 MB/s from the device. SSH output stays well below it.
 OUTPUT_BYTES_PER_SECOND = 2 * 1024 * 1024
 MAX_KEYS = 32
@@ -159,7 +158,8 @@ class RemoteSsh:
     key = room.ssh_key(connection, sender)
     session_id = payload.get("sessionId")
     with self.lock:
-      full = len(self.streams) >= MAX_TUNNELS or connection in self.streams
+      # No tunnel cap: parallel sessions (scp) are allowed. The relay room caps sockets per device.
+      full = connection in self.streams
     if (key is None or full or payload.get("key") != key or not isinstance(session_id, str) or not 1 <= len(session_id) <= 64
         or not verify(key, device, sid, payload.get("signature"), self.keygen) or not room.accept_ssh(connection, sender, sid)):
       log.event("asius.ssh.refused", connection=connection)
