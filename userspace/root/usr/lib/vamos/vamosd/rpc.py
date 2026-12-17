@@ -47,13 +47,6 @@ Validator = Callable[[Any], bool]
 def boolean(v: Any) -> bool:
   return isinstance(v, bool)
 
-def integer(lo: int, hi: int) -> Validator:
-  return lambda v: isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
-
-def number(lo: float, hi: float) -> Validator:
-  # also rejects NaN and inf, which json.loads accepts
-  return lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi
-
 def regex(pattern: str) -> Validator:
   p = re.compile(pattern, re.ASCII)
   return lambda v: isinstance(v, str) and p.fullmatch(v) is not None
@@ -69,10 +62,6 @@ def list_of(validator: Validator) -> Validator:
 
 def dict_of(key: Validator, value: Validator) -> Validator:
   return lambda v: isinstance(v, dict) and all(key(k) and value(x) for k, x in v.items())
-
-def struct(required: dict[str, Validator], optional_fields: dict[str, Validator] | None = None) -> Validator:
-  fields = required | (optional_fields or {})
-  return lambda v: isinstance(v, dict) and required.keys() <= v.keys() <= fields.keys() and all(fields[k](x) for k, x in v.items())
 
 
 class Dispatcher(dict[str, Callable[..., Any]]):
@@ -97,16 +86,6 @@ class Dispatcher(dict[str, Callable[..., Any]]):
       super(Dispatcher, self).__setitem__(method, validated)
       return fn
     return decorator(f) if f is not None else decorator
-
-
-dispatcher = Dispatcher()
-
-
-def dumps_call(method: str, params: Any = None, request_id: Any = None) -> str:
-  msg: JsonDict = {"jsonrpc": JSONRPC_VERSION, "method": method, "id": request_id}
-  if params is not None:
-    msg["params"] = params
-  return json.dumps(msg)
 
 
 def dumps_result(request_id: Any, result: Any) -> str:
@@ -138,10 +117,6 @@ def is_call(msg: JsonDict) -> bool:
   return "method" in msg
 
 
-def is_response(msg: JsonDict) -> bool:
-  return "id" in msg and ("result" in msg or "error" in msg)
-
-
 def _invoke(fn: Callable[..., Any], params: Any) -> Any:
   if params is None:
     return fn()
@@ -152,9 +127,7 @@ def _invoke(fn: Callable[..., Any], params: Any) -> Any:
   raise TypeError("params must be a list, object, or omitted")
 
 
-def handle(raw: str | bytes | JsonDict, methods: MethodMap | None = None) -> str:
-  methods = dispatcher if methods is None else methods
-
+def handle(raw: str | bytes | JsonDict, methods: MethodMap) -> str:
   try:
     msg = raw if isinstance(raw, dict) else loads(raw)
   except (TypeError, ValueError, UnicodeDecodeError):

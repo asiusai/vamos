@@ -1,7 +1,7 @@
 """Purpose-bound device key operations for the installed program (docs/vamosd.md, "Device keys").
 
 The program never reads the root secret. The agent signs only the message types below, and builds or checks each one.
-Agent messages (relay authentication, sessions, pairing invitations, service registration) are outside these
+Agent messages (relay authentication, sessions, pairing invitations) are outside these
 formats: the program can never sign them, and it can never export a key.
 """
 from __future__ import annotations
@@ -30,6 +30,9 @@ BODY_HASH = re.compile(r"[A-Za-z0-9_-]{43}")
 STORAGE_VERSION = 2
 STORAGE_ACCESS_KEYS = frozenset({"v", "owner", "signingKey", "version", "updatedAt", "activeKey", "authorizedApps", "keys"})
 STORAGE_INDEX_KEYS = frozenset({"alg", "owner", "path", "signingKey", "storedLength", "fragments"})
+STORAGE_INDEX_OPTIONAL_KEYS = frozenset({"v", "codec", "contentType", "startOffsetMs", "plaintextLength", "discardedBytes",
+                                         "checksumSha256", "keyId", "kid"})
+STORAGE_INDEX_ALLOWED_KEYS = STORAGE_INDEX_KEYS | STORAGE_INDEX_OPTIONAL_KEYS
 GRANT_ALGORITHM = "XWING-HKDF-SHA384-A256GCM"
 METHODS = ("GET", "POST", "PUT", "DELETE")
 MAX_PATH = 2048
@@ -85,7 +88,10 @@ def sign_request(request: Any) -> str:
   if not aud or aud != request["aud"]:
     raise KeyRequestError("aud must be an https origin")
   method, path = request["method"], _string(request["path"], "path")
-  if method not in METHODS or not path.startswith("/") or any(c.isspace() or c in "#\\" for c in path):
+  route = path.split("?", 1)[0]
+  if (method not in METHODS or not path.startswith("/")
+      or any(ord(c) < 0x20 or ord(c) == 0x7f or c.isspace() or c in "#\\" for c in path)
+      or any(segment in (".", "..") for segment in route.split("/"))):
     raise KeyRequestError("Invalid method or path")
   if not isinstance(request["bodyHash"], str) or not BODY_HASH.fullmatch(request["bodyHash"]):
     raise KeyRequestError("Invalid body hash")
@@ -115,7 +121,7 @@ def sign_storage(purpose: str, document: Any) -> str:
       raise KeyRequestError("Invalid storage access document")
     _own(document, "owner")
   elif purpose == "storage-index":
-    if not STORAGE_INDEX_KEYS <= set(document) or "signature" in document or not isinstance(document["fragments"], list):
+    if not (STORAGE_INDEX_KEYS <= set(document) <= STORAGE_INDEX_ALLOWED_KEYS) or not isinstance(document["fragments"], list):
       raise KeyRequestError("Invalid recording index")
     _own(document, "owner")
   else:
@@ -151,11 +157,14 @@ def unwrap_recording_key(params: Any) -> dict[str, str]:
       or grant.get("to") != owner or grant.get("keyId") != key_id):
     raise KeyRequestError("Invalid recording grant")
   try:
+    iv = unb64(grant["iv"])
+    if len(iv) != 12:
+      raise ValueError("Invalid IV length")
     shared = device_key().storage_key().decapsulate(unb64(grant["kem"]))
     wrap_key = HKDF(algorithm=hashes.SHA384(), length=32, salt=f"asius-data-access-xwing-v1:{owner}:{key_id}".encode(),
                     info=f"{owner}:{owner}".encode()).derive(shared)
     aad = {name: value for name, value in grant.items() if name != "ciphertext"} | {"owner": owner}
-    folder_key = AESGCM(wrap_key).decrypt(unb64(grant["iv"]), unb64(grant["ciphertext"]), canonical(aad))
+    folder_key = AESGCM(wrap_key).decrypt(iv, unb64(grant["ciphertext"]), canonical(aad))
   except Exception as error:
     raise KeyRequestError("Recording grant does not open") from error
   return {"key": b64(folder_key)}

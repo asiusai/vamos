@@ -6,7 +6,7 @@ USER=vamos
 HOME_DIR=/home/vamos
 
 # A reset request that arrives after boot: reboot now. Stage 1 erases /data.
-if [ -e /data/__system_reset__ ]; then
+if [ ! -L /data/__system_reset__ ] && [ -f /data/__system_reset__ ] && [ "$(stat -c %u /data/__system_reset__ 2>/dev/null || true)" = "0" ]; then
   echo "stack-prepare: factory reset requested; rebooting"
   exec /usr/lib/vamos/factory-reset
 fi

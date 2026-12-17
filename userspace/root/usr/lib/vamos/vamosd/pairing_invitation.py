@@ -23,12 +23,6 @@ def locked(root: Path):
     yield
 
 
-def invalidate(root: Path = ROOT) -> None:
-  with locked(root):
-    for path in root.glob('*.json'):
-      path.unlink(missing_ok=True)
-
-
 def issue(recipient: str, lifetime: int, root: Path = ROOT, now: float | None = None) -> str:
   if not 1 <= lifetime <= 300:
     raise ValueError('Invalid invitation lifetime')

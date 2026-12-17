@@ -63,12 +63,6 @@ def send_button(action: str, started: float, root: Path = RUNTIME) -> bool:
     return False
 
 
-def send_ui_response(request_id: str, accepted: bool, root: Path = RUNTIME) -> None:
-  with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
-    sock.settimeout(.1)
-    sock.sendto(json.dumps({'action': 'screen', 'id': request_id, 'accepted': accepted}).encode(), str(root / 'button.sock'))
-
-
 @dataclass
 class Pending:
   device: str
@@ -79,10 +73,9 @@ class Pending:
 
 
 class Confirmation:
-  def __init__(self, enabled: Callable[[], bool], root: Path = RUNTIME, clock: Callable[[], float] = time.monotonic, allow_ui: bool = False,
+  def __init__(self, enabled: Callable[[], bool], root: Path = RUNTIME, clock: Callable[[], float] = time.monotonic,
                on_reject: Callable[[str], object] | None = None):
     self.enabled, self.root, self.clock = enabled, root, clock
-    self.allow_ui = allow_ui
     self.on_reject = on_reject
     self.pending: Pending | None = None
     self.approved: tuple[str, float] | None = None
@@ -105,7 +98,7 @@ class Confirmation:
     pending = Pending(device, secrets.token_hex(16), now, now + CONFIRM_SECONDS, asyncio.get_running_loop().create_future())
     self.pending = pending
     log.event('asius.pairing.confirmation_requested', device=device)
-    # The code stays on the device. Only soundd and the local device UI read it.
+    # The code stays on the device. Only speech reads it.
     self.publish({'phase': 'confirm', 'id': pending.request_id, 'digits': f'{passkey:06d}', 'created': now, 'expires': pending.expires})
     try:
       accepted = await asyncio.wait_for(asyncio.shield(pending.result), CONFIRM_SECONDS)
@@ -163,15 +156,6 @@ class Confirmation:
     if self.on_reject:
       self.on_reject(device)
 
-  def screen(self, request_id: str, accepted: bool) -> None:
-    self.expire()
-    if not self.allow_ui or not self.pending or self.pending.request_id != request_id:
-      return
-    if not accepted:
-      self.cancel()
-    elif not self.pending.result.done():
-      self.pending.result.set_result(True)
-
   def expire(self) -> None:
     if not self.enabled():
       self.cancel()
@@ -201,9 +185,6 @@ class Confirmation:
         try:
           payload = await asyncio.wait_for(asyncio.get_running_loop().sock_recv(sock, 512), .1)
           value = json.loads(payload)
-          if value.get('action') == 'screen' and isinstance(value.get('accepted'), bool):
-            self.screen(value.get('id'), value['accepted'])
-            continue
           action, started = value['action'], float(value['started'])
           if action not in ('press', 'hold') or not math.isfinite(started):
             continue

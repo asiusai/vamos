@@ -17,7 +17,7 @@ It contains no stack. The user installs a stack from the app.
 - Root SSH login is disabled. Only `vamos` may log in over SSH.
 - Default USB NCM and UART password: `vamos`. The setting `PhysicalPasswordLogin` turns it off. Password login needs a USB host address (`192.168.42.0/24`, not the device itself).
 - `passwd` changes persist across OS updates (`/data/etc/vamos-shadow`).
-- Remote SSH needs a key in the setting `GithubSshKeys`. The setting `SshEnabled` (`0`) limits SSH to USB NCM.
+- SSH needs a key in the setting `GithubSshKeys`. `SshEnabled` off (the default) limits SSH to USB NCM. With it on, SSH also works over the network and through the relay ([vamosd.md](vamosd.md), "Remote SSH").
 - Shared folders (`/data`, `/tmp`): the kernel blocks link, FIFO, and file planting (`fs.protected_*`) and terminal input injection (`dev.tty.legacy_tiocsti = 0`).
 
 ### Stack helpers
@@ -56,7 +56,7 @@ OS services read these keys:
 | `DeviceName` | `set-hostname.sh` (hostname at boot), `avahi-publish-service.sh` (alias) |
 | `SshEnabled` | `set_ssh.sh` through `vamos-ssh-settings` |
 | `PhysicalPasswordLogin` | `physical_login.py` through `vamos-ssh-settings` |
-| `GithubSshKeys` | `sshd` (`AuthorizedKeysFile`) |
+| `GithubSshKeys` | `sshd` (`AuthorizedKeysCommand`) |
 
 VamOS has no `/data/params`.
 

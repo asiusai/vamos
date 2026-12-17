@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from vamos.vamosd import keys
+from vamos.vamosd.identity import is_identity
 from vamos.vamosd.log import log
 from vamos.vamosd.rpc import BUSY, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, NOT_ALLOWED, SERVER_ERROR, RpcError
 from vamos.vamosd.settings import RUN_ROOT, atomic_write
@@ -24,6 +25,9 @@ BUSY_PATH = RUN_ROOT / "busy"
 CALL_TIMEOUT_S = 60.
 MAX_LINE_BYTES = 8 * 1024 * 1024
 MAX_CONNECTIONS = 16
+# Agent frames to apps. A program never sends these: they carry pairing, session, and terminal state.
+RESERVED_SEND_TYPES = frozenset({"hello", "pair-response", "status-key", "ble-error", "ble-session", "ble-pong"})
+RESERVED_EVENTS = frozenset({"terminal", "ssh", "liveState"})
 
 
 class BusyError(RpcError):
@@ -118,8 +122,11 @@ class ProgramConnection:
         self.state = state
     elif kind == "send":
       to, body = message.get("to"), message.get("body")
-      if isinstance(to, str) and isinstance(body, dict):
-        self.bridge.send_peer(to, body)
+      if not isinstance(to, str) or not is_identity(to) or not isinstance(body, dict):
+        raise ValueError("Invalid peer message")
+      if body.get("type") in RESERVED_SEND_TYPES or (body.get("type") == "event" and body.get("name") in RESERVED_EVENTS):
+        raise ValueError("Reserved agent payload type")
+      self.bridge.send_peer(to, body)
     elif kind == "busy":
       reason = message.get("reason") if message.get("busy") else None
       self.busy = (str(reason or "busy")[:80]) if message.get("busy") else None

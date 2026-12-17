@@ -23,9 +23,10 @@ class ClockChallenges:
       self.pending[peer] = (token, now)
       return {'challenge': token}
 
-  def sync(self, peer: str, challenge: str, unixTimeMs: float) -> dict:
-    if isinstance(unixTimeMs, bool) or not isinstance(unixTimeMs, (int, float)) or not math.isfinite(unixTimeMs):
+  def sync(self, peer: str, challenge: str, unixTimeMs: int | float) -> dict:
+    if isinstance(unixTimeMs, bool) or not isinstance(unixTimeMs, (int, float)) or not math.isfinite(unixTimeMs) or unixTimeMs < 0:
       raise ValueError('Invalid time sample')
+    unix_ms = int(round(unixTimeMs))
     with self.lock:
       pending = self.pending.get(peer)
       if pending is None or not isinstance(challenge, str) or not secrets.compare_digest(pending[0], challenge):
@@ -35,6 +36,6 @@ class ClockChallenges:
         raise ValueError('Clock challenge expired')
     if not Path(VAMOS_CLOCK).is_file():
       raise RuntimeError('App clock synchronization is not available on this device.')
-    result = subprocess.run(['sudo', '-n', VAMOS_CLOCK, 'sync', '--source', 'app', '--unix-ms', str(unixTimeMs)],
+    result = subprocess.run(['sudo', '-n', VAMOS_CLOCK, 'sync', '--source', 'app', '--unix-ms', str(unix_ms)],
                             capture_output=True, text=True, timeout=10, check=True)
     return json.loads(result.stdout)

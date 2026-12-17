@@ -12,11 +12,24 @@ def service_host(value: str, scheme: str) -> str:
   text = value.strip()
   if not text:
     return ''
-  url = urlsplit(text)
-  if (any(c.isspace() or c in '\\?#' for c in text) or url.scheme != scheme or not url.hostname or url.username is not None or url.password is not None
-      or url.path not in ('', '/') or not (-1 <= (url.port or -1) <= 65535)):
+  scheme = scheme.lower()
+  if any(ord(c) < 0x20 or ord(c) == 0x7f or c.isspace() or c in '\\?#' for c in text):
     raise ValueError('Use a secure service URL without a path or credentials')
-  return text.rstrip('/')
+  url = urlsplit(text)
+  try:
+    port = url.port
+  except ValueError as error:
+    raise ValueError('Use a secure service URL without a path or credentials') from error
+  if (url.scheme != scheme or not url.hostname or url.username is not None or url.password is not None
+      or url.path not in ('', '/') or (port is not None and not 1 <= port <= 65535)):
+    raise ValueError('Use a secure service URL without a path or credentials')
+  host = url.hostname.lower()
+  if ':' in host:
+    host = f'[{host}]'
+  default_port = {'https': 443, 'http': 80}.get(scheme)
+  if port is not None and port != default_port:
+    return f'{scheme}://{host}:{port}'
+  return f'{scheme}://{host}'
 
 
 def api_origin(params=None) -> str:

@@ -20,14 +20,19 @@ class Member:
   status_sid: str | None = None
   status_epoch: str | None = None
   status_mac: bytes | None = None
+  ssh_key: str | None = None  # admitted with this key's SSH admission (remote_ssh.py)
+  ssh: bool = False  # the key signed this session: tunnel messages only
 
 
 class RelayRoom:
-  def __init__(self, identity, authorized, invitation, dispatch, now=time.monotonic, on_remove=None, admissions=None):
+  def __init__(self, identity, authorized, invitation, dispatch, now=time.monotonic, on_remove=None, admissions=None,
+               ssh_key_for=None, ssh_allows=None):
     self.identity = identity
     self.owner = SecureSession(identity, "web").public_key
     self.authorized, self.invitation, self.dispatch, self.now = authorized, invitation, dispatch, now
     self.admissions = admissions if admissions is not None else (lambda: frozenset())
+    self.ssh_key_for = ssh_key_for if ssh_key_for is not None else (lambda admission: None)
+    self.ssh_allows = ssh_allows if ssh_allows is not None else (lambda key: False)
     self.on_remove = on_remove
     self.members: dict[str, Member] = {}
     self.queue = deque()
@@ -101,11 +106,14 @@ class RelayRoom:
       kind, connection = message.get("type"), message.get("connection")
       if kind == "join":
         peer, admission = message.get("from"), message.get("admission", "")
-        if (not isinstance(connection, str) or connection in self.members or len(self.members) >= 64 or
-            not isinstance(peer, str) or (peer not in self.authorized() and not self.invitation(admission))):
+        authorized = isinstance(peer, str) and peer in self.authorized()
+        ssh_key = None if authorized or self.invitation(admission) else self.ssh_key_for(admission)
+        if (not isinstance(connection, str) or connection in self.members or len(self.members) >= 64 or not isinstance(peer, str)
+            or (not authorized and not self.invitation(admission) and ssh_key is None)
+            or (ssh_key is not None and sum(m.ssh_key is not None for m in self.members.values()) >= 8)):
           self._queue({"type": "remove", "connection": connection}, critical=True)
           return
-        self.members[connection] = Member(peer, SecureSession(self.identity, "web"), self.now() + 15, peer in self.authorized())
+        self.members[connection] = Member(peer, SecureSession(self.identity, "web"), self.now() + 15, authorized, ssh_key=ssh_key)
         self._queue({"type": "admit", "connection": connection}, critical=True)
         return
       if kind == "leave":
@@ -155,16 +163,20 @@ class RelayRoom:
     if kind == "peer" and sid is not None:
       self.dispatch(connection, peer, body, sid)
 
-  def send(self, recipient, body, expected_sid=None, *, pairing=False):
-    """pairing: the pair-response to the invited connection. A storage app gets it although it may not connect."""
+  def send(self, recipient, body, expected_sid=None, *, pairing=False, ssh=False):
+    """pairing: the pair-response to the invited connection. A storage app gets it although it may not connect.
+    ssh: a tunnel message to one connection that proved an SSH key (remote_ssh.py). Nothing else reaches it."""
     removed = []
     with self.lock:
       if self.closed:
         return
       authorized = self.authorized()
       for connection, member in list(self.members.items()):
-        if (recipient not in (connection, member.peer) or (member.peer not in authorized and not (pairing and recipient == connection))
-            or not member.session.ready(member.peer)):
+        if ssh:
+          allowed = recipient == connection and member.ssh
+        else:
+          allowed = recipient in (connection, member.peer) and (member.peer in authorized or (pairing and recipient == connection))
+        if not allowed or not member.session.ready(member.peer):
           continue
         sid = member.session.session_id(member.peer)
         if expected_sid is None or sid == expected_sid:
@@ -174,6 +186,28 @@ class RelayRoom:
             if self._remove_locked(connection):
               removed.append(connection)
     self._notify_removed(removed)
+
+  def ssh_key(self, connection, peer):
+    """The SSH key that admitted a connection whose session has not yet proved it."""
+    with self.lock:
+      member = self.members.get(connection)
+      return member.ssh_key if member is not None and member.peer == peer and not member.ssh else None
+
+  def accept_ssh(self, connection, peer, sid):
+    """Bind a connection to the SSH tunnel after its key signed session `sid`."""
+    with self.lock:
+      member = self.members.get(connection)
+      if (member is None or member.peer != peer or member.ssh_key is None or member.ssh
+          or member.session.session_id(member.peer) != sid or not self.ssh_allows(member.ssh_key)):
+        return False
+      member.ssh = True
+      return True
+
+  def remove(self, connection):
+    with self.lock:
+      removed = self._remove_locked(connection)
+    if removed:
+      self._notify_removed([connection])
 
   def publish(self, snapshot):
     with self.lock:
@@ -193,6 +227,13 @@ class RelayRoom:
       self._queue({"type": "allowlist", "peers": sorted(authorized), "admissions": sorted(active_admissions)}, critical=True)
     removed = []
     for connection, member in list(self.members.items()):
+      if member.ssh_key is not None and not self.ssh_allows(member.ssh_key):
+        # SSH was turned off or the key was removed.
+        if self._remove_locked(connection):
+          removed.append(connection)
+        continue
+      if member.ssh:
+        continue
       if member.authorized and member.peer not in authorized:
         if self._remove_locked(connection):
           removed.append(connection)
@@ -234,7 +275,7 @@ class RelayRoom:
         if connection and member is None:
           continue
         if sid:
-          if member.session.session_id(member.peer) != sid or (member.peer not in authorized and not pairing):
+          if member.session.session_id(member.peer) != sid or (member.peer not in authorized and not pairing and not member.ssh):
             continue
           try:
             encrypted = member.session.encrypt(member.peer, json.dumps(message), expected_sid=sid)

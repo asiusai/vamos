@@ -130,6 +130,14 @@ def _notify_relay_allowlist() -> None:
   relay.notify_allowlist()
 
 
+def _close_peer_terminals(public_key: str) -> None:
+  from vamos.vamosd import bluetoothd, relay
+  relay.terminal_manager.close_identity(public_key)
+  engine = bluetoothd.active_engine
+  if engine is not None:
+    engine.terminal_manager.close_identity(public_key)
+
+
 def save_authorized_apps(apps: dict[str, dict[str, str | int]]) -> None:
   # Programs read this file to encrypt data for the paired apps.
   atomic_write(AUTHORIZED_APPS_PATH, json.dumps(apps, separators=(",", ":")).encode(), 0o644)
@@ -164,7 +172,9 @@ def authorize_app(public_key: str, storage_public_key: str, role: str, label: st
       app["label"] = label
     apps[public_key] = app
     save_authorized_apps(apps)
-    return app
+  if role != "write":
+    _close_peer_terminals(public_key)
+  return app
 
 
 def add_storage_app(public_key: str, storage_public_key: str, label: str) -> dict[str, str | int]:
@@ -187,7 +197,10 @@ def set_app_role(public_key: str, role: str) -> dict[str, str | int]:
       raise ValueError("Keep at least one app with full access")
     apps[public_key]["role"] = role
     save_authorized_apps(apps)
-    return apps[public_key]
+    app = apps[public_key]
+  if role != "write":
+    _close_peer_terminals(public_key)
+  return app
 
 
 def forget_app(public_key: str) -> bool:
@@ -197,7 +210,9 @@ def forget_app(public_key: str) -> bool:
     apps.pop(public_key, None)
     if existed:
       save_authorized_apps(apps)
-    return existed
+  if existed:
+    _close_peer_terminals(public_key)
+  return existed
 
 
 def sign_jwt(payload: dict, expiry_seconds: int) -> str:

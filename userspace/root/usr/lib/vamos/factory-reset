@@ -23,7 +23,7 @@ if [[ "${1:-}" != "--early" ]]; then
   exec reboot
 fi
 
-if [[ ! -e "$RESET_MARKER" ]] || ! mountpoint -q /data; then
+if [[ -L "$RESET_MARKER" ]] || [[ ! -f "$RESET_MARKER" ]] || [[ "$(stat -c %u "$RESET_MARKER" 2>/dev/null || true)" != "0" ]] || ! mountpoint -q /data; then
   echo "factory-reset: refusing erase without a reset marker on mounted userdata" >&2
   exit 1
 fi

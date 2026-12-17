@@ -5,7 +5,7 @@ exec 9>/run/asius-ssh.lock
 flock 9
 nft list table inet asius_ssh >/dev/null 2>&1 || nft add table inet asius_ssh
 SSH_REMOTE_RULE=""
-if [ -e /data/vamos/settings/SshEnabled ] && [ "$(cat /data/vamos/settings/SshEnabled 2>/dev/null || true)" != "1" ]; then
+if [ "$(cat /data/vamos/settings/SshEnabled 2>/dev/null || true)" != "1" ]; then
   SSH_REMOTE_RULE='tcp dport 22 iifname != "usb0" drop'
 fi
 # One nftables transaction replaces both guards without an unprotected interval.

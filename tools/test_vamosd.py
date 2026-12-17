@@ -120,7 +120,8 @@ class ProgramSocketTest(unittest.TestCase):
     self.assertEqual(capabilities["stack"], {"name": "demo", "version": "", "methods": ["setNavigationDestination"]})
     self.assertEqual(sorted(capabilities["os"]["methods"]), sorted(methods.READ_METHODS))
     for method, params in (("setParams", {"params": {}}), ("getPairingUrl", {"role": "read"}), ("setSettings", {"settings": {"SshEnabled": True}}),
-                           ("factoryReset", None), ("installStack", {"url": "a/b"}), ("removeAuthorizedPeer", {"publicKey": "x"})):
+                           ("factoryReset", None), ("installStack", {"url": "a/b"}), ("removeAuthorizedPeer", {"publicKey": "x"}),
+                           ("getTimeChallenge", None), ("syncTime", {"challenge": "x", "unixTimeMs": 1700000000000})):
       self.assertEqual(call("screen", method, params)["error"]["code"], -32005, method)
     reply = {}
     caller = threading.Thread(target=lambda: reply.update(call("screen", "setNavigationDestination", {"destination": {"latitude": 1}})))
@@ -831,6 +832,439 @@ class RelayRoomAllowlistTest(unittest.TestCase):
     # Clearing the room leaves has_subscribers() safe.
     room.clear()
     self.assertFalse(room.has_subscribers())
+
+  def test_remote_ssh_admission_signature_tunnel_and_revocation(self):
+    from vamos.vamosd import remote_ssh
+    from vamos.vamosd.relay_room import RelayRoom
+    from vamos.vamosd.session import SecureSession
+
+    work = Path(tempfile.mkdtemp(prefix="ssh-test.", dir=ROOT))
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(work / "key")], check=True)
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(work / "other")], check=True)
+    key = remote_ssh.key_id((work / "key.pub").read_text())
+    settings = methods.Settings()
+    settings.put("GithubSshKeys", (work / "key.pub").read_text().strip())
+    settings.put_bool("SshEnabled", True)
+    remote_ssh.allowed_keys.cached = None
+    self.addCleanup(lambda: (settings.remove("SshEnabled"), settings.remove("GithubSshKeys")))
+
+    # Echo server in place of sshd.
+    server = socket.create_server(("127.0.0.1", 0))
+    self.addCleanup(server.close)
+
+    def echo():
+      connection, _ = server.accept()
+      with connection:
+        while data := connection.recv(65536):
+          connection.sendall(data)
+    threading.Thread(target=echo, daemon=True).start()
+
+    owner = RootIdentity.generate()
+    tunnels = remote_ssh.RemoteSsh(address=server.getsockname())
+    room = None
+
+    def dispatch(connection, peer, body, sid):
+      if body.get("type") == "event" and body.get("name") == "ssh":
+        tunnels.handle(room, connection, peer, sid, owner.identity(), body.get("payload"))
+    room = RelayRoom(owner, lambda: {}, lambda admission: False, dispatch, on_remove=tunnels.close,
+                     admissions=remote_ssh.allowed_keys.admissions,
+                     ssh_key_for=remote_ssh.allowed_keys.key_for, ssh_allows=remote_ssh.allowed_keys.allows)
+    allowlist = json.loads(room.next_message())
+    self.assertEqual(allowlist["admissions"], [remote_ssh.admission(key)])
+
+    def messages():
+      out = []
+      while (message := room.next_message()) is not None:
+        out.append(json.loads(message))
+      return out
+
+    def connect(connection: str, admission: str):
+      client_id = RootIdentity.generate()
+      client = SecureSession(client_id, "web")
+      messages()
+      room.receive({"type": "join", "connection": connection, "from": client_id.identity(), "admission": admission})
+      if messages() != [{"type": "admit", "connection": connection, "sequence": room.sequence}]:
+        return None
+      hello = client.begin(owner.identity())
+      room.receive({"type": "peer", "connection": connection, "from": client_id.identity(), "to": owner.identity(), "payload": json.dumps(hello)})
+      client.receive(json.loads(messages()[0]["payload"]))
+      def send(payload):
+        wire = client.encrypt(owner.identity(), json.dumps({"type": "event", "name": "ssh", "payload": {"sessionId": "s1", **payload}}))
+        room.receive({"type": "peer", "connection": connection, "from": client_id.identity(), "to": owner.identity(), "payload": json.dumps(wire)})
+      def receive():
+        out = []
+        for m in messages():
+          if m["type"] == "peer":
+            body = json.loads(client.receive(json.loads(m["payload"]))["text"])
+            out.append({k: v for k, v in body["payload"].items() if k != "sessionId"} if body.get("name") == "ssh" else body)
+        return out
+      return client, client_id, send, receive
+
+    def sign(private: Path, sid: str) -> str:
+      return subprocess.run(["ssh-keygen", "-Y", "sign", "-n", "asius-ssh", "-f", str(private)],
+                            input=remote_ssh.signed_message(owner.identity(), sid), capture_output=True, check=True).stdout.decode()
+
+    # An unknown admission is refused at join.
+    self.assertIsNone(connect("c0", "cd" * 32))
+
+    # A signature by another key, or over another session, is refused.
+    client, client_id, send, _ = connect("c1", remote_ssh.admission(key))
+    send({"action": "open", "key": key, "signature": sign(work / "other", client.session_id(owner.identity()))})
+    self.assertNotIn("c1", room.members)
+    client, client_id, send, _ = connect("c2", remote_ssh.admission(key))
+    send({"action": "open", "key": key, "signature": sign(work / "key", "another-session")})
+    self.assertNotIn("c2", room.members)
+
+    # The right key opens a tunnel. App messages never reach it.
+    client, client_id, send, receive = connect("c3", remote_ssh.admission(key))
+    sid = client.session_id(owner.identity())
+    send({"action": "open", "key": key, "signature": sign(work / "key", sid)})
+    self.assertEqual(receive(), [{"action": "opened"}])
+    room.send(client_id.identity(), {"type": "event", "name": "liveState"})
+    room.send("c3", {"jsonrpc": "2.0", "id": 1, "result": {}}, sid)
+    send({"action": "data", "data": "aGVsbG8="})
+    received = []
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and {"action": "data", "data": "aGVsbG8="} not in received:
+      received += receive()
+      time.sleep(0.02)
+    self.assertIn({"action": "ack", "bytes": 5}, received)
+    self.assertIn({"action": "data", "data": "aGVsbG8="}, received)
+    self.assertTrue(all("action" in body for body in received))
+    self.assertFalse(room.has_subscribers())
+
+    # Turning SSH off closes the tunnel and drops the admission.
+    settings.put_bool("SshEnabled", False)
+    remote_ssh.allowed_keys.cached = None
+    out = messages()
+    self.assertNotIn("c3", room.members)
+    self.assertIn(([], []), [(m["peers"], m["admissions"]) for m in out if m["type"] == "allowlist"])
+    self.assertEqual(tunnels.streams, {})
+    room.clear()
+
+  def test_install_stack_refuses_when_busy(self):
+    from vamos.vamosd.program import BusyError, program
+    with mock.patch.object(program, "busy", return_value="engaged"):
+      with self.assertRaises(BusyError):
+        stack.install("https://github.com/asiusai/openpilot.git")
+
+
+class SecurityHardeningTest(unittest.TestCase):
+  def test_github_keys_validation_and_fetch_bounds(self):
+    import base64
+    blob = base64.b64encode(b"valid-ssh-key-bytes").decode("ascii")
+    valid = (
+      f"ssh-ed25519 {blob} user@host\r\n"
+      f"ecdsa-sha2-nistp256 {blob}\n"
+      f"ssh-mldsa44-ed25519 {blob} pq key\n"
+    )
+    self.assertEqual(
+      methods.validate_ssh_keys(valid),
+      f"ssh-ed25519 {blob} user@host\necdsa-sha2-nistp256 {blob}\nssh-mldsa44-ed25519 {blob} pq key",
+    )
+    for bad in (
+      "",
+      "\n\n",
+      f'command="/bin/sh" ssh-ed25519 {blob}',
+      f"no-pty ssh-ed25519 {blob}",
+      f" ssh-ed25519 {blob}",
+      f"ssh-dss {blob}",
+      "ssh-ed25519 not!base64",
+      f"ssh-ed25519 {blob} bad\x00comment",
+      f"ssh-ed25519 {blob} bad\x1bcomment",
+      f"ssh-ed25519 {blob} bad\x7fcomment",
+      f"ssh-ed25519\t{blob}",
+      "ssh-ed25519",
+    ):
+      with self.assertRaises(ValueError, msg=repr(bad)):
+        methods.validate_ssh_keys(bad)
+
+    class FakeResponse:
+      def __init__(self, body: bytes, status_code: int = 200):
+        self.body = body
+        self.status_code = status_code
+
+      def __enter__(self):
+        return self
+
+      def __exit__(self, *args):
+        return False
+
+      def raise_for_status(self):
+        if self.status_code >= 400:
+          raise RuntimeError(f"HTTP {self.status_code}")
+
+      def iter_content(self, chunk_size: int = 8192):
+        for i in range(0, len(self.body), chunk_size):
+          yield self.body[i:i + chunk_size]
+
+    with mock.patch.object(methods.requests, "get", return_value=FakeResponse(f"ssh-ed25519 {blob}\n".encode())) as get:
+      self.assertEqual(methods.setGithubUsername("alice"), {"username": "alice"})
+      get.assert_called_once_with("https://github.com/alice.keys", timeout=15, allow_redirects=False, stream=True)
+      self.assertEqual(methods.Settings().get("GithubSshKeys"), f"ssh-ed25519 {blob}")
+
+    # Oversized body (> 64 KiB) refused
+    oversized = (f"ssh-ed25519 {blob}\n" * 2500).encode()
+    self.assertGreater(len(oversized), methods.MAX_GITHUB_KEYS_BYTES)
+    with mock.patch.object(methods.requests, "get", return_value=FakeResponse(oversized)):
+      with self.assertRaisesRegex(ValueError, "too large"):
+        methods.setGithubUsername("alice")
+
+    # 3xx redirect refused even without raise_for_status throwing
+    with mock.patch.object(methods.requests, "get", return_value=FakeResponse(f"ssh-ed25519 {blob}\n".encode(), status_code=302)):
+      with self.assertRaises(ValueError):
+        methods.setGithubUsername("alice")
+
+    methods.setGithubUsername("")
+
+  def test_clock_sync_coerces_int_and_rejects_invalid(self):
+    from vamos.vamosd.clock import ClockChallenges
+    challenges = ClockChallenges()
+    for bad in (True, False, -1, -0.5, float("nan"), float("inf"), float("-inf"), "123"):
+      token = challenges.challenge("peer")["challenge"]
+      with self.assertRaises(ValueError, msg=repr(bad)):
+        challenges.sync("peer", token, bad)
+
+    token = challenges.challenge("peer")["challenge"]
+    fake_proc = subprocess.CompletedProcess([], 0, '{"accepted": true}')
+    with mock.patch("vamos.vamosd.clock.Path.is_file", return_value=True), \
+         mock.patch("vamos.vamosd.clock.subprocess.run", return_value=fake_proc) as run:
+      self.assertEqual(challenges.sync("peer", token, 1700000000123.6), {"accepted": True})
+    self.assertEqual(run.call_args.args[0][-2:], ["--unix-ms", "1700000000124"])
+
+  def test_service_host_canonical_normalization(self):
+    from vamos.vamosd.service_hosts import service_host
+    self.assertEqual(service_host("", "https"), "")
+    self.assertEqual(service_host("HTTPS://API.ASIUS.AI/", "https"), "https://api.asius.ai")
+    self.assertEqual(service_host("https://API.ASIUS.AI:443/", "https"), "https://api.asius.ai")
+    self.assertEqual(service_host("https://api.asius.ai:8443/", "https"), "https://api.asius.ai:8443")
+    self.assertEqual(service_host("HTTP://Example.COM:80", "http"), "http://example.com")
+    self.assertEqual(service_host("http://example.com:8080/", "http"), "http://example.com:8080")
+    self.assertEqual(service_host("https://[2001:DB8::1]:443", "https"), "https://[2001:db8::1]")
+    self.assertEqual(service_host("https://[2001:DB8::1]:8443", "https"), "https://[2001:db8::1]:8443")
+    for bad in (
+      "https://api.asius.ai:0",
+      "https://api.asius.ai:65536",
+      "https://api.asius.ai:abc",
+      "https://user:pass@api.asius.ai",
+      "https://api.asius.ai/path",
+      "https://api.asius.ai?x=1",
+      "https://api.asius.ai#frag",
+      "https://api.asius.ai\x00",
+      "http://api.asius.ai",
+    ):
+      with self.assertRaises(ValueError, msg=repr(bad)):
+        service_host(bad, "https")
+
+  def test_keys_path_storage_index_and_iv_checks(self):
+    from vamos.vamosd import keys
+    from vamos.vamosd.session import canonical
+    identity = RootIdentity(os.urandom(64))
+    with mock.patch.object(keys, "device_key", return_value=identity):
+      own = keys.public_keys()
+      body = "A" * 43
+      # Registration on API origin is allowed
+      auth = keys.sign_request({"aud": "https://api.asius.ai", "method": "POST",
+                                "path": f"/v1/devices/{own['identity']}/registration", "bodyHash": body})
+      self.assertTrue(auth.startswith("Asius "))
+      # Control chars, dot segments, and non-canonical aud are rejected
+      for bad_req in (
+        {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/../devices/x/storage", "bodyHash": body},
+        {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/./search", "bodyHash": body},
+        {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/search\x00", "bodyHash": body},
+        {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/search\x7f", "bodyHash": body},
+        {"aud": "https://api.asius.ai:443", "method": "GET", "path": f"/v1/{own['identity']}/recordings", "bodyHash": body},
+        {"aud": "HTTPS://api.asius.ai", "method": "GET", "path": "/v1/nav/search", "bodyHash": body},
+      ):
+        with self.assertRaises(keys.KeyRequestError, msg=repr(bad_req)):
+          keys.sign_request(bad_req)
+
+      # storage-index accepts full MediaManifest fields and rejects extra keys
+      valid_index = {
+        "v": 2,
+        "alg": "CENC-A256CTR",
+        "owner": own["identity"],
+        "path": "recordings/r/files/0/qcamera.mp4",
+        "signingKey": own["signingKey"],
+        "codec": "avc1.640028",
+        "contentType": 'video/mp4; codecs="avc1.640028"',
+        "startOffsetMs": 0,
+        "plaintextLength": 100,
+        "discardedBytes": 0,
+        "storedLength": 65636,
+        "checksumSha256": body,
+        "keyId": "k_test",
+        "kid": "B" * 22,
+        "fragments": [],
+      }
+      sig = keys.sign_storage("storage-index", valid_index)
+      self.assertTrue(sig)
+      for extra in ({"signature": "x"}, {"scope": "asius-request-v1"}, {"extra": 1}):
+        with self.assertRaises(keys.KeyRequestError, msg=repr(extra)):
+          keys.sign_storage("storage-index", valid_index | extra)
+
+      # unwrap_recording_key rejects non-12-byte IV
+      shared, kem = identity.storage_key().public_key().encapsulate()
+      from cryptography.hazmat.primitives import hashes
+      from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+      from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+      bad_iv = os.urandom(16)
+      aad = {"v": 2, "alg": "XWING-HKDF-SHA384-A256GCM", "from": own["identity"], "to": own["identity"],
+             "owner": own["identity"], "keyId": "k_test", "kem": b64(kem), "iv": b64(bad_iv)}
+      wrap_key = HKDF(algorithm=hashes.SHA384(), length=32, salt=f"asius-data-access-xwing-v1:{own['identity']}:k_test".encode(),
+                      info=f"{own['identity']}:{own['identity']}".encode()).derive(shared)
+      grant = {k: v for k, v in aad.items() if k != "owner"} | {"ciphertext": b64(AESGCM(wrap_key).encrypt(bad_iv, os.urandom(32), canonical(aad)))}
+      with self.assertRaises(keys.KeyRequestError):
+        keys.unwrap_recording_key({"keyId": "k_test", "grant": grant})
+
+  def test_stack_branches_runs_as_stack(self):
+    calls = []
+    def fake_as_stack(*command, timeout=600):
+      calls.append((command, timeout))
+      if "--symref" in command:
+        return subprocess.CompletedProcess(command, 0, "ref: refs/heads/master\tHEAD\n", "")
+      return subprocess.CompletedProcess(command, 0, "abc\trefs/heads/dev\ndef\trefs/heads/master\n", "")
+    with mock.patch.object(stack, "_as_stack", side_effect=fake_as_stack):
+      result = stack.branches("asiusai/openpilot")
+    self.assertEqual(result["default"], "master")
+    self.assertEqual(result["branches"], ["master", "dev"])
+    self.assertEqual(calls[0][0][:4], ("env", "GIT_TERMINAL_PROMPT=0", "git", "ls-remote"))
+    self.assertEqual(calls[1][0][:4], ("env", "GIT_TERMINAL_PROMPT=0", "git", "ls-remote"))
+
+  def test_program_send_restrictions(self):
+    sent = []
+    bridge = Program(ROOT / "run" / f"send-{id(self)}.sock", ROOT / "run" / f"send-busy-{id(self)}")
+    bridge.peer_sender = lambda to, body: sent.append((to, body))
+    stop = threading.Event()
+    thread = threading.Thread(target=bridge.serve, args=(stop,), daemon=True)
+    thread.start()
+    fake = FakeProgram(bridge.path)
+    try:
+      fake.hello({"name": "demo", "methods": []})
+      peer = RootIdentity(os.urandom(64)).identity()
+      # Invalid recipient and reserved agent payloads are dropped
+      fake.send({"type": "send", "to": "conn-1", "body": {"type": "event", "name": "webrtc"}})
+      fake.send({"type": "send", "to": peer, "body": {"type": "pair-response", "role": "write"}})
+      fake.send({"type": "send", "to": peer, "body": {"type": "status-key", "key": "x"}})
+      fake.send({"type": "send", "to": peer, "body": {"type": "event", "name": "terminal", "payload": {}}})
+      for reserved in ("hello", "ble-error", "ble-session", "ble-pong"):
+        fake.send({"type": "send", "to": peer, "body": {"type": reserved, "id": "x"}})
+      fake.send({"type": "send", "to": peer, "body": {"type": "event", "name": "liveState", "payload": {}}})
+      # Valid peer identity and normal payload is forwarded
+      fake.send({"type": "send", "to": peer, "body": {"type": "event", "name": "webrtc", "payload": {"ok": True}}})
+      wait_for(lambda: len(sent) == 1)
+      self.assertEqual(sent, [(peer, {"type": "event", "name": "webrtc", "payload": {"ok": True}})])
+    finally:
+      fake.close()
+      stop.set()
+      thread.join(3)
+
+  def _terminal_managers(self, *names):
+    """Terminal managers that run `cat` in a PTY instead of the owner shell. Messages go to self.terminal_events."""
+    import pty
+    from vamos.vamosd.terminal import TerminalManager
+
+    def spawn(_manager, cols, rows):
+      master, slave = pty.openpty()
+      os.set_blocking(master, False)
+      process = subprocess.Popen(["cat"], stdin=slave, stdout=slave, stderr=slave, start_new_session=True, close_fds=True)
+      os.close(slave)
+      return master, process
+    patcher = mock.patch.object(TerminalManager, "_spawn", spawn)
+    patcher.start()
+    self.addCleanup(patcher.stop)
+    self.terminal_events = []
+    managers = [TerminalManager(lambda peer, body, name=name: self.terminal_events.append((name, peer, body["payload"]))) for name in names]
+    for manager in managers:
+      self.addCleanup(manager.close_all)
+    return managers
+
+  def _wait_terminal(self, predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+      if predicate():
+        return True
+      time.sleep(0.02)
+    return False
+
+  def test_terminal_stream_data_acks_and_window(self):
+    import base64
+    (tm,) = self._terminal_managers("relay")
+    tm.is_allowed = lambda identity: True
+    tm.handle("conn", {"action": "open", "sessionId": "t1", "cols": 80, "rows": 24}, identity="phone")
+    self.assertIn(("relay", "conn", {"action": "opened", "sessionId": "t1"}), self.terminal_events)
+    self.assertTrue(methods.Settings().get_bool("AppTerminalEnabled"))
+    tm.handle("conn", {"action": "data", "sessionId": "t1", "data": base64.b64encode(b"hello\n").decode()}, identity="phone")
+    self.assertTrue(self._wait_terminal(lambda: ("relay", "conn", {"action": "ack", "sessionId": "t1", "bytes": 6}) in self.terminal_events))
+    output = lambda: b"".join(base64.b64decode(e[2]["data"]) for e in self.terminal_events if e[2]["action"] == "data")  # noqa: E731
+    self.assertTrue(self._wait_terminal(lambda: b"hello" in output()))
+    # Input beyond the window closes the stream.
+    big = base64.b64encode(b"x" * 4096).decode()
+    for _ in range(17):
+      tm.handle("conn", {"action": "data", "sessionId": "t1", "data": big}, identity="phone")
+      if "conn" not in tm.sessions:
+        break
+    self.assertTrue(self._wait_terminal(lambda: "conn" not in tm.sessions))
+    self.assertTrue(any(e[2]["action"] == "close" for e in self.terminal_events))
+    self.assertFalse(methods.Settings().get_bool("AppTerminalEnabled"))
+
+  def test_terminal_closes_on_role_downgrade_and_revocation(self):
+    from vamos.vamosd import bluetoothd, relay
+    relayd.AUTHORIZED_APPS_PATH.unlink(missing_ok=True)
+    self.addCleanup(lambda: relayd.AUTHORIZED_APPS_PATH.unlink(missing_ok=True))
+    phone_key, other_key = RootIdentity(os.urandom(64)), RootIdentity(os.urandom(64))
+    phone, other = phone_key.identity(), other_key.identity()
+    relayd.authorize_app(phone, b64(phone_key.storage_key().public_key().public_bytes_raw()), "write", "Phone")
+    relayd.authorize_app(other, b64(other_key.storage_key().public_key().public_bytes_raw()), "write", "Backup")
+    relay_tm, ble_tm = self._terminal_managers("relay", "ble")
+    relay_tm.handle("conn-phone", {"action": "open", "sessionId": "s1"}, identity=phone)
+    relay_tm.handle("conn-other", {"action": "open", "sessionId": "s2"}, identity=other)
+    ble_tm.handle(phone, {"action": "open", "sessionId": "s3"}, identity=phone)
+    self.assertEqual(set(relay_tm.sessions), {"conn-phone", "conn-other"})
+    with mock.patch.object(relay, "terminal_manager", relay_tm), mock.patch.object(bluetoothd, "active_engine", mock.Mock(terminal_manager=ble_tm)):
+      # Downgrading the phone closes its relay and Bluetooth terminals and keeps the other app's terminal.
+      relayd.set_app_role(phone, "read")
+      self.assertEqual(set(relay_tm.sessions), {"conn-other"})
+      self.assertEqual(ble_tm.sessions, {})
+      # A read app cannot open a terminal.
+      relay_tm.handle("conn-phone", {"action": "open", "sessionId": "s4"}, identity=phone)
+      self.assertNotIn("conn-phone", relay_tm.sessions)
+      self.assertEqual(self.terminal_events[-1][2]["action"], "error")
+      # Revoking the other app closes its terminal too.
+      relayd.forget_app(other)
+      self.assertEqual(relay_tm.sessions, {})
+    self.assertFalse(methods.Settings().get_bool("AppTerminalEnabled"))
+
+  def test_terminal_flag_stays_on_while_any_transport_has_a_session(self):
+    relay_tm, ble_tm = self._terminal_managers("relay", "ble")
+    for manager in (relay_tm, ble_tm):
+      manager.is_allowed = lambda identity: True
+    relay_tm.handle("conn", {"action": "open", "sessionId": "r1"}, identity="a")
+    ble_tm.handle("peer", {"action": "open", "sessionId": "b1"}, identity="a")
+    # Closing the last relay session keeps the Bluetooth session running.
+    relay_tm.handle("conn", {"action": "close", "sessionId": "r1"}, identity="a")
+    self.assertTrue(ble_tm.params.get_bool("AppTerminalEnabled"))
+    self.assertIn("peer", ble_tm.sessions)
+    ble_tm.close_peer("peer")
+    self.assertFalse(ble_tm.params.get_bool("AppTerminalEnabled"))
+
+  def test_hardening_configs_and_dead_code_removed(self):
+    from vamos.vamosd import pairing_confirmation
+    vamos_root = Path(__file__).resolve().parents[1] / "userspace/root"
+    self.assertIn("ControllerMode = le", (vamos_root / "etc/bluetooth/main.conf").read_text())
+    self.assertIn("X11Forwarding no", (vamos_root / "etc/ssh/sshd_config").read_text())
+    self.assertNotIn("X11Forwarding yes", (vamos_root / "etc/ssh/sshd_config").read_text())
+    ssh_script = (vamos_root / "usr/lib/vamos/set_ssh.sh").read_text()
+    self.assertNotIn("[ -e /data/vamos/settings/SshEnabled ]", ssh_script)
+    for rel in ("usr/lib/vamos/factory-reset", "usr/lib/vamos/stack-prepare", "usr/lib/vamos/root-init",
+                "etc/runit/1", "etc/runit/2"):
+      text = (vamos_root / rel).read_text()
+      self.assertIn("stat -c %u", text, rel)
+      self.assertNotIn("[ -e /data/__system_reset__ ]", text, rel)
+      self.assertNotIn('[[ ! -e "$RESET_MARKER" ]]', text, rel)
+    self.assertFalse(hasattr(pairing_confirmation, "send_ui_response"))
+    self.assertFalse(hasattr(pairing_confirmation.Confirmation, "screen"))
+    self.assertFalse(hasattr(pairing_invitation, "invalidate"))
 
 
 if __name__ == "__main__":

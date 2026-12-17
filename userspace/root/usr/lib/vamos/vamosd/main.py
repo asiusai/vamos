@@ -6,7 +6,7 @@ import signal
 import sys
 import threading
 
-from vamos.vamosd import bluetoothd, leds, relay, relayd, speech
+from vamos.vamosd import bluetoothd, leds, pairing_mode, relay, relayd, speech
 from vamos.vamosd.device_name import get_device_name, sync_device_hostname
 from vamos.vamosd.log import log
 from vamos.vamosd.program import program
@@ -31,9 +31,22 @@ def _thread(target, *args, name: str) -> threading.Thread:
   return thread
 
 
+def _on_program_change() -> None:
+  if program.busy() is None:
+    return
+  pairing_mode.disable_pairing_mode()
+  def close_terminals() -> None:
+    relay.terminal_manager.close_all()
+    engine = bluetoothd.active_engine
+    if engine is not None:
+      engine.terminal_manager.close_all()
+  threading.Thread(target=close_terminals, daemon=True, name="busy-cleanup").start()
+
+
 def main() -> int:
   stop = threading.Event()
   program.peer_sender = send_peer
+  program.on_change = _on_program_change
   try:
     sync_device_hostname(get_device_name())
   except Exception:

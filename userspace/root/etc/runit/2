@@ -9,7 +9,7 @@ for svc in /etc/runit/runsvdir/default/*; do
 
     # An interrupted erase can leave old keys and settings in userdata.
     # Start only local recovery consoles until the reset completes.
-    if [ -e /data/__system_reset__ ]; then
+    if [ ! -L /data/__system_reset__ ] && [ -f /data/__system_reset__ ] && [ "$(stat -c %u /data/__system_reset__ 2>/dev/null || true)" = "0" ]; then
         case "${svc##*/}" in
             agetty-*) ;;
             *) continue ;;

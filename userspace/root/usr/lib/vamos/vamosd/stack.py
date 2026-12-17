@@ -45,8 +45,7 @@ def repo_name(url: str) -> str:
 
 
 def _ls_remote(url: str, *args: str) -> str:
-  result = subprocess.run(["git", "ls-remote", *args, "--", url], capture_output=True, text=True, timeout=30,
-                          env={"GIT_TERMINAL_PROMPT": "0", "PATH": "/usr/bin:/bin", "HOME": str(Path.home())})
+  result = _as_stack("env", "GIT_TERMINAL_PROMPT=0", "git", "ls-remote", *args, "--", url, timeout=30)
   if result.returncode != 0:
     raise RuntimeError("Cannot read the repository: " + (result.stderr.strip().splitlines() or ["unknown error"])[-1][:300])
   return result.stdout
@@ -102,6 +101,7 @@ def _set_install(**values: Any) -> None:
 
 
 def install(url: str, branch: str | None = None) -> dict[str, Any]:
+  program.require_idle()
   url = _normalize_url(url)
   branch = (branch or "").strip() or None
   if branch is not None and (not BRANCH.fullmatch(branch) or ".." in branch):

@@ -1,7 +1,8 @@
-"""Relay room transport: app RPC, terminal events, pairing, and the live-state stream over the Asius relay."""
+"""Relay room transport: app RPC, terminal events, pairing, remote SSH, and the live-state stream over the Asius relay."""
 from __future__ import annotations
 
 import json
+import select
 import socket
 import sys
 import threading
@@ -18,6 +19,7 @@ from vamos.vamosd.pairing_invitation import active_admissions, permits_admission
 from vamos.vamosd.program import program
 from vamos.vamosd.relay_room import RelayRoom
 from vamos.vamosd.relayd import app_role, authorize_app, connecting_apps, verify_pair_token
+from vamos.vamosd.remote_ssh import RemoteSsh, allowed_keys
 from vamos.vamosd.settings import Settings
 from vamos.vamosd.terminal import TerminalManager
 
@@ -40,6 +42,7 @@ def notify_allowlist() -> None:
 
 
 terminal_manager = TerminalManager(send_peer_payload)
+remote_ssh = RemoteSsh()
 network_rpc_slots = threading.BoundedSemaphore(4)
 
 
@@ -80,6 +83,10 @@ def handle_peer_message(connection: str, sender: str, body: dict, sid: str, owne
   if room is None:
     return
   try:
+    if body.get("type") == "event" and body.get("name") == "ssh":
+      # Remote SSH: the room admitted this connection with an SSH admission, never as an app.
+      remote_ssh.handle(room, connection, sender, sid, owner, body.get("payload"))
+      return
     if body.get("type") == "pair-request":
       role = verify_pair_token(body.get("pairToken"), owner) if body.get("publicKey") == sender else None
       if role is None:
@@ -97,14 +104,24 @@ def handle_peer_message(connection: str, sender: str, body: dict, sid: str, owne
     if body.get("type") == "event":
       # The terminal is a root-capable shell: write role only.
       if body.get("name") == "terminal" and role == "write":
-        terminal_manager.handle(connection, body.get("payload"))
+        terminal_manager.handle(connection, body.get("payload"), identity=sender)
     elif body.get("method"):
       handle_rpc(sender, body, connection, sid)
   except Exception:
     log.exception("relayd.websocket.handle_peer_message_failed")
 
 
-def ws_recv(ws: WebSocket, end_event: threading.Event) -> None:
+def readable(ws: WebSocket, timeout: float) -> bool:
+  sock = ws.sock
+  if sock is None:
+    raise ConnectionError("Relay socket is closed")
+  # TLS can hold decrypted bytes that select() does not see.
+  return bool(getattr(sock, "pending", lambda: 0)()) or bool(select.select([sock], [], [], timeout)[0])
+
+
+def ws_recv(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> None:
+  """io: one TLS connection must not read and write in two threads at the same time.
+  OpenSSL forbids it, and heavy traffic in both directions then corrupts the stream and the relay drops the device."""
   last_ping = time.monotonic()
   last_ping_sent = 0.0
   while not end_event.is_set():
@@ -112,9 +129,16 @@ def ws_recv(ws: WebSocket, end_event: threading.Event) -> None:
       # Cloudflare's hibernating relay answers control pings without an object timer.
       now = time.monotonic()
       if now - last_ping_sent >= 25:
-        ws.ping()
+        with io:
+          ws.ping()
         last_ping_sent = now
-      opcode, data = ws.recv_data(control_frame=True)
+      if not readable(ws, 1.0):
+        if time.monotonic() - last_ping > RECONNECT_TIMEOUT_S:
+          log.event("relayd.ws_recv.timeout")
+          end_event.set()
+        continue
+      with io:
+        opcode, data = ws.recv_data(control_frame=True)
       if opcode == ABNF.OPCODE_TEXT:
         message = json.loads(data.decode("utf-8"))
         if relay_room is not None:
@@ -124,6 +148,10 @@ def ws_recv(ws: WebSocket, end_event: threading.Event) -> None:
             log.warning("Rejected invalid encrypted relay message")
       elif opcode in (ABNF.OPCODE_PING, ABNF.OPCODE_PONG):
         last_ping = time.monotonic()
+      elif opcode == ABNF.OPCODE_CLOSE:
+        code = int.from_bytes(data[:2], "big") if len(data) >= 2 else None
+        log.event("relayd.ws_recv.closed", code=code, reason=data[2:].decode("utf-8", "replace"))
+        end_event.set()
     except WebSocketTimeoutException:
       if time.monotonic() - last_ping > RECONNECT_TIMEOUT_S:
         log.exception("relayd.ws_recv.timeout")
@@ -133,7 +161,7 @@ def ws_recv(ws: WebSocket, end_event: threading.Event) -> None:
       end_event.set()
 
 
-def ws_send(ws: WebSocket, end_event: threading.Event) -> None:
+def ws_send(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> None:
   while not end_event.is_set():
     try:
       room = relay_room
@@ -149,7 +177,9 @@ def ws_send(ws: WebSocket, end_event: threading.Event) -> None:
         frame = data[i:i+WS_FRAME_SIZE]
         last = i + WS_FRAME_SIZE >= len(data)
         opcode = ABNF.OPCODE_TEXT if i == 0 else ABNF.OPCODE_CONT
-        ws.send_frame(ABNF.create_frame(frame, opcode, last))
+        # Lock each frame: the receiver can read between the frames of a large message.
+        with io:
+          ws.send_frame(ABNF.create_frame(frame, opcode, last))
     except Exception:
       log.exception("relayd.ws_send.exception")
       end_event.set()
@@ -167,20 +197,27 @@ def live_state_handler(end_event: threading.Event) -> None:
     end_event.wait(max(0., methods.LIVE_STATE_INTERVAL_S - (time.monotonic() - started)))
 
 
+def on_remove(connection: str) -> None:
+  terminal_manager.close_peer(connection)
+  remote_ssh.close(connection)
+
+
 def handle_long_poll(ws: WebSocket, relay_host: str, owner: str) -> None:
   global relay_room
   params = Settings()
   relay_room = RelayRoom(get_device_private_key(), connecting_apps,
                          lambda admission: permits_admission(admission, owner),
                          lambda connection, sender, body, sid: handle_peer_message(connection, sender, body, sid, owner),
-                         on_remove=terminal_manager.close_peer,
-                         admissions=lambda: active_admissions(owner))
+                         on_remove=on_remove,
+                         admissions=lambda: active_admissions(owner) | allowed_keys.admissions(),
+                         ssh_key_for=allowed_keys.key_for, ssh_allows=allowed_keys.allows)
   relay_room.wakeup.set()
   keepalive(ws)
   end_event = threading.Event()
+  io = threading.Lock()
   threads = [
-    threading.Thread(target=ws_recv, args=(ws, end_event), name='ws_recv'),
-    threading.Thread(target=ws_send, args=(ws, end_event), name='ws_send'),
+    threading.Thread(target=ws_recv, args=(ws, end_event, io), name='ws_recv'),
+    threading.Thread(target=ws_send, args=(ws, end_event, io), name='ws_send'),
     threading.Thread(target=live_state_handler, args=(end_event,), name='live_state_handler'),
   ]
   for thread in threads:
@@ -197,3 +234,4 @@ def handle_long_poll(ws: WebSocket, relay_host: str, owner: str) -> None:
     relay_room.clear()
     relay_room = None
     terminal_manager.close_all()
+    remote_ssh.close_all()

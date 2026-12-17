@@ -1,10 +1,9 @@
 """Agent app methods and the router to the program's methods. Both transports (relay and Bluetooth) use route()."""
 from __future__ import annotations
 
-import hashlib
+import base64
 import json
 import subprocess
-import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -12,26 +11,33 @@ from typing import Any
 import requests
 
 from vamos.vamosd import network as _network  # noqa: F401  registers the network methods
-from vamos.vamosd import keys, relayd, stack
+from vamos.vamosd import relayd, stack
 from vamos.vamosd.clock import ClockChallenges
-from vamos.vamosd.device_name import DEFAULT_NAME, get_device_name
+from vamos.vamosd.device_name import get_device_name
 from vamos.vamosd.dispatch import _json_value, _string, dispatcher
 from vamos.vamosd.identity import get_device_identity
 from vamos.vamosd.log import log
 from vamos.vamosd.program import ProgramError, program
 from vamos.vamosd.relayd import CONNECTING_ROLES, ROLES, add_storage_app, app_role, forget_app, load_authorized_apps, pairing_url, set_app_role
 from vamos.vamosd.rpc import INVALID_PARAMS, METHOD_NOT_FOUND, NOT_ALLOWED, NOT_AUTHORIZED, dict_of, either, error_object, handle, list_of, one_of, regex
-from vamos.vamosd.service_hosts import api_origin
-from vamos.vamosd.session import b64
 from vamos.vamosd.settings import KEYS, Settings
 
 OS_VERSION_FILE = Path("/VERSION")
 OS_UPDATE_STATE_FILE = Path("/data/vamos-update/state.json")
 BOOT_ID_FILE = Path("/proc/sys/kernel/random/boot_id")
 RESET_MARKER = Path("/data/__system_reset__")
-# Version of the Asius Terms of Service that registration accepts. The API and the app use the same value.
-SERVICE_TERMS = "2026-12-15"
 LIVE_STATE_INTERVAL_S = 0.2
+MAX_GITHUB_KEYS_BYTES = 64 * 1024
+SSH_KEY_TYPES = frozenset({
+  "ssh-ed25519",
+  "ecdsa-sha2-nistp256",
+  "ecdsa-sha2-nistp384",
+  "ecdsa-sha2-nistp521",
+  "sk-ssh-ed25519@openssh.com",
+  "sk-ecdsa-sha2-nistp256@openssh.com",
+  "ssh-rsa",
+  "ssh-mldsa44-ed25519",
+})
 # Settings the app reads with getSettings and the live state. The other keys are internal.
 READABLE_SETTINGS = ("ApiHost", "AppTerminalEnabled", "DeviceName", "GithubSshKeys", "GithubUsername", "PhysicalPasswordLogin", "SshEnabled")
 # Settings the app may change with setSettings. Other settings have their own methods (setDeviceName, setGithubUsername).
@@ -40,7 +46,7 @@ WRITABLE_SETTINGS = {"SshEnabled", "PhysicalPasswordLogin", "ApiHost"}
 ACCESS_SETTINGS = {"SshEnabled", "PhysicalPasswordLogin", "ApiHost"}
 LIVE_SETTINGS = ("SshEnabled", "PhysicalPasswordLogin", "AppTerminalEnabled", "ApiHost")
 # vamosd methods for the read role. Every other vamosd method and the terminal need the write role.
-READ_METHODS = frozenset({"echo", "getCapabilities", "getSettings", "getNetworkState", "getTimeChallenge", "syncTime"})
+READ_METHODS = frozenset({"echo", "getCapabilities", "getSettings", "getNetworkState"})
 # Methods that can take long. Transports run them outside their receive loop.
 BLOCKING_METHODS = {"installStack", "getStackBranches", "uninstallStack", "connectNetwork", "setGithubUsername", "factoryReset",
                     "getNetworkState"}
@@ -146,6 +152,33 @@ def getPairingUrl(role: str) -> str:
   return pairing_url(get_device_identity(), role)
 
 
+def validate_ssh_keys(text: str) -> str:
+  """Validate plain authorized_keys lines: known key type, valid base64 blob, optional printable comment."""
+  validated: list[str] = []
+  for raw_line in text.split("\n"):
+    line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+    if not line:
+      continue
+    if line[0].isspace() or any(ord(c) < 0x20 or ord(c) == 0x7f or not c.isprintable() for c in line):
+      raise ValueError("Invalid SSH key line")
+    parts = line.split(" ", 2)
+    if len(parts) < 2:
+      raise ValueError("Invalid SSH key line")
+    key_type, key_blob = parts[0], parts[1]
+    if key_type not in SSH_KEY_TYPES or not key_blob:
+      raise ValueError("Invalid or unsupported SSH key type")
+    try:
+      decoded = base64.b64decode(key_blob.encode("ascii"), validate=True)
+    except (ValueError, UnicodeEncodeError) as error:
+      raise ValueError("Invalid SSH key encoding") from error
+    if not decoded:
+      raise ValueError("Invalid SSH key blob")
+    validated.append(line)
+  if not validated:
+    raise ValueError("No valid SSH keys found")
+  return "\n".join(validated)
+
+
 @dispatcher.add_method(username=regex(r'\s*(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?)?\s*'))
 def setGithubUsername(username: str) -> dict[str, str | None]:
   program.require_idle()
@@ -155,11 +188,20 @@ def setGithubUsername(username: str) -> dict[str, str | None]:
     params.remove("GithubUsername")
     params.remove("GithubSshKeys")
     return {"username": None}
-  response = requests.get(f"https://github.com/{username}.keys", timeout=15)
-  response.raise_for_status()
-  keys = response.text.strip()
-  if not keys:
-    raise ValueError(f"No SSH keys found for user '{username}'")
+  with requests.get(f"https://github.com/{username}.keys", timeout=15, allow_redirects=False, stream=True) as response:
+    response.raise_for_status()
+    if response.status_code != 200:
+      raise ValueError(f"Unexpected response status {response.status_code} for user '{username}'")
+    chunks = bytearray()
+    for chunk in response.iter_content(chunk_size=8192):
+      chunks.extend(chunk)
+      if len(chunks) > MAX_GITHUB_KEYS_BYTES:
+        raise ValueError("GitHub SSH keys response is too large")
+  try:
+    text = chunks.decode("utf-8")
+  except UnicodeDecodeError as error:
+    raise ValueError("GitHub SSH keys response is not valid UTF-8") from error
+  keys = validate_ssh_keys(text)
   program.require_idle()
   params.put("GithubUsername", username)
   params.put("GithubSshKeys", keys)
@@ -170,7 +212,12 @@ def factory_reset() -> None:
   program.require_idle()
   if Path("/run/vamos-trial-boot").exists():
     raise RuntimeError("Wait for the VamOS update to finish before resetting")
+  # Stage 1 erases only for a root-owned marker. touch keeps the owner of a marker that the program created,
+  # so remove that one first. /data is sticky: the stack user cannot remove a root-owned marker.
+  subprocess.run(["sudo", "-n", "-u", "stack", "rm", "-f", "--", str(RESET_MARKER)], check=False, timeout=10, capture_output=True)
   subprocess.run(["sudo", "-n", "touch", str(RESET_MARKER)], check=True, timeout=10)
+  if RESET_MARKER.is_symlink() or not RESET_MARKER.is_file() or RESET_MARKER.stat().st_uid != 0:
+    raise RuntimeError("Cannot write the factory reset marker")
   subprocess.run(["sync"], check=False, timeout=30)
   subprocess.Popen(["sudo", "-n", "reboot"], start_new_session=True)
 
@@ -245,9 +292,6 @@ def agent_methods(role: str = "write") -> list[str]:
   return sorted(name for name in methods_for("", "") if role == "write" or name in READ_METHODS)
 
 
-_CHECKS: dict[str, dict[str, Any]] = {}
-
-
 def _error(request_id: Any, code: int, message: str) -> dict:
   return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
 
@@ -272,11 +316,6 @@ def route(sender: str, transport: str, body: dict) -> dict:
     return _error(request_id, METHOD_NOT_FOUND, "Method not available: no program provides it")
   if role != "write" and method not in READ_METHODS:
     return _error(request_id, NOT_ALLOWED, "This app's role does not allow this method")
-  checks = _CHECKS.get(method or "")
-  if checks:
-    params = body.get("params") or {}
-    if not isinstance(params, dict) or any(key not in checks or not checks[key](value) for key, value in params.items()):
-      return _error(request_id, INVALID_PARAMS, "Invalid params")
   return json.loads(handle(body, table))
 
 
@@ -302,4 +341,4 @@ def live_snapshot() -> dict[str, Any]:
   }
 
 
-__all__ = ["BLOCKING_METHODS", "DEFAULT_NAME", "LIVE_STATE_INTERVAL_S", "live_snapshot", "route", "threading"]
+__all__ = ["BLOCKING_METHODS", "LIVE_STATE_INTERVAL_S", "live_snapshot", "route"]

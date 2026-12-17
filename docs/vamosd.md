@@ -6,7 +6,7 @@
 
 - App transports: relay room (`wss://` relay, post-quantum session) and Bluetooth LE (BlueZ GATT).
 - Device identity (`/persist/asius/identity.seed`), pairing, pairing confirmation with the device button, authorized apps.
-- Device RPC methods (table below), the live-state stream, terminal sessions.
+- Device RPC methods (table below), the live-state stream, terminal sessions, remote SSH over the relay.
 - Button and LEDs (`/dev/input/event*`, `/sys/class/leds`).
 - Stack install and uninstall (`/data/launch.sh`).
 - Program hooks over a local socket.
@@ -41,8 +41,8 @@ Program to agent:
 | `{"type":"request","id":3,"method":"sign","params":{…}}` | Device key request. See [Device keys](#device-keys). The agent answers with `reply` and the same `id`. |
 | `{"type":"result","id":7,"result":…}` / `{"type":"result","id":7,"error":{"code":-32000,"message":"…"}}` | Reply to a `call`. |
 | `{"type":"state","state":{…}}` | Program part of the live state. The agent merges these top-level keys into each snapshot until the next `state` message. Send at most 5 times a second. |
-| `{"type":"send","to":"<app public key>","body":{…}}` | Send a payload to one connected app. |
-| `{"type":"busy","busy":true,"reason":"engaged"}` | Busy lock. While set, the agent refuses pairing, OS update install, reboot, factory reset, uninstall, terminal sessions, and SSH changes. Closing the connection clears it. |
+| `{"type":"send","to":"<app public key>","body":{…}}` | Send a payload to one connected app. The agent refuses its own frame types (`hello`, `pair-response`, `status-key`, `ble-error`, `ble-session`, `ble-pong`) and the events `terminal`, `ssh`, and `liveState`. |
+| `{"type":"busy","busy":true,"reason":"engaged"}` | Busy lock (for example while engaged). While set, the agent refuses pairing, OS update install, reboot, factory reset, stack install/uninstall, terminal sessions, and SSH/access changes, and closes any open pairing window or terminal. Closing the connection clears it. |
 | `{"type":"leds","colors":[[r,g,b], …]}` | Take the 8 RGB LEDs (LED 1 first): values 0-255, written as given. `{"type":"leds","colors":null}` releases them. System states (pairing, OS update, error) override the program. |
 | `{"type":"subscribe","events":["button", "pairing-speech"]}` | `button`: receive button events. `pairing-speech`: the program speaks the pairing outcomes and the comparison code itself (it owns the speaker); the agent stays quiet. Without it the agent plays them with `aplay`. Clips: `/usr/share/vamos/sounds/pairing/pairing_<key>.wav` (keys `0`-`9`, `compare`, `confirm_button`, `started`, `success`, `failed`, `busy`). The speaker has one playback stream: do not play while a program owns it. |
 
@@ -58,13 +58,13 @@ Agent to program:
 ## Device keys
 
 The program never reads the root secret (`/persist/asius/identity.seed`, mode `0400`, owner `vamosd`). It asks `vamosd` for the operations below.
-The agent builds or checks every signed message. It never signs agent messages for the program (relay authentication, sessions, pairing invitations, service registration) and never exports a key.
+The agent builds or checks every signed message. It never signs agent messages for the program (relay authentication, sessions, pairing invitations) and never exports a key.
 A compromised program can use these operations while it runs. It cannot copy the identity.
 
 | Request | Params | Result |
 | --- | --- | --- |
-| `sign` | `{"purpose":"request","request":{"aud","method","path","bodyHash"}}` | `{"authorization"}`: `Asius <token>`, the Asius request signature (API `schema/request-proof.ts`): scope `asius-request-v1`, this device, 60 s, random nonce. `aud` is an https origin. For the API origin (`ApiHost`) only `GET /v1/nav/…`, `POST /v1/turn/credentials`, and `PUT /v1/devices/<this device>/storage`; for any other origin only paths under `/v1/<this device>/` (storage). Never registration. |
-| `sign` | `{"purpose":"storage-access"\|"storage-index","document":{…}}` | `{"signature"}` over the canonical JSON of `document`. Storage protocol 2: the document names this device and its signing key. `storage-access` has exactly `v`, `owner`, `signingKey`, `version`, `updatedAt`, `activeKey`, `authorizedApps`, `keys`. `storage-index` has at least `alg`, `owner`, `path`, `signingKey`, `storedLength`, `fragments`, and no `signature`. |
+| `sign` | `{"purpose":"request","request":{"aud","method","path","bodyHash"}}` | `{"authorization"}`: `Asius <token>`, the Asius request signature (API `schema/request-proof.ts`): scope `asius-request-v1`, this device, 60 s, random nonce. `aud` is a canonical https origin. For the API origin (`ApiHost`) only `GET /v1/nav/…`, `POST /v1/turn/credentials`, `PUT /v1/devices/<this device>/storage`, and `POST /v1/devices/<this device>/registration`; for any other origin only paths under `/v1/<this device>/` (storage). |
+| `sign` | `{"purpose":"storage-access"\|"storage-index","document":{…}}` | `{"signature"}` over the canonical JSON of `document`. Storage protocol 2: the document names this device and its signing key. `storage-access` has exactly `v`, `owner`, `signingKey`, `version`, `updatedAt`, `activeKey`, `authorizedApps`, `keys`. `storage-index` has required `alg`, `owner`, `path`, `signingKey`, `storedLength`, `fragments` and only optional `v`, `codec`, `contentType`, `startOffsetMs`, `plaintextLength`, `discardedBytes`, `checksumSha256`, `keyId`, `kid`. |
 | `unwrapRecordingKey` | `{"keyId","grant"}` | `{"key"}`: the recording folder key of a grant from this device to itself (`XWING-HKDF-SHA384-A256GCM`). |
 
 Errors: `-32602` for a request that the rules above refuse, `-32601` for an unknown request, `-32000` when the identity is unavailable.
@@ -76,7 +76,7 @@ Each authorized app has one role. The agent checks it for every request on both 
 | Role | Gets | Granted by |
 | --- | --- | --- |
 | `write` | Every method, the terminal, live state, recordings. | Bluetooth pairing (button), or an invitation with role `write`. |
-| `read` | Agent methods `echo`, `getCapabilities`, `getSettings`, `getNetworkState`, `getTimeChallenge`, `syncTime`; the program's `readMethods`; live state; recordings. No terminal. | An invitation with role `read` (for example a car screen). |
+| `read` | Agent methods `echo`, `getCapabilities`, `getSettings`, `getNetworkState`; the program's `readMethods`; live state; recordings. No terminal. | An invitation with role `read` (for example a car screen). |
 | `storage` | Recording keys only. The key never opens a session: the relay does not admit it and Bluetooth refuses it. | An invitation with role `storage` (the device still sends its `pair-response`), or `setAuthorizedPeer` with `role: "storage"` (for example "Share with Asius"). |
 
 - Only `write` apps manage access: `getPairingUrl(role)`, `setAuthorizedPeer`, `removeAuthorizedPeer`.
@@ -148,6 +148,49 @@ The current versions are final for 1.0. Each codebase has one named constant per
 | Flash manifest | 3 | `tools/build/package_flash.py` `MANIFEST_VERSION` | `tools/flash/prepare_rawprogram.py`, `flash/src/lib/manifest.ts` |
 
 The device type in Bluetooth `hello` and `pair-response` (`deviceType`) is `asius-` plus the output of `device-type` (for example `asius-v0`). Apps accept every `asius-` type.
+
+## Byte streams
+
+The app terminal and remote SSH use one stream protocol (`vamosd/stream.py`, app `src/device/byte-stream.ts`). Each message is an event in the encrypted session: `{"type":"event","name":"terminal"|"ssh","payload":{"action":…,"sessionId":…}}`.
+
+| Action | From | Payload |
+| --- | --- | --- |
+| `open` | app | Terminal: `cols`, `rows`. SSH: `key`, `signature` (see Remote SSH). |
+| `opened` | device | The stream is open. |
+| `data` | both | `data`: base64 of at most one chunk. |
+| `ack` | both | `bytes`: the receiver consumed these bytes. |
+| `resize` | app | Terminal only: `cols`, `rows`. |
+| `ping` | app | Keeps an idle relay connection open. |
+| `close` | both | Device: `exitCode` when the shell ended. |
+| `error` | device | `error`: a message. The stream ends. |
+
+A sender keeps at most one window of unacknowledged bytes. A receiver that gets more closes the stream.
+
+| Stream | Chunk | Window | Transports |
+| --- | --- | --- | --- |
+| `terminal` | 4 KiB | 64 KiB | relay, Bluetooth |
+| `ssh` | 32 KiB | 384 KiB | relay |
+
+The terminal is a login shell of the owner (`setsid -c sudo -u vamos -i`, with job control). Only `write` apps open it. The busy lock refuses and closes it. `AppTerminalEnabled` is true while a terminal is open on any transport.
+
+## Remote SSH
+
+`ssh` to the device from any computer through the relay, with the same keys as local SSH (`GithubSshKeys`). The relay sees only ciphertext.
+
+1. While `SshEnabled` is on, the device puts `sha256("asius-ssh-v1\n<type> <base64 key>")` of each `GithubSshKeys` key (at most 32) in its relay allowlist `admissions`.
+2. The computer (`asius-ssh`: `curl -fsSL https://dist.asius.ai/asius-ssh/install.sh | sh`) joins the room with a new in-memory identity and that admission. The relay drops other admissions before the device sees them.
+3. In the encrypted session it sends the `ssh` stream `open` with the key and an SSH signature (`ssh-keygen -Y sign -n asius-ssh`) of `asius-ssh-v1\n<device address>\n<session id>`. The agent checks it with `ssh-keygen -Y verify` against that key.
+4. The agent then forwards the stream to `127.0.0.1:22`. sshd checks the same key again.
+
+The connection gets no app methods, live state, recordings, or program messages. At most 4 SSH streams run at the same time, and their output to the relay is at most 2 MB/s. Turning `SshEnabled` off or removing the key closes the streams. The busy lock does not apply (SSH maintenance).
+
+OpenSSH lowercases `%h`. Device addresses are case-sensitive, so `ProxyCommand` uses `%n` or the address:
+
+```sshconfig
+Host four
+  User vamos
+  ProxyCommand asius-ssh <device address>
+```
 
 ## Live state
 

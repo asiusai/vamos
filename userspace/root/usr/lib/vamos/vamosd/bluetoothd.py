@@ -4,7 +4,6 @@ import asyncio
 import contextlib
 import json
 import secrets
-import signal
 import struct
 import time
 from collections.abc import Callable
@@ -17,7 +16,6 @@ from dbus_fast.annotations import DBusBool, DBusBytes, DBusDict, DBusObjectPath,
 from dbus_fast.aio import MessageBus
 from dbus_fast.service import ServiceInterface, dbus_method, dbus_property
 
-from vamos.vamosd.settings import Settings
 from vamos.vamosd.log import log
 from vamos.vamosd import methods
 from vamos.vamosd.device_name import get_device_name
@@ -359,7 +357,6 @@ class BlePeerEngine:
     self.pairing_confirmation: Confirmation | None = None
     self.active_peers: dict[str, float] = {}
     self.rpc_active = 0
-    self.params = Settings()
     self.dongle_id = get_device_identity()
     self.loop: asyncio.AbstractEventLoop | None = None
     self.terminal_output: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(maxsize=TERMINAL_OUTPUT_QUEUE_SIZE)
@@ -562,7 +559,7 @@ class BlePeerEngine:
       if body.get("name") == "terminal":
         # The terminal is a root-capable shell: write role only.
         if role == "write":
-          self.terminal_manager.handle(sender, body.get("payload"))
+          self.terminal_manager.handle(sender, body.get("payload"), identity=sender)
       else:
         log.event("asius.bluetooth.event", sender=sender, name=body.get("name"), payload=body.get("payload"))
 
@@ -570,7 +567,7 @@ class BlePeerEngine:
     while not stop.is_set():
       try:
         peer, body = await asyncio.wait_for(self.terminal_output.get(), timeout=0.5)
-        if peer not in connecting_apps():
+        if app_role(peer) != "write":
           self.terminal_manager.close_peer(peer)
           continue
         await self.send_body(peer, body)
@@ -860,7 +857,7 @@ async def run_bluez(stop: asyncio.Event) -> None:
           await checked_call(connection, method_call(path, ADAPTER, 'RemoveDevice', 'o', [device]))
         except Exception:
           log.exception('asius.bluetooth.remove_failed_pairing')
-      engine.pairing_confirmation = Confirmation(pairing_mode_active, allow_ui=False,
+      engine.pairing_confirmation = Confirmation(pairing_mode_active,
                                                  on_reject=lambda device: asyncio.create_task(discard_unpaired(device)))
       rx = RxCharacteristic(engine.receive_frame)
       advertisement = Advertisement()
@@ -904,18 +901,3 @@ async def run_bluez(stop: asyncio.Event) -> None:
         await unregister_bluez(bus, adapter)
       if bus is not None:
         bus.disconnect()
-
-
-def main() -> None:
-  async def async_main() -> None:
-    stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-      loop.add_signal_handler(sig, stop.set)
-    await run_bluez(stop)
-
-  asyncio.run(async_main())
-
-
-if __name__ == "__main__":
-  main()
