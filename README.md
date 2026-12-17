@@ -296,6 +296,7 @@ tinygrad's Qualcomm GPU backend (`QCOM`, MSM interface) remains available.
 The image has no AMD GPU firmware: a program that uses a Chestnut (`USB+AMD:LLVM`) brings its own.
 The image does not include QNN, QAIRT, ONNX Runtime, or the FastRPC userspace libraries.
 The pinned ADSP and CDSP firmware is necessary for board initialization and audio.
+The image has the CDSP process shell for FastRPC programs from the same package: `/usr/share/qcom/qcs6490/radxa/dragon-q6a/dsp/cdsp/fastrpc_shell_unsigned_3`.
 
 Clang (`cc`/`c++`) builds programs on the device, and LLVM compiles GPU and CPU kernels.
 Development headers, GDB, SCons, and the ARM cross-compiler remain available; host GCC, CMake, and `git-lfs` are omitted.

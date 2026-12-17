@@ -33,6 +33,10 @@ for firmware in adsp.mbn adspr.jsn adspua.jsn cdsp.mbn cdspr.jsn; do
   install -m644 "$firmware_boot/$firmware" \
     "/lib/firmware/qcom/qcs6490/radxa/dragon-q6a/$firmware"
 done
+# The CDSP process shell for FastRPC programs, in the linux-msm/hexagon-dsp-binaries layout. Programs find it there.
+cdsp_dir=usr/share/qcom/qcs6490/radxa/dragon-q6a/dsp/cdsp
+install -d "/$cdsp_dir"
+install -m644 "$work_dir/firmware/$cdsp_dir/fastrpc_shell_unsigned_3" "/$cdsp_dir/fastrpc_shell_unsigned_3"
 install -m644 "$audio_topology" \
   /lib/firmware/qcom/qcs6490/radxa/dragon-q6a/QCS6490-Radxa-Dragon-Q6A-tplg.bin
 ln -sfn radxa/dragon-q6a/QCS6490-Radxa-Dragon-Q6A-tplg.bin \
