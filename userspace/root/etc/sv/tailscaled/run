@@ -9,17 +9,14 @@ SOCKET_DIR=/var/run/tailscale
 mkdir -p "$STATE_DIR" "$SOCKET_DIR"
 chmod 700 "$STATE_DIR"
 
-# Wait for actual synchronization, not just a lower bound on the year: a
-# saved checkpoint cannot account for time spent powered off. NTP needs no DNS.
-# Still start after the bounded wait so offline devices can recover later.
-for _ in $(seq 1 120); do
+# Wait briefly for clock synchronization and a default route without blocking
+# on-demand startup from configureTailscale. tailscaled recovers if they arrive later.
+for _ in $(seq 1 10); do
   [ -e /run/vamos-time-synced ] && break
   sleep 1
 done
 
-# Wait briefly for a default route. tailscaled can recover later, but this keeps
-# boot logs clean and makes first-run "tailscale up" deterministic.
-for _ in $(seq 1 60); do
+for _ in $(seq 1 15); do
   ip route show default | grep -q . && break
   sleep 1
 done

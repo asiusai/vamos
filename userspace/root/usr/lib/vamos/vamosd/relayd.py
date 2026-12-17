@@ -4,6 +4,7 @@ import json
 import os
 import random
 import ssl
+import threading
 import time
 
 from vamos.vamosd.pqc import verify_signature
@@ -27,8 +28,18 @@ ROLES = ("write", "read", "storage")
 CONNECTING_ROLES = frozenset({"write", "read"})
 
 
-def backoff(retries: int) -> int:
-  return random.randrange(0, min(128, int(2 ** retries)))
+_wake_event = threading.Event()
+
+
+def wake() -> None:
+  """Interrupt backoff sleep so the relay reconnects immediately after a network or ApiHost change."""
+  _wake_event.set()
+
+
+def backoff(retries: int, *, long: bool = False) -> float:
+  cap = 120 if long else 10
+  ceiling = min(cap, 2 ** min(retries, 7))
+  return random.uniform(ceiling * 0.5, ceiling)
 
 
 def not_registered(error: Exception) -> bool:
@@ -228,11 +239,13 @@ def run() -> None:
   conn_start = None
   conn_retries = 0
   while True:
+    _wake_event.clear()
     relay_host = params.get("ApiHost", return_default=True)
     if not relay_host:
-      time.sleep(1)
+      _wake_event.wait(1)
       continue
     ws = None
+    unregistered = False
     try:
       if conn_start is None:
         conn_start = time.monotonic()
@@ -257,6 +270,7 @@ def run() -> None:
       break
     except Exception as error:
       if not_registered(error):
+        unregistered = True
         # Expected until the owner enables Asius services in the app. The backoff keeps the retries rare.
         log.event("relayd.main.not_registered", retries=conn_retries)
       else:
@@ -266,4 +280,5 @@ def run() -> None:
       if ws is not None:
         ws.close()
 
-    time.sleep(backoff(conn_retries))
+    if _wake_event.wait(backoff(conn_retries, long=unregistered)):
+      conn_retries = 0

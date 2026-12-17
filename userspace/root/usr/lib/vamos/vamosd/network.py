@@ -12,6 +12,7 @@ from typing import Any, cast
 from vamos.vamosd.device_name import device_hostname, get_device_name
 from vamos.vamosd.dispatch import _string, dispatcher
 from vamos.vamosd.log import log
+from vamos.vamosd import relayd
 from vamos.vamosd.rpc import boolean, one_of
 
 VAMOS_WIFI_COMMAND = Path("/usr/bin/vamos-wifi")
@@ -41,7 +42,7 @@ def getTailscaleState() -> dict[str, Any]:
     "connected": connected,
     "user": user,
     "authUrl": status.get("AuthURL") or None,
-    "ips": status.get("TailscaleIPs", []),
+    "ips": status.get("TailscaleIPs") or [],
     "hostname": self_state.get("HostName") or None,
     "dnsName": self_state.get("DNSName") or None,
   }
@@ -69,10 +70,12 @@ def configureTailscale(disconnect: bool = False) -> str | None:
   subprocess.run(["sudo", "-n", "rm", "-f", "/var/service/tailscaled/log/down"], check=True)
   subprocess.run(["sudo", "-n", "sv", "up", "tailscaled/log"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
   subprocess.run(["sudo", "-n", "sv", "up", "tailscaled"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-  for _ in range(50):
+  for _ in range(200):
     if TAILSCALE_SOCKET.exists():
       break
     time.sleep(0.1)
+  if not TAILSCALE_SOCKET.exists():
+    raise RuntimeError("Tailscale daemon did not start")
 
   state = getTailscaleState()
   if state["connected"]:
@@ -80,17 +83,43 @@ def configureTailscale(disconnect: bool = False) -> str | None:
   if state.get("authUrl"):
     return cast(str, state["authUrl"])
 
-  subprocess.run(
-    [*TAILSCALE_COMMAND, "login", f"--hostname={device_hostname(get_device_name())}", "--accept-dns=false", "--ssh=false", "--timeout=1s"],
-    check=False,
+  login = subprocess.Popen(
+    [*TAILSCALE_COMMAND, "login", f"--hostname={device_hostname(get_device_name())}", "--accept-dns=false", "--ssh=false"],
     stdout=subprocess.DEVNULL,
-    stderr=subprocess.DEVNULL,
-    timeout=3,
+    stderr=subprocess.PIPE,
+    encoding="utf-8",
   )
+  try:
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
+      state = getTailscaleState()
+      if state["connected"]:
+        return None
+      if state.get("authUrl"):
+        return cast(str, state["authUrl"])
+      if login.poll() is not None:
+        err = (login.stderr.read() if login.stderr else "").strip()
+        if err:
+          raise RuntimeError(f"Tailscale login failed: {err}")
+        break
+      time.sleep(0.3)
+  finally:
+    if login.poll() is None:
+      login.terminate()
+      try:
+        login.wait(timeout=2)
+      except subprocess.TimeoutExpired:
+        login.kill()
+        login.wait(timeout=2)
+    if login.stderr:
+      login.stderr.close()
+
   state = getTailscaleState()
+  if state["connected"]:
+    return None
   if state.get("authUrl"):
     return cast(str, state["authUrl"])
-  raise RuntimeError("Tailscale did not provide a login URL")
+  raise RuntimeError("Tailscale did not provide a login URL. Check internet access.")
 
 
 def _interface_has_link(iface: dict[str, Any]) -> bool:
@@ -266,6 +295,8 @@ def _start_network_operation(action: str, ssid: str, callback: Callable[[], None
     time.sleep(0.5)
     try:
       callback()
+      if action == "connect":
+        relayd.wake()
       state, error = "succeeded", ""
     except Exception as e:
       log.exception("app.network_operation_failed action=%s ssid=%s", action, ssid)
@@ -356,8 +387,12 @@ def _network_type(wifi_state: dict, ethernet_interface: str) -> str:
   return "ethernet" if ethernet_interface else "none"
 
 
+_last_network_type = "none"
+
+
 @dispatcher.add_method(scan=boolean)
 def getNetworkState(scan: bool = False) -> dict:
+  global _last_network_type
   if scan and not _vamos_wifi(["scan"]):
     _nmcli(["device", "wifi", "rescan", "ifname", "wlan0"])
   local_ips = [ip for ip in _local_ips() if ip["interface"] != "lo"]
@@ -366,8 +401,12 @@ def getNetworkState(scan: bool = False) -> dict:
   wifi_state = _nmcli_wifi_state(networks)
   ethernet_interface = _active_ethernet_interface()
   local_ip = wifi_ip or next((ip["address"] for ip in local_ips if ip["interface"] == ethernet_interface), "")
+  network_type = _network_type(wifi_state, ethernet_interface)
+  if network_type != "none" and _last_network_type == "none":
+    relayd.wake()
+  _last_network_type = network_type
   return {
-    "networkType": _network_type(wifi_state, ethernet_interface),
+    "networkType": network_type,
     "metered": _connection_metered(),
     "wifi": wifi_state,
     "networks": networks,

@@ -379,6 +379,15 @@ class NetworkTest(unittest.TestCase):
         {"interface": "wlan0", "address": "192.168.88.84"},
       ])
 
+  def test_relay_backoff_and_wake(self):
+    for retries in range(1, 15):
+      self.assertLessEqual(relayd.backoff(retries), 10.)
+      self.assertLessEqual(relayd.backoff(retries, long=True), 120.)
+    relayd._wake_event.clear()
+    relayd.wake()
+    self.assertTrue(relayd._wake_event.is_set())
+    relayd._wake_event.clear()
+
 
 class PairingConfirmationTest(unittest.TestCase):
   def test_any_button_press_confirms_and_timeout_is_60s(self):
@@ -736,6 +745,33 @@ class RelayRegistrationTest(unittest.TestCase):
     self.assertFalse(relayd.not_registered(refusal(403, b"not json")))
     self.assertFalse(relayd.not_registered(refusal(403, None)))
     self.assertFalse(relayd.not_registered(ValueError("relay authentication failed")))
+
+class JournalctlShimTest(unittest.TestCase):
+  def test_handles_invalid_utf8_in_messages(self):
+    import importlib.machinery
+    import importlib.util
+    import io
+    script = Path(__file__).resolve().parents[1] / "userspace/root/usr/bin/journalctl"
+    loader = importlib.machinery.SourceFileLoader("vamos_journalctl", str(script))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    with tempfile.TemporaryDirectory() as tmp:
+      log_file = Path(tmp) / "messages"
+      log_file.write_bytes(
+        b"2026-12-17T07:11:07.000000+00:00 four wpa_supplicant[574]: bad ssid \xff\xfe ok\n"
+        b"2026-12-17T07:11:08.000000+00:00 four vamosd: clean line\n"
+      )
+      out = io.StringIO()
+      with mock.patch.object(mod, "LOG_FILE", str(log_file)), mock.patch.object(sys, "argv", ["journalctl", "-o", "json"]), \
+           mock.patch.object(sys, "stdout", out):
+        mod.main()
+      lines = [json.loads(line) for line in out.getvalue().splitlines()]
+      self.assertEqual(len(lines), 2)
+      self.assertIn("\ufffd", lines[0]["MESSAGE"])
+      self.assertEqual(lines[1]["MESSAGE"], "clean line")
+
 
 if __name__ == "__main__":
   unittest.main()

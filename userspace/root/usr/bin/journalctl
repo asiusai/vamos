@@ -104,10 +104,15 @@ def main():
 
   if follow:
     tail_lines = str(line_count if line_count is not None else 10)
-    proc = subprocess.Popen(['tail', '-n', tail_lines, '-F', LOG_FILE], stdout=subprocess.PIPE, text=True)
+    proc = subprocess.Popen(
+      ['tail', '-n', tail_lines, '-F', LOG_FILE],
+      stdout=subprocess.PIPE,
+      encoding='utf-8',
+      errors='replace',
+    )
     source = proc.stdout
   else:
-    source = open(LOG_FILE, 'r')
+    source = open(LOG_FILE, 'r', encoding='utf-8', errors='replace')
 
   try:
     entries = deque(maxlen=line_count) if not follow and line_count is not None else None
@@ -125,7 +130,7 @@ def main():
     if entries is not None:
       for rendered in entries:
         print(rendered)
-  except KeyboardInterrupt:
+  except (KeyboardInterrupt, BrokenPipeError):
     pass
   finally:
     if follow:

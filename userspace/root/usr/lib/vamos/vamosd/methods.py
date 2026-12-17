@@ -12,7 +12,7 @@ from typing import Any
 import requests
 
 from vamos.vamosd import network as _network  # noqa: F401  registers the network methods
-from vamos.vamosd import keys, stack
+from vamos.vamosd import keys, relayd, stack
 from vamos.vamosd.clock import ClockChallenges
 from vamos.vamosd.device_name import DEFAULT_NAME, get_device_name
 from vamos.vamosd.dispatch import _json_value, _string, dispatcher
@@ -204,6 +204,8 @@ def setSettings(settings: dict[str, Any]) -> dict[str, Any]:
       store.remove(key)
     else:
       store.put(key, value)
+  if "ApiHost" in normalized:
+    relayd.wake()
   return {key: store.get(key, return_default=True) for key in settings}
 
 
