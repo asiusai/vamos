@@ -1,7 +1,11 @@
 """Dragon hardware policy, invoked by the workload when its power state changes."""
 
 import argparse
+import binascii
+import ctypes
 import fcntl
+import os
+import struct
 import subprocess
 import sys
 import time
@@ -11,6 +15,21 @@ SYS = Path("/sys")
 PROC = Path("/proc")
 DEV = Path("/dev")
 PANDA_RESET_LOCK = Path("/run/lock/vamos-panda-reset.lock")
+
+_SPI_IOC_RD_BITS_PER_WORD = 0x80016B03
+_SPI_IOC_WR_MAX_SPEED_HZ = 0x40046B04
+_SPI_IOC_MESSAGE_1 = 0x40206B00
+_SPI_IOC_TRANSFER = struct.Struct("=QQIIHBBBBBB")
+_SPI_SPEED_HZ = 50_000_000
+_SPI_SLAVE_READY = 0x3C
+_SPI_ACK = 0xC3
+_SPI_NACK = 0x5A
+_SPI_POLL = 0xFF
+_SPI_REQ_HEADER = struct.Struct("<BIHH")
+_SPI_RESP_HEADER = struct.Struct("<BIH")
+_SPI_CRC = struct.Struct("<I")
+_SPI_RESP_OVERHEAD = _SPI_RESP_HEADER.size + _SPI_CRC.size
+_PANDA_HEARTBEAT_CTRL = struct.pack("<BHHH", 0xF3, 0, 0, 0)
 
 
 def reset_panda(bootloader: bool = False) -> None:
@@ -43,6 +62,74 @@ def reset_panda(bootloader: bool = False) -> None:
     finally:
       boot.write_text("0")
       reset.write_text("0")
+
+
+def _build_spi_request(endpoint: int, req_id: int, data: bytes, max_rx_len: int = 0) -> bytes:
+  rx_len = max_rx_len + _SPI_RESP_OVERHEAD
+  packet = _SPI_REQ_HEADER.pack(endpoint, req_id, len(data), rx_len) + data
+  return packet + _SPI_CRC.pack(binascii.crc32(packet))
+
+
+def _spi_xfer(fd: int, data: bytes, bits: int, speed: int = _SPI_SPEED_HZ) -> bytes:
+  buf = bytearray(data)
+  address = ctypes.addressof(ctypes.c_char.from_buffer(buf))
+  transfer = bytearray(_SPI_IOC_TRANSFER.pack(address, address, len(buf), speed, 0, bits, 0, 0, 0, 0, 0))
+  if fcntl.ioctl(fd, _SPI_IOC_MESSAGE_1, transfer) != len(buf):
+    raise OSError("Short SPI transfer")
+  return bytes(buf)
+
+
+def _send_panda_heartbeat(timeout: float = 0.5) -> bool:
+  spidev = DEV / "spidev0.0"
+  if not spidev.exists():
+    return False
+  req_id = int.from_bytes(os.urandom(4), "little")
+  packet = _build_spi_request(0, req_id, _PANDA_HEARTBEAT_CTRL, max_rx_len=0)
+  poll = bytes((_SPI_POLL,)) * _SPI_RESP_OVERHEAD
+  deadline = time.monotonic() + timeout
+  with spidev.open("r+b", buffering=0) as handle:
+    fd = handle.fileno()
+    fcntl.ioctl(fd, _SPI_IOC_WR_MAX_SPEED_HZ, struct.pack("=I", _SPI_SPEED_HZ))
+    bits = fcntl.ioctl(fd, _SPI_IOC_RD_BITS_PER_WORD, b"\x00")[0]
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+      while time.monotonic() < deadline:
+        if _spi_xfer(fd, packet, bits)[0] == _SPI_SLAVE_READY:
+          while time.monotonic() < deadline:
+            dat = _spi_xfer(fd, poll, bits)
+            if dat[0] == _SPI_SLAVE_READY:
+              break
+            status, resp_id, resp_len = _SPI_RESP_HEADER.unpack_from(dat)
+            end = _SPI_RESP_HEADER.size + resp_len
+            if status in (_SPI_ACK, _SPI_NACK) and resp_len == 0 and \
+               _SPI_CRC.unpack_from(dat, end)[0] == binascii.crc32(dat[:end]):
+              if resp_id == req_id:
+                return status == _SPI_ACK
+              break
+            time.sleep(0.002)
+        else:
+          time.sleep(0.002)
+    finally:
+      fcntl.flock(fd, fcntl.LOCK_UN)
+  return False
+
+
+def wake_panda() -> bool:
+  """Wake Panda audio when no stack owns it and release stock bootkick."""
+  try:
+    if not _send_panda_heartbeat(timeout=0.15):
+      reset_panda(bootloader=False)
+      if not _send_panda_heartbeat(timeout=1.0):
+        print("vamos-hardware: panda did not respond on SPI after reset", file=sys.stderr)
+        return False
+    # Stock Panda latches BOOT_BOOTKICK on its first 1 Hz tick when a harness is
+    # attached, then releases it on the next tick that sees a recent heartbeat.
+    time.sleep(0.55)
+    _send_panda_heartbeat(timeout=0.5)
+    return True
+  except OSError as error:
+    print(f"vamos-hardware: panda wake failed: {error}", file=sys.stderr)
+    return False
 
 
 def affine_irqs(action_cpus: dict[str, int]) -> None:
@@ -165,6 +252,7 @@ def main() -> int:
   commands.add_parser("initialize")
   panda = commands.add_parser("panda-reset")
   panda.add_argument("--bootloader", action="store_true", help="enter the STM32 ROM bootloader")
+  commands.add_parser("panda-wake", help="wake Panda audio and clear bootkick when no stack runs")
   gpu = commands.add_parser("gpu-power-save")
   gpu.add_argument("state", choices=("on", "off"))
   power = commands.add_parser("power-save", help="offroad power save of a program")
@@ -174,6 +262,8 @@ def main() -> int:
     initialize()
   elif args.command == "panda-reset":
     reset_panda(args.bootloader)
+  elif args.command == "panda-wake":
+    wake_panda()
   elif args.command == "power-save":
     set_power_save(args.state == "on")
   else:

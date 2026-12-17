@@ -15,6 +15,13 @@ while ! amixer -D hw:0 controls 2>/dev/null | \
 done
 echo "Dragon AUX and Panda playback controls ready"
 
+# When no stack is installed to run pandad, wake Panda out of stop mode so the
+# speaker works during first-time setup and pairing, and send heartbeats so
+# stock Panda releases BOOT_BOOTKICK instead of holding the power key low.
+if [ ! -x /data/launch.sh ] && [ -x /usr/bin/vamos-hardware ]; then
+  /usr/bin/vamos-hardware panda-wake || true
+fi
+
 # Keep both physical outputs described by the kernel/topology. Panda remains
 # the compatibility default; writing "aux" to /data/vamos/audio-output
 # selects the Dragon headphone output on the next service start.

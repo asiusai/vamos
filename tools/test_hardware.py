@@ -165,6 +165,42 @@ class HardwarePolicyTest(unittest.TestCase):
         hardware.reset_panda(True)
     self.assertEqual((boot.read_text(), reset.read_text()), ("0", "0"))
 
+  def test_panda_heartbeat_spi_request_matches_panda_protocol(self):
+    import binascii
+    import struct
+    packet = hardware._build_spi_request(0, 0x11223344, hardware._PANDA_HEARTBEAT_CTRL, max_rx_len=0)
+    self.assertEqual(len(packet), 20)
+    endpoint, req_id, tx_len, rx_len = struct.unpack_from("<BIHH", packet, 0)
+    self.assertEqual((endpoint, req_id, tx_len, rx_len), (0, 0x11223344, 7, 11))
+    self.assertEqual(packet[9:16], struct.pack("<BHHH", 0xF3, 0, 0, 0))
+    self.assertEqual(struct.unpack_from("<I", packet, 16)[0], binascii.crc32(packet[:16]))
+
+  def test_wake_panda_skips_reset_when_already_awake(self):
+    with patch.object(hardware, "_send_panda_heartbeat", side_effect=[True, True]) as hb, \
+         patch.object(hardware, "reset_panda") as reset, \
+         patch.object(hardware.time, "sleep") as sleep:
+      self.assertTrue(hardware.wake_panda())
+    reset.assert_not_called()
+    sleep.assert_called_once_with(0.55)
+    self.assertEqual(hb.call_count, 2)
+
+  def test_wake_panda_resets_when_sleeping_and_sends_followup_heartbeat(self):
+    with patch.object(hardware, "_send_panda_heartbeat", side_effect=[False, True, True]) as hb, \
+         patch.object(hardware, "reset_panda") as reset, \
+         patch.object(hardware.time, "sleep") as sleep:
+      self.assertTrue(hardware.wake_panda())
+    reset.assert_called_once_with(bootloader=False)
+    sleep.assert_called_once_with(0.55)
+    self.assertEqual(hb.call_count, 3)
+
+  def test_wake_panda_returns_false_when_no_panda_responds(self):
+    with patch.object(hardware, "_send_panda_heartbeat", side_effect=[False, False]), \
+         patch.object(hardware, "reset_panda") as reset, \
+         patch.object(hardware.time, "sleep") as sleep:
+      self.assertFalse(hardware.wake_panda())
+    reset.assert_called_once_with(bootloader=False)
+    sleep.assert_not_called()
+
 
 if __name__ == "__main__":
   unittest.main()
