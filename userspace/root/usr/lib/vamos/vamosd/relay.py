@@ -14,7 +14,7 @@ from vamos.vamosd.device_name import get_device_name
 from vamos.vamosd.device_type import device_type
 from vamos.vamosd.identity import get_device_private_key
 from vamos.vamosd.log import log
-from vamos.vamosd.pairing_invitation import permits_admission
+from vamos.vamosd.pairing_invitation import active_admissions, permits_admission
 from vamos.vamosd.program import program
 from vamos.vamosd.relay_room import RelayRoom
 from vamos.vamosd.relayd import app_role, authorize_app, connecting_apps, verify_pair_token
@@ -33,8 +33,13 @@ def send_peer_payload(to: str, body: dict) -> None:
     room.send(to, body)
 
 
+def notify_allowlist() -> None:
+  room = relay_room
+  if room is not None:
+    room.wakeup.set()
+
+
 terminal_manager = TerminalManager(send_peer_payload)
-program.peer_sender = send_peer_payload
 network_rpc_slots = threading.BoundedSemaphore(4)
 
 
@@ -168,7 +173,9 @@ def handle_long_poll(ws: WebSocket, relay_host: str, owner: str) -> None:
   relay_room = RelayRoom(get_device_private_key(), connecting_apps,
                          lambda admission: permits_admission(admission, owner),
                          lambda connection, sender, body, sid: handle_peer_message(connection, sender, body, sid, owner),
-                         on_remove=terminal_manager.close_peer)
+                         on_remove=terminal_manager.close_peer,
+                         admissions=lambda: active_admissions(owner))
+  relay_room.wakeup.set()
   keepalive(ws)
   end_event = threading.Event()
   threads = [
@@ -188,4 +195,5 @@ def handle_long_poll(ws: WebSocket, relay_host: str, owner: str) -> None:
     for thread in threads:
       thread.join()
     relay_room.clear()
+    relay_room = None
     terminal_manager.close_all()

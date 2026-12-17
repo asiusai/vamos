@@ -23,10 +23,11 @@ class Member:
 
 
 class RelayRoom:
-  def __init__(self, identity, authorized, invitation, dispatch, now=time.monotonic, on_remove=None):
+  def __init__(self, identity, authorized, invitation, dispatch, now=time.monotonic, on_remove=None, admissions=None):
     self.identity = identity
     self.owner = SecureSession(identity, "web").public_key
     self.authorized, self.invitation, self.dispatch, self.now = authorized, invitation, dispatch, now
+    self.admissions = admissions if admissions is not None else (lambda: frozenset())
     self.on_remove = on_remove
     self.members: dict[str, Member] = {}
     self.queue = deque()
@@ -38,6 +39,7 @@ class RelayRoom:
     self.snapshot_revision = 0
     self.closed = False
     self.allowlist = frozenset(authorized())
+    self.sent_allowlist: tuple[frozenset[str], frozenset[str]] | None = None
     self.status = StatusStream(self.owner, now)
 
   def clear(self):
@@ -70,24 +72,29 @@ class RelayRoom:
     self.queue = kept
     self.queued_bytes = queued_bytes
 
-  def _queue(self, message, connection=None, sid=None, *, critical=False):
+  def _queue(self, message, connection=None, sid=None, *, critical=False, pairing=False):
     size = len(canonical(message))
     if not critical and (len(self.queue) >= 128 or self.queued_bytes + size > 2 * 1024 * 1024):
       raise BufferError("Relay output queue is full")
-    self.queue.append((message, connection, sid, size))
+    self.queue.append((message, connection, sid, size, pairing))
     self.queued_bytes += size
     self.wakeup.set()
 
-  def _remove(self, connection):
+  def _remove_locked(self, connection):
     member = self.members.pop(connection, None)
     if member:
       member.session.clear()
       self._drop_queued_for(connection)
       self._queue({"type": "remove", "connection": connection}, critical=True)
-      if self.on_remove is not None:
+    return member is not None
+
+  def _notify_removed(self, connections):
+    if self.on_remove is not None:
+      for connection in connections:
         self.on_remove(connection)
 
   def receive(self, message):
+    removed = []
     with self.lock:
       if self.closed:
         return
@@ -102,42 +109,55 @@ class RelayRoom:
         self._queue({"type": "admit", "connection": connection}, critical=True)
         return
       if kind == "leave":
-        self._remove(connection)
-        return
-      if kind != "peer":
-        return
-      # Acknowledge even invalid ciphertext. Bad traffic cannot fill the server queue.
-      if type(message.get("delivery")) is int:
-        self._queue({"type": "ack", "delivery": message["delivery"]}, critical=True)
-      member = self.members.get(connection)
-      if not member or message.get("from") != member.peer or message.get("to") != self.owner:
-        return
-      try:
-        wire = json.loads(message["payload"])
-        if not isinstance(wire, dict) or wire.get("from") != member.peer or wire.get("to") != self.owner:
-          raise ValueError("Session envelope mismatch")
-        result = member.session.receive(wire)
-        body = json.loads(result["text"]) if "text" in result else None
-        if "text" in result and not isinstance(body, dict):
-          raise ValueError("Invalid private body")
-      except (ValueError, TypeError, KeyError, InvalidSignature, InvalidTag):
-        self._remove(connection)
-        return
-      if "reply" in result:
-        try:
-          self._queue({"type": "peer", "from": self.owner, "to": member.peer, "connection": connection,
-                       "payload": json.dumps(result["reply"])}, connection)
-        except BufferError:
-          self._remove(connection)
+        if self._remove_locked(connection):
+          removed.append(connection)
+      elif kind == "peer":
+        # Acknowledge even invalid ciphertext. Bad traffic cannot fill the server queue.
+        if type(message.get("delivery")) is int:
+          self._queue({"type": "ack", "delivery": message["delivery"]}, critical=True)
+        member = self.members.get(connection)
+        if not member or message.get("from") != member.peer or message.get("to") != self.owner:
           return
-      if "text" not in result:
+        try:
+          wire = json.loads(message["payload"])
+          if not isinstance(wire, dict) or wire.get("from") != member.peer or wire.get("to") != self.owner:
+            raise ValueError("Session envelope mismatch")
+          result = member.session.receive(wire)
+          body = json.loads(result["text"]) if "text" in result else None
+          if "text" in result and not isinstance(body, dict):
+            raise ValueError("Invalid private body")
+        except (ValueError, TypeError, KeyError, InvalidSignature, InvalidTag):
+          if self._remove_locked(connection):
+            removed.append(connection)
+          result = None
+        if result is not None:
+          if "reply" in result:
+            try:
+              self._queue({"type": "peer", "from": self.owner, "to": member.peer, "connection": connection,
+                           "payload": json.dumps(result["reply"])}, connection)
+            except BufferError:
+              if self._remove_locked(connection):
+                removed.append(connection)
+              result = None
+          if result is not None and "text" in result:
+            # Bind a delayed response to this exact connection and authenticated session.
+            sid = member.session.session_id(member.peer)
+            peer = member.peer
+          else:
+            sid = None
+        else:
+          sid = None
+      else:
         return
-      # Bind a delayed response to this exact connection and authenticated session.
-      sid = member.session.session_id(member.peer)
-    self.dispatch(connection, member.peer, body, sid)
+    if removed:
+      self._notify_removed(removed)
+      return
+    if kind == "peer" and sid is not None:
+      self.dispatch(connection, peer, body, sid)
 
   def send(self, recipient, body, expected_sid=None, *, pairing=False):
     """pairing: the pair-response to the invited connection. A storage app gets it although it may not connect."""
+    removed = []
     with self.lock:
       if self.closed:
         return
@@ -149,9 +169,11 @@ class RelayRoom:
         sid = member.session.session_id(member.peer)
         if expected_sid is None or sid == expected_sid:
           try:
-            self._queue(body, connection, sid)
+            self._queue(body, connection, sid, pairing=pairing)
           except BufferError:
-            self._remove(connection)
+            if self._remove_locked(connection):
+              removed.append(connection)
+    self._notify_removed(removed)
 
   def publish(self, snapshot):
     with self.lock:
@@ -159,76 +181,110 @@ class RelayRoom:
       self.snapshot_revision += 1
       self.wakeup.set()
 
-  def refresh(self):
+  def _refresh_locked(self):
     authorized = frozenset(self.authorized())
+    active_admissions = frozenset(self.admissions())
     if authorized != self.allowlist or self.status.expired():
       self.allowlist = authorized
       self.status = StatusStream(self.owner, self.now)
+    current = (authorized, active_admissions)
+    if current != self.sent_allowlist:
+      self.sent_allowlist = current
+      self._queue({"type": "allowlist", "peers": sorted(authorized), "admissions": sorted(active_admissions)}, critical=True)
+    removed = []
     for connection, member in list(self.members.items()):
       if member.authorized and member.peer not in authorized:
-        self._remove(connection)
+        if self._remove_locked(connection):
+          removed.append(connection)
         continue
       member.authorized = member.peer in authorized
       if member.peer not in authorized or not member.session.ready(member.peer):
         if self.now() >= member.deadline:
-          self._remove(connection)
+          if self._remove_locked(connection):
+            removed.append(connection)
+    return authorized, removed
+
+  def refresh(self):
+    with self.lock:
+      if self.closed:
+        return frozenset()
+      authorized, removed = self._refresh_locked()
+    self._notify_removed(removed)
     return authorized
 
   def has_subscribers(self):
     with self.lock:
-      self.refresh()
-      return any(m.authorized and m.session.ready(m.peer) for m in self.members.values())
+      if self.closed:
+        return False
+      _, removed = self._refresh_locked()
+      result = any(m.authorized and m.session.ready(m.peer) for m in self.members.values())
+    self._notify_removed(removed)
+    return result
 
   def next_message(self):
+    removed = []
     with self.lock:
       if self.closed:
         return None
-      authorized = self.refresh()
+      authorized, removed = self._refresh_locked()
       while self.queue:
-        message, connection, sid, size = self.queue.popleft()
+        message, connection, sid, size, pairing = self.queue.popleft()
         self.queued_bytes -= size
         member = self.members.get(connection) if connection else None
         if connection and member is None:
           continue
         if sid:
-          if member.session.session_id(member.peer) != sid or member.peer not in authorized:
+          if member.session.session_id(member.peer) != sid or (member.peer not in authorized and not pairing):
             continue
           try:
             encrypted = member.session.encrypt(member.peer, json.dumps(message), expected_sid=sid)
           except ValueError:
-            self._remove(connection)
+            if self._remove_locked(connection):
+              removed.append(connection)
             continue
           message = {"type": "peer", "from": self.owner, "to": member.peer, "connection": connection,
                      "payload": json.dumps(encrypted)}
+          # A storage-only peer gets its encrypted pair-response, then leaves the room.
+          if pairing and member.peer not in authorized:
+            if self._remove_locked(connection):
+              removed.append(connection)
         break
       else:
         if self.snapshot is None:
-          return None
-        # A full snapshot bounds the next delta's plaintext size, including removed keys.
-        if self.status.expired(len(canonical(self.snapshot)) + len(canonical(self.status.encoder.previous)) + 1024):
-          self.status = StatusStream(self.owner, self.now)
-        recipients = {}
-        for connection, member in list(self.members.items()):
-          if member.peer not in authorized or not member.session.ready(member.peer):
-            continue
-          sid = member.session.session_id(member.peer)
-          if sid != member.status_sid or member.status_epoch != self.status.epoch:
-            mac = secrets.token_bytes(32)
-            try:
-              payload = member.session.encrypt(member.peer, canonical(self.status.installation(mac)).decode(), expected_sid=sid)
-            except ValueError:
-              self._remove(connection)
-              continue
-            member.status_sid, member.status_epoch, member.status_mac = sid, self.status.epoch, mac
-            message = {"type": "peer", "from": self.owner, "to": member.peer, "connection": connection,
-                       "payload": json.dumps(payload)}
-            break
-          recipients[connection] = member.status_mac
+          out = None
         else:
-          if not recipients or self.status.revision == self.snapshot_revision:
-            return None
-          packet = self.status.encrypt(self.snapshot, self.snapshot_revision)
-          message = {'type': 'status', 'from': self.owner, 'payload': packet,
-                     'auth': {connection: status_tag(mac, packet) for connection, mac in recipients.items()}}
-      self.sequence += 1
-      return json.dumps({**message, "sequence": self.sequence})
+          # A full snapshot bounds the next delta's plaintext size, including removed keys.
+          if self.status.expired(len(canonical(self.snapshot)) + len(canonical(self.status.encoder.previous)) + 1024):
+            self.status = StatusStream(self.owner, self.now)
+          recipients = {}
+          out = None
+          for connection, member in list(self.members.items()):
+            if member.peer not in authorized or not member.session.ready(member.peer):
+              continue
+            sid = member.session.session_id(member.peer)
+            if sid != member.status_sid or member.status_epoch != self.status.epoch:
+              mac = secrets.token_bytes(32)
+              try:
+                payload = member.session.encrypt(member.peer, canonical(self.status.installation(mac)).decode(), expected_sid=sid)
+              except ValueError:
+                if self._remove_locked(connection):
+                  removed.append(connection)
+                continue
+              member.status_sid, member.status_epoch, member.status_mac = sid, self.status.epoch, mac
+              out = {"type": "peer", "from": self.owner, "to": member.peer, "connection": connection,
+                     "payload": json.dumps(payload)}
+              break
+            recipients[connection] = member.status_mac
+          if out is None and recipients and self.status.revision != self.snapshot_revision:
+            packet = self.status.encrypt(self.snapshot, self.snapshot_revision)
+            out = {'type': 'status', 'from': self.owner, 'payload': packet,
+                   'auth': {connection: status_tag(mac, packet) for connection, mac in recipients.items()}}
+        result_out = None
+        if out is not None:
+          self.sequence += 1
+          result_out = json.dumps({**out, "sequence": self.sequence})
+      if 'result_out' not in locals():
+        self.sequence += 1
+        result_out = json.dumps({**message, "sequence": self.sequence})
+    self._notify_removed(removed)
+    return result_out

@@ -72,14 +72,25 @@ def permits_admission(admission: str, recipient: str, root: Path = ROOT, now: fl
   """A hash permits a pairing handshake. Only the encrypted full invitation grants access."""
   if not isinstance(admission, str) or not re.fullmatch('[0-9a-f]{64}', admission):
     return False
+  return any(hmac.compare_digest(active, admission) for active in active_admissions(recipient, root, now))
+
+
+def active_admissions(recipient: str, root: Path = ROOT, now: float | None = None) -> frozenset[str]:
+  """Current 64-hex admission hashes of unexpired pairing invitations for `recipient`."""
+  if not root.exists():
+    return frozenset()
   now = time.monotonic() if now is None else now
+  hashes: set[str] = set()
   with locked(root):
     for path in root.glob('*.json'):
-      if not hmac.compare_digest(hashlib.sha256(path.stem.encode()).hexdigest(), admission):
-        continue
       try:
         value = json.loads(path.read_text())
-        return value['recipient'] == recipient and value['created'] <= now < value['expires'] <= value['created'] + 300
-      except (OSError, ValueError, KeyError, TypeError):
-        return False
-  return False
+      except (OSError, ValueError, TypeError):
+        path.unlink(missing_ok=True)
+        continue
+      if value.get('expires', 0) <= now:
+        path.unlink(missing_ok=True)
+        continue
+      if value.get('recipient') == recipient and value.get('created', 0) <= now < value['expires'] <= value['created'] + 300:
+        hashes.add(hashlib.sha256(path.stem.encode()).hexdigest())
+  return frozenset(hashes)

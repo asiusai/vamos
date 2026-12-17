@@ -125,9 +125,15 @@ def app_role(public_key: str) -> str | None:
   return str(app["role"]) if app else None
 
 
+def _notify_relay_allowlist() -> None:
+  from vamos.vamosd import relay
+  relay.notify_allowlist()
+
+
 def save_authorized_apps(apps: dict[str, dict[str, str | int]]) -> None:
   # Programs read this file to encrypt data for the paired apps.
   atomic_write(AUTHORIZED_APPS_PATH, json.dumps(apps, separators=(",", ":")).encode(), 0o644)
+  _notify_relay_allowlist()
 
 
 @contextmanager
@@ -208,6 +214,7 @@ def pairing_url(recipient: str, role: str) -> str:
   if role not in ROLES:
     raise ValueError("Invalid role")
   token = sign_jwt({"type": "pair", "to": recipient, "role": role, "jti": pairing_invitation.issue(recipient, PAIR_TOKEN_SECONDS)}, PAIR_TOKEN_SECONDS)
+  _notify_relay_allowlist()
   return f"https://app.asius.ai/pair#token={token}"
 
 
@@ -225,6 +232,7 @@ def verify_pair_token(token: str | None, recipient: str) -> str | None:
     role = verified.get("role")
     if (verified.get("type") == "pair" and verified.get("to") == recipient and role in ROLES and
         pairing_invitation.consume(verified.get("jti"), recipient)):
+      _notify_relay_allowlist()
       return role
     return None
   except Exception:

@@ -773,5 +773,65 @@ class JournalctlShimTest(unittest.TestCase):
       self.assertEqual(lines[1]["MESSAGE"], "clean line")
 
 
+class RelayRoomAllowlistTest(unittest.TestCase):
+  def test_allowlist_push_storage_pair_response_and_clear(self):
+    from vamos.vamosd.pqc import RootIdentity
+    from vamos.vamosd.relay_room import RelayRoom
+    from vamos.vamosd.session import SecureSession
+
+    owner_id = RootIdentity.generate()
+    app_id = RootIdentity.generate()
+    storage_id = RootIdentity.generate()
+    peers: dict[str, dict] = {app_id.identity(): {"publicKey": app_id.identity(), "role": "write"}}
+    admissions = {"ab" * 32}
+    dispatched = []
+    removed = []
+
+    room = RelayRoom(
+      owner_id,
+      lambda: dict(peers),
+      lambda adm: adm in admissions,
+      lambda conn, peer, body, sid: dispatched.append((conn, peer, body, sid)),
+      on_remove=removed.append,
+      admissions=lambda: frozenset(admissions),
+    )
+
+    first = json.loads(room.next_message())
+    self.assertEqual(first["type"], "allowlist")
+    self.assertEqual(first["peers"], [app_id.identity()])
+    self.assertEqual(first["admissions"], ["ab" * 32])
+    # No duplicate allowlist message while unchanged.
+    self.assertIsNone(room.next_message())
+
+    # Invited storage-only app completes X-Wing handshake and receives pair-response, then is removed.
+    room.receive({"type": "join", "connection": "c1", "from": storage_id.identity(), "admission": "ab" * 32})
+    admit = json.loads(room.next_message())
+    self.assertEqual(admit["type"], "admit")
+    client = SecureSession(storage_id, "web")
+    hello = client.begin(owner_id.identity())
+    room.receive({"type": "peer", "connection": "c1", "from": storage_id.identity(), "to": owner_id.identity(), "payload": json.dumps(hello)})
+    welcome_msg = json.loads(room.next_message())
+    self.assertEqual(welcome_msg["type"], "peer")
+    client.receive(json.loads(welcome_msg["payload"]))
+    pair_req = client.encrypt(owner_id.identity(), json.dumps({"type": "pair-request"}))
+    room.receive({"type": "peer", "connection": "c1", "from": storage_id.identity(), "to": owner_id.identity(), "payload": json.dumps(pair_req)})
+    self.assertEqual(len(dispatched), 1)
+    conn, peer, _body, sid = dispatched[0]
+    self.assertEqual((conn, peer), ("c1", storage_id.identity()))
+
+    room.send(conn, {"type": "pair-response", "role": "storage"}, sid, pairing=True)
+    reply = json.loads(room.next_message())
+    self.assertEqual(reply["type"], "peer")
+    decrypted = json.loads(client.receive(json.loads(reply["payload"]))["text"])
+    self.assertEqual(decrypted, {"type": "pair-response", "role": "storage"})
+    self.assertEqual(removed, ["c1"])
+    remove_msg = json.loads(room.next_message())
+    self.assertEqual(remove_msg["type"], "remove")
+
+    # Clearing the room leaves has_subscribers() safe.
+    room.clear()
+    self.assertFalse(room.has_subscribers())
+
+
 if __name__ == "__main__":
   unittest.main()
