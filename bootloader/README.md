@@ -161,15 +161,17 @@ After it sees the host, a started probe handles no more USB events. The host ret
 storage and the boot files load; a second stall gave back a stale ep0 request in DWC3 (`list_del` of NULL,
 `Synchronous Abort`). The CPU reset after it is a PMIC hard reset.
 
-The bench `c75af62d` holds the power key (KPDPWR, `PON_RT_STS` 0x1310 = 0x90, also with openpilot stopped).
-XBL arms the KPDPWR S2 reset at each boot, also after a warm reset. The PMIC then resets the board about 13 s
-after XBL (`PM: Reset by PWR key S2`), and hardware EDL after about 14 s (`PM: xVdd reset. keypad S3`).
-Linux turns these resets off at start (kernel patch 0059). U-Boot and EDL keep them, also after `reboot-edl`.
-The PC enumerates EDL about 7 to 9 s after XBL, so a session has about 3 s: enough for `dragon.py normal`
-(start it when `lsusb -d 05c6:9008` succeeds), not for `vamos flash`. On the bench, install builds with
-`vamos-update local` and use `factory-reset` for a new-device state, or write in sessions shorter than the limit.
-U-Boot cannot turn the reset off itself: its SPMI write at EL1 under the hypervisor resets the board (tested again
-2026-12-16: the board resets before the U-Boot banner).
+The PMIC reads the Dragon power key as asserted (KPDPWR, `PON_RT_STS` 0x1310 = 0x90, nobody presses it).
+XBL arms the KPDPWR S2 reset at each boot, warm or cold, and the PMIC then resets the board about 13 s after XBL
+(`PM: Reset by PWR key S2`); the S3 reset (`PM: xVdd reset. keypad S3`) also has KPDPWR as its source.
+Linux removes KPDPWR from both (kernel patch 0059). U-Boot does the same in `sllaunch` (normal boot) and in `edl`,
+which runs Secure Launch first. EDL then stays up for a full Firehose flash.
+Rules, all measured on `c75af62d`:
+- SPMI writes need EL2. At EL1 under the hypervisor a write never completes.
+- Without waits, the writes reset the board (in `sllaunch`) or the EDL reset ended in `keypad S3`. The code waits
+  20 ms after Secure Launch, 1 ms after each PON write, and 20 ms after the last one. Which wait is needed is not tested.
+- `S3_DBC_CTL` (0x875) keeps its other bits: read it before the unlock (a read after the unlock returns 0, and
+  0x07 instead of 0x0f fires S3 at once). Each protected write takes its own unlock (0xa5 to 0x8d0).
 
 To boot Linux while leaving the PC cable attached, use `./dragon.py normal`
 from EDL, or `./dragon.py normal --storage ufs` for a UFS module. The command
