@@ -292,7 +292,8 @@ Limits:
 ## Programs and builds
 
 VamOS never uses the cameras or the Panda. A program brings its own camera, model, and DSP code.
-tinygrad's Qualcomm GPU backend (`QCOM`) and Chestnut (`USB+AMD:LLVM`) remain available.
+tinygrad's Qualcomm GPU backend (`QCOM`, MSM interface) remains available.
+The image has no AMD GPU firmware: a program that uses a Chestnut (`USB+AMD:LLVM`) brings its own.
 The image does not include QNN, QAIRT, ONNX Runtime, or the FastRPC userspace libraries.
 The pinned ADSP and CDSP firmware is necessary for board initialization and audio.
 

@@ -72,10 +72,6 @@ RUN cd /tmp/vamos/uv && \
     python -c 'import acados, capnproto, certifi, dbus_fast, ffmpeg, json11, libdatachannel, ncurses, PIL, pip, zstd' && \
     python -c 'import setuptools, eigen, libusb_package, nanobind, sympy, usb1; from Crypto.Cipher import AES'
 
-# Install the firmware with the VamOS-owned manifest and verify every blob.
-COPY ./userspace/install_amd_firmware.py ./userspace/amd-firmware-sha256.json /tmp/vamos/
-RUN python /tmp/vamos/install_amd_firmware.py
-
 # Install AIC8800 USB WiFi/BT firmware.
 COPY ./kernel/firmware/aic8800_fw/USB /lib/firmware/aic8800_fw/USB
 RUN ln -sf aic8800_fw/USB/aic8800D80 /lib/firmware/aic8800D80
