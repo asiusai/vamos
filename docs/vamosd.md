@@ -112,7 +112,7 @@ Agent methods:
 
 All other methods go to the stack that registered them, unchanged (for example `getParams(names)`, `setParams(params)`). Without one, `vamosd` returns error `-32601`.
 
-OS update state (live state `osUpdate`): `{"state", "phase", "progress", "version", "error"}` from `vamos-update`. `state` is `writing`, `verified`, `ready`, or `failed`.
+OS update state (live state `osUpdate`): `{"state", "phase", "progress", "version", "error"}` from `vamos-update`. `state` is `writing` (installing into the inactive slot), `verified` (installed, not active), `ready` (starts at the next restart), `committed` (the trial boot was healthy; this is the running system), or `failed`. Apps show no update line for `committed`.
 
 Network state: `{"networkType": "wifi"|"ethernet"|"none", "metered": "metered"|"unmetered"|"default", "wifi": {"ssid", "status": "connected"|"connecting"|"disconnected"}, "networks": [{"ssid", "strength", "secured", "saved", "connected", "connecting", "passwordRequired"}], "operation": {"action", "ssid", "state": "idle"|"running"|"succeeded"|"failed", "error", "updatedAt"}, "localIp", "localIps": [{"interface", "address"}]}`.
 
