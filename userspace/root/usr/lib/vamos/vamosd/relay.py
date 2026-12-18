@@ -23,7 +23,10 @@ from vamos.vamosd.remote_ssh import RemoteSsh, allowed_keys
 from vamos.vamosd.settings import Settings
 from vamos.vamosd.terminal import TerminalManager
 
-RECONNECT_TIMEOUT_S = 70
+# TCP_USER_TIMEOUT finds a dead TCP connection. These find a relay that still acknowledges TCP but sends
+# no WebSocket frames (Four, 2026-12-18): reconnect after 30 s without a pong, three pings.
+PING_INTERVAL_S = 10
+RECONNECT_TIMEOUT_S = 30
 WS_FRAME_SIZE = 4096
 
 relay_room: RelayRoom | None = None
@@ -128,7 +131,7 @@ def ws_recv(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> No
     try:
       # Cloudflare's hibernating relay answers control pings without an object timer.
       now = time.monotonic()
-      if now - last_ping_sent >= 25:
+      if now - last_ping_sent >= PING_INTERVAL_S:
         with io:
           ws.ping()
         last_ping_sent = now
