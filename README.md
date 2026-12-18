@@ -315,7 +315,7 @@ unchanged, but updates write and verify only the image bytes. EROFS payloads
 transfer without another compression layer. Local update manifests reuse the
 host's image hashes; the device checks them during writing and from storage.
 The default uses Zstandard level 9, 64 KiB clusters and tail packing: mkfs.erofs then uses all CPUs (1 minute in place of 6).
-Release builds set `VAMOS_EROFS_COMPRESSION=zstd,19`: 5 % smaller, 13 minutes on the release runner.
+Release builds set `VAMOS_EROFS_COMPRESSION=zstd,19`: about 5 % smaller, slower to compress.
 Deduplication and fragments save 4 to 13 % more, but make mkfs.erofs single-threaded (17 to 22 minutes at level 15).
 For compression experiments, set `VAMOS_EROFS_COMPRESSION=lz4hc,12` or
 `VAMOS_EROFS_COMPRESSION=lzma,6` when running `./vamos build system`.
@@ -440,31 +440,12 @@ Versioned OTA manifests live at `vamos/releases/<version>/vamos.json`; the stabl
 Programs (such as openpilot) pin their required VamOS release manifest in their own repository.
 Devices with the retired signing key need an explicit trust-key update or a factory flash.
 
-The `build and publish vamOS images` workflow runs when `master` is promoted to `release`.
-Use `git push origin master:release` from the reviewed source checkout. Manual runs also require the `release` branch.
-Select `ota_only` in a manual run to publish a signed update without a factory image.
-Increment `userspace/root/VERSION` before each new release. Existing version tags must match the exact source commit.
-It builds the kernel, system image, and ESP on ARM64.
-Full VamOS releases publish one factory image with blank userdata.
-Git and LFS integrity checks reject incomplete VamOS checkouts. Factory images retain signed manifests and content checksums.
-It adds deltas from the live release (`--delta-from`, pinned HDiffPatch from `tools/build/hdiffpatch.sh`).
+Releases are built and published from a clean operator checkout on the release workstation (not GitHub Actions).
+Increment `userspace/root/VERSION` before each new release. Existing `vamos-v<version>` tags must match the exact source commit.
+A release checks Git cleanliness and Git LFS integrity, builds the kernel, system image (`VAMOS_EROFS_COMPRESSION=zstd,19`), ESP, and (unless OTA-only) one UFS factory image with blank userdata.
+It adds a system-image delta from the previous release (`--delta-from`, pinned HDiffPatch from `tools/build/hdiffpatch.sh`).
 A delta larger than 70 % of the full image is not published.
-It signs the OTA manifest and any factory manifest, then uploads objects to R2.
-Factory manifests use `vamos/releases/<VERSION>/flash-ufs.json`. The signed `vamos.json` and
-`vamos.json.sig` are retained both as a 90-day workflow artifact and as durable
-assets on the matching GitHub source release.
-
-Configure these secrets in the `vamos-release` environment:
-
-- `R2_ACCESS_KEY_ID`
-- `R2_SECRET_ACCESS_KEY`
-- `VAMOS_UPDATE_SIGNING_KEY`
-
-Set `R2_ACCOUNT_ID` and `R2_BUCKET` as environment variables. The upload credential needs object access only to `asius-vamos`.
-Bucket CORS is managed separately. Each successful release updates the stable R2 manifest after its versioned objects are uploaded.
-
-Set `VAMOS_PUBLIC_URL` to the public R2 custom-domain origin, currently
-`https://dist.asius.ai`.
+It signs `vamos.json` (and `flash-ufs.json` for full releases) with ML-DSA-65, uploads referenced content-addressed objects to R2 (`asius-vamos`), uploads the versioned manifests under `vamos/releases/<version>/`, updates the stable `vamos/flash-ufs.json` (and `.sig`) last, and attaches the signed manifests to the matching `vamos-v<version>` GitHub release.
 
 ## Kernel Patches
 
