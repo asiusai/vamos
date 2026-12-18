@@ -9,12 +9,13 @@ GROUP=/sys/fs/cgroup/stack
 mkdir -p "$GROUP"
 
 kill_stack() {
-  if [ -s "$GROUP/cgroup.procs" ]; then
-    while read -r pid; do
+  procs=$(cat "$GROUP/cgroup.procs" 2>/dev/null || true)
+  if [ -n "$procs" ]; then
+    for pid in $procs; do
       kill -TERM "$pid" 2>/dev/null || true
-    done < "$GROUP/cgroup.procs"
+    done
     for _ in $(seq 1 30); do
-      [ ! -s "$GROUP/cgroup.procs" ] && return 0
+      [ -z "$(cat "$GROUP/cgroup.procs" 2>/dev/null)" ] && return 0
       sleep 0.1
     done
   fi
@@ -61,7 +62,7 @@ else
 fi
 
 for _ in $(seq 1 10); do
-  [ -s "$GROUP/cgroup.procs" ] && break
+  [ -n "$(cat "$GROUP/cgroup.procs" 2>/dev/null)" ] && break
   sleep 0.2
 done
 
