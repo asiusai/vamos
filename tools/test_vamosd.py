@@ -1260,6 +1260,8 @@ class SecurityHardeningTest(unittest.TestCase):
     from vamos.vamosd import pairing_confirmation
     vamos_root = Path(__file__).resolve().parents[1] / "userspace/root"
     self.assertIn("ControllerMode = le", (vamos_root / "etc/bluetooth/main.conf").read_text())
+    self.assertIn("wifi.powersave=2", (vamos_root / "etc/NetworkManager/NetworkManager.conf").read_text())
+    self.assertIn("options aic8800_fdrv ps_on=0", (vamos_root / "etc/modprobe.d/aic8800.conf").read_text())
     self.assertIn("X11Forwarding no", (vamos_root / "etc/ssh/sshd_config").read_text())
     self.assertNotIn("X11Forwarding yes", (vamos_root / "etc/ssh/sshd_config").read_text())
     ssh_script = (vamos_root / "usr/lib/vamos/set_ssh.sh").read_text()
@@ -1273,6 +1275,95 @@ class SecurityHardeningTest(unittest.TestCase):
     self.assertFalse(hasattr(pairing_confirmation, "send_ui_response"))
     self.assertFalse(hasattr(pairing_confirmation.Confirmation, "screen"))
     self.assertFalse(hasattr(pairing_invitation, "invalidate"))
+
+
+class RelaySocketTest(unittest.TestCase):
+  def test_keepalive_sets_dscp_for_ipv4_ipv6_and_ignores_oserror(self):
+    from vamos.vamosd import relay
+
+    for family, expected_opt in ((socket.AF_INET, (socket.IPPROTO_IP, socket.IP_TOS, relay.RELAY_DSCP_TOS)),
+                                 (socket.AF_INET6, (socket.IPPROTO_IPV6, socket.IPV6_TCLASS, relay.RELAY_DSCP_TOS))):
+      calls = []
+
+      class FakeSock:
+        def __init__(self, fam):
+          self.family = fam
+
+        def setsockopt(self, level, optname, value):
+          calls.append((level, optname, value))
+
+      relay.keepalive(mock.Mock(sock=FakeSock(family)))
+      self.assertIn(expected_opt, calls)
+
+    # OSError when setting DSCP/TOS must not break keepalive setup.
+    class RejectTosSock:
+      family = socket.AF_INET
+
+      def setsockopt(self, level, optname, value):
+        if level == socket.IPPROTO_IP and optname == socket.IP_TOS:
+          raise OSError("not supported")
+
+    relay.keepalive(mock.Mock(sock=RejectTosSock()))
+
+  def test_ws_recv_does_not_touch_socket_after_ws_send_timeout(self):
+    from vamos.vamosd import relay
+
+    end_event = threading.Event()
+    io = threading.Lock()
+    in_send = threading.Event()
+    allow_send_fail = threading.Event()
+    recv_called = False
+    ping_called = False
+
+    class FakeRoom:
+      def __init__(self):
+        self.wakeup = threading.Event()
+        self._sent = False
+
+      def next_message(self):
+        if not self._sent:
+          self._sent = True
+          return "hello"
+        return None
+
+    class FakeWs:
+      sock = object()
+
+      def send_frame(self, frame):
+        in_send.set()
+        allow_send_fail.wait(2.0)
+        raise TimeoutError(110, "Connection timed out")
+
+      def ping(self):
+        nonlocal ping_called
+        ping_called = True
+        raise AssertionError("ws_recv must not call ws.ping() after ws_send fails")
+
+      def recv_data(self, control_frame=True):
+        nonlocal recv_called
+        recv_called = True
+        raise AssertionError("ws_recv must not call ws.recv_data() after ws_send fails")
+
+    logged = []
+    fake_ws = FakeWs()
+    with mock.patch.object(relay, "relay_room", FakeRoom()), \
+         mock.patch.object(relay, "readable", return_value=True), \
+         mock.patch.object(relay.log, "exception", side_effect=logged.append):
+      send_thread = threading.Thread(target=relay.ws_send, args=(fake_ws, end_event, io))
+      recv_thread = threading.Thread(target=relay.ws_recv, args=(fake_ws, end_event, io))
+      send_thread.start()
+      self.assertTrue(in_send.wait(2.0))
+      # Start ws_recv while ws_send holds `io` so ws_recv blocks right on `with io:`.
+      recv_thread.start()
+      time.sleep(0.05)
+      allow_send_fail.set()
+      send_thread.join(2.0)
+      recv_thread.join(2.0)
+
+    self.assertTrue(end_event.is_set())
+    self.assertFalse(ping_called)
+    self.assertFalse(recv_called)
+    self.assertEqual(logged, ["relayd.ws_send.exception"])
 
 
 if __name__ == "__main__":

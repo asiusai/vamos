@@ -28,6 +28,7 @@ from vamos.vamosd.terminal import TerminalManager
 PING_INTERVAL_S = 10
 RECONNECT_TIMEOUT_S = 30
 WS_FRAME_SIZE = 4096
+RELAY_DSCP_TOS = 0xb8  # DSCP EF (46): prioritize relay control traffic over bulk video and uploads.
 
 relay_room: RelayRoom | None = None
 
@@ -58,6 +59,13 @@ def keepalive(ws: WebSocket) -> None:
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 7)
   sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 7)
   sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 2)
+  try:
+    if sock.family == socket.AF_INET:
+      sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, RELAY_DSCP_TOS)
+    elif sock.family == socket.AF_INET6:
+      sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_TCLASS, RELAY_DSCP_TOS)
+  except OSError:
+    pass
 
 
 def handle_rpc(sender: str, body: dict, connection: str, sid: str) -> None:
@@ -133,15 +141,37 @@ def ws_recv(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> No
       now = time.monotonic()
       if now - last_ping_sent >= PING_INTERVAL_S:
         with io:
-          ws.ping()
+          if end_event.is_set():
+            break
+          try:
+            ws.ping()
+          except WebSocketTimeoutException:
+            raise
+          except Exception:
+            if not end_event.is_set():
+              log.exception("relayd.ws_recv.exception")
+              end_event.set()
+            break
         last_ping_sent = now
       if not readable(ws, 1.0):
+        if end_event.is_set():
+          break
         if time.monotonic() - last_ping > RECONNECT_TIMEOUT_S:
           log.event("relayd.ws_recv.timeout")
           end_event.set()
         continue
       with io:
-        opcode, data = ws.recv_data(control_frame=True)
+        if end_event.is_set():
+          break
+        try:
+          opcode, data = ws.recv_data(control_frame=True)
+        except WebSocketTimeoutException:
+          raise
+        except Exception:
+          if not end_event.is_set():
+            log.exception("relayd.ws_recv.exception")
+            end_event.set()
+          break
       if opcode == ABNF.OPCODE_TEXT:
         message = json.loads(data.decode("utf-8"))
         if relay_room is not None:
@@ -156,12 +186,15 @@ def ws_recv(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> No
         log.event("relayd.ws_recv.closed", code=code, reason=data[2:].decode("utf-8", "replace"))
         end_event.set()
     except WebSocketTimeoutException:
+      if end_event.is_set():
+        break
       if time.monotonic() - last_ping > RECONNECT_TIMEOUT_S:
         log.exception("relayd.ws_recv.timeout")
         end_event.set()
     except Exception:
-      log.exception("relayd.ws_recv.exception")
-      end_event.set()
+      if not end_event.is_set():
+        log.exception("relayd.ws_recv.exception")
+        end_event.set()
 
 
 def ws_send(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> None:
@@ -182,10 +215,19 @@ def ws_send(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> No
         opcode = ABNF.OPCODE_TEXT if i == 0 else ABNF.OPCODE_CONT
         # Lock each frame: the receiver can read between the frames of a large message.
         with io:
-          ws.send_frame(ABNF.create_frame(frame, opcode, last))
+          if end_event.is_set():
+            return
+          try:
+            ws.send_frame(ABNF.create_frame(frame, opcode, last))
+          except Exception:
+            if not end_event.is_set():
+              log.exception("relayd.ws_send.exception")
+              end_event.set()
+            return
     except Exception:
-      log.exception("relayd.ws_send.exception")
-      end_event.set()
+      if not end_event.is_set():
+        log.exception("relayd.ws_send.exception")
+        end_event.set()
 
 
 def live_state_handler(end_event: threading.Event) -> None:
