@@ -58,6 +58,14 @@ STARTUP_RETRY_SECONDS = 0.2
 REGISTER_RETRY_SECONDS = 3.
 NETWORK_ONLY_METHODS = {"startStream"}
 
+
+def _bluetooth_blocked(body: dict[str, Any]) -> bool:
+  if body.get("method") not in NETWORK_ONLY_METHODS:
+    return False
+  # Local hotspot streams carry a lease and signal over Bluetooth.
+  params = body.get("params")
+  return not (body.get("method") == "startStream" and isinstance(params, dict) and isinstance(params.get("lease"), str) and bool(params["lease"]))
+
 BLE_SERVICE_UUID = "84a48ccf-5c26-56f7-91b8-5c39abd40cb9"
 BLE_PAIRING_UUID = "49898f6f-f19b-51a5-bbf6-9e41be3161a9"
 BLE_RX_UUID = "756e901e-4d8e-53ca-a196-41927498a27d"
@@ -489,7 +497,7 @@ class BlePeerEngine:
     async def respond(response):
       await self.send_body(sender, response, expected_sid=sid)
 
-    if body.get("method") in NETWORK_ONLY_METHODS:
+    if _bluetooth_blocked(body):
       await respond({"jsonrpc": "2.0", "id": body.get("id"),
                                     "error": {"code": -32000, "message": "Live video requires a network connection"}})
       return

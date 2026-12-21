@@ -607,6 +607,14 @@ class ProgramProtocolTest(unittest.TestCase):
 
 
 class FramingTest(unittest.TestCase):
+  def test_bluetooth_blocks_internet_stream_but_allows_leased_local_stream(self):
+    from vamos.vamosd.bluetoothd import _bluetooth_blocked
+    self.assertTrue(_bluetooth_blocked({"method": "startStream", "params": {"sdp": "v=0", "cameras": ["road"]}}))
+    self.assertTrue(_bluetooth_blocked({"method": "startStream", "params": {"sdp": "v=0", "lease": ""}}))
+    self.assertTrue(_bluetooth_blocked({"method": "startStream", "params": {"sdp": "v=0", "lease": None}}))
+    self.assertFalse(_bluetooth_blocked({"method": "startStream", "params": {"sdp": "v=0", "lease": "a" * 48}}))
+    self.assertFalse(_bluetooth_blocked({"method": "startLocalVideo"}))
+
   def test_interleaved_messages_reassemble(self):
     from vamos.vamosd.bluetoothd import FrameAssembler, FrameError, encode_frames
     first, second = encode_frames(b"a" * 400, 180), encode_frames(b"b" * 300, 180)
