@@ -199,7 +199,7 @@ The agent publishes one snapshot per subscriber interval (0.2 s). Agent keys: `b
 ## Install flow
 
 1. No `/data/launch.sh`: service `stack` waits. The app calls `installStack`.
-2. `vamosd` clones `git clone --depth 1 --recurse-submodules --shallow-submodules [-b <branch>] <url> /data/<repo name>` as user `stack`. All stack files belong to `stack`.
+2. `vamosd` clones `git clone --depth 1 --recurse-submodules --shallow-submodules [-b <branch>] <url>` into a staging folder as user `stack`, checks `launch.sh`, deletes any leftover `/data/<repo name>` (using `/usr/lib/vamos/stack-remove` if owned by another user), and moves the clone into `/data/<repo name>`. All stack files belong to `stack`.
 3. No `launch.sh` in the clone root: `vamosd` deletes the clone and returns an error.
 4. `vamosd` copies `launch.sh` to `/data/launch.sh` (mode `0755`), writes `stack.json`, and starts `stack`.
 5. `uninstallStack` stops `stack`, deletes `/data/<repo name>`, `/data/launch.sh`, and `stack.json`.

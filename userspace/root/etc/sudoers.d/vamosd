@@ -12,4 +12,5 @@ vamosd ALL=(root) NOPASSWD: \
   /usr/bin/nmcli, \
   /usr/bin/vamos-wifi, \
   /usr/bin/touch /data/__system_reset__, \
+  /usr/lib/vamos/stack-remove ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$, \
   /usr/local/sbin/reboot ""

@@ -725,9 +725,66 @@ class StackTest(unittest.TestCase):
     self.assertFalse((self.data / "launch.sh").exists())
     self.assertIsNone(stack.installed())
 
+  def test_install_replaces_leftover_target_folder(self):
+    leftover = self.data / "openpilot"
+    (leftover / "nested").mkdir(parents=True)
+    (leftover / "nested/stale").write_text("old")
+    record = stack.install(self.repository("openpilot", launch=True), "main")
+    self.assertEqual(record["path"], str(leftover))
+    self.assertFalse((leftover / "nested/stale").exists())
+    self.assertEqual((leftover / "README").read_text(), "x")
+    self.assertTrue((self.data / "launch.sh").is_file())
+
+  def test_failed_install_preserves_existing_folder(self):
+    leftover = self.data / "tool"
+    leftover.mkdir()
+    (leftover / "keep").write_text("yes")
+    with self.assertRaisesRegex(RuntimeError, "no launch.sh"):
+      stack.install(self.repository("tool", launch=False))
+    self.assertEqual((leftover / "keep").read_text(), "yes")
+    self.assertFalse((self.data / ".install-tool").exists())
+
+  def test_install_falls_back_to_root_helper_when_stack_cannot_remove(self):
+    from vamos import stack_remove
+    leftover = self.data / "openpilot"
+    leftover.mkdir()
+    (leftover / "owned-by-vamos").write_text("old")
+    real_as_stack = stack._as_stack
+    fallback_calls = []
+
+    def fake_as_stack(*command: str, timeout: float = 600):
+      if command[:2] == ("rm", "-rf") and str(leftover) in command:
+        return subprocess.CompletedProcess(command, 1, "", "rm: cannot remove: Permission denied")
+      return real_as_stack(*command, timeout=timeout)
+
+    def fake_root_remove(name: str):
+      fallback_calls.append(name)
+      stack_remove.remove_stack_entry(name, data=self.data)
+      return subprocess.CompletedProcess(["stack-remove", name], 0, "", "")
+
+    with mock.patch.object(stack, "_as_stack", fake_as_stack), mock.patch.object(stack, "_as_root_remove", fake_root_remove):
+      record = stack.install(self.repository("openpilot", launch=True), "main")
+    self.assertEqual(fallback_calls, ["openpilot"])
+    self.assertEqual(record["path"], str(leftover))
+    self.assertFalse((leftover / "owned-by-vamos").exists())
+
+  def test_stack_remove_rejects_reserved_and_does_not_follow_symlinks(self):
+    from vamos import stack_remove
+    outside = Path(tempfile.mkdtemp(prefix="outside.", dir=ROOT))
+    (outside / "precious").write_text("keep")
+    link = self.data / "openpilot"
+    link.symlink_to(outside)
+    self.assertTrue(stack_remove.remove_stack_entry("openpilot", data=self.data))
+    self.assertFalse(link.is_symlink())
+    self.assertEqual((outside / "precious").read_text(), "keep")
+    self.assertFalse(stack_remove.remove_stack_entry("openpilot", data=self.data))
+    for bad in ("vamos", "vamos-root", "vamos-update", "etc", "home", "bluetooth", "ssh", "media", "params", "launch.sh", ".hidden", "../x", "a/b"):
+      with self.assertRaises(ValueError, msg=bad):
+        stack_remove.remove_stack_entry(bad, data=self.data)
+
   def test_names(self):
     self.assertEqual(stack.repo_name("https://github.com/asiusai/openpilot.git"), "openpilot")
-    for name in ("https://x/vamos", "https://x/media", "https://x/.hidden"):
+    for name in ("https://x/vamos", "https://x/vamos-root", "https://x/bluetooth", "https://x/media", "https://x/.hidden"):
       with self.assertRaises(ValueError):
         stack.repo_name(name)
 

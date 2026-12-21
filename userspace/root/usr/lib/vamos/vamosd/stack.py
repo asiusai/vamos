@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from vamos.stack_remove import NAME, RESERVED, is_valid_stack_name
 from vamos.vamosd.log import log
 from vamos.vamosd.program import program
 from vamos.vamosd.settings import DATA_ROOT, atomic_write
@@ -19,10 +20,7 @@ STACK_PATH = DATA_ROOT / "stack.json"
 CLONE_TIMEOUT_S = 30 * 60
 # The stack owns its files: vamosd creates and removes them as user stack (/etc/sudoers.d/vamosd).
 AS_STACK = ["sudo", "-n", "-H", "-u", "stack"]
-NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
-# Folders in /data that belong to VamOS or its services.
-RESERVED = {"vamos", "media", "tmp", "etc", "vamos-update", "persist", "lost+found", "params", "home", "launch.sh"}
 
 _lock = threading.Lock()
 _install: dict[str, Any] = {"state": "idle"}
@@ -39,7 +37,7 @@ def _normalize_url(url: str) -> str:
 
 def repo_name(url: str) -> str:
   name = url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
-  if not NAME.fullmatch(name) or name in RESERVED or name.startswith("."):
+  if not is_valid_stack_name(name):
     raise ValueError(f"The repository name {name!r} cannot be used as a folder in /data")
   return name
 
@@ -94,6 +92,24 @@ def _remove(*paths: Path) -> None:
     raise RuntimeError("Cannot remove the stack files: " + result.stderr.strip()[-300:])
 
 
+def _as_root_remove(name: str) -> subprocess.CompletedProcess:
+  return subprocess.run(["sudo", "-n", "/usr/lib/vamos/stack-remove", name], capture_output=True, text=True, timeout=600)
+
+
+def _remove_stack_dir(path: Path) -> None:
+  if not path.exists() and not path.is_symlink():
+    return
+  result = _as_stack("rm", "-rf", "--one-file-system", "--", str(path))
+  if result.returncode == 0 and not path.exists() and not path.is_symlink():
+    return
+  if path.parent == DATA and is_valid_stack_name(path.name):
+    fallback = _as_root_remove(path.name)
+    if fallback.returncode == 0 and not path.exists() and not path.is_symlink():
+      return
+    raise RuntimeError("Cannot remove the old stack folder: " + (fallback.stderr.strip() or result.stderr.strip())[-300:])
+  raise RuntimeError("Cannot remove the stack files: " + result.stderr.strip()[-300:])
+
+
 def _set_install(**values: Any) -> None:
   with _lock:
     _install.clear()
@@ -117,8 +133,6 @@ def install(url: str, branch: str | None = None) -> dict[str, Any]:
   target = DATA / name
   staging = DATA / f".install-{name}"
   try:
-    if target.exists():
-      raise RuntimeError(f"/data/{name} already exists. Remove it or uninstall the old stack first.")
     _remove(staging)
     command = ["env", "GIT_TERMINAL_PROMPT=0", "git", "clone", "--depth", "1", "--recurse-submodules", "--shallow-submodules"]
     if branch is not None:
@@ -129,6 +143,9 @@ def install(url: str, branch: str | None = None) -> dict[str, Any]:
     launch = staging / "launch.sh"
     if not launch.is_file() or launch.is_symlink():
       raise RuntimeError("The repository has no launch.sh in its root folder")
+    if target.exists() or target.is_symlink():
+      log.event("agent.stack.removing_existing", path=str(target))
+      _remove_stack_dir(target)
     for step in (("mv", "-T", "--", str(staging), str(target)), ("install", "-m", "0755", "--", str(target / "launch.sh"), str(LAUNCH))):
       result = _as_stack(*step)
       if result.returncode != 0:
@@ -157,8 +174,8 @@ def uninstall() -> dict[str, Any]:
   removed = None
   if record is not None:
     path = Path(str(record.get("path", "")))
-    if path.parent == DATA and NAME.fullmatch(path.name) and path.name not in RESERVED and path.is_dir():
-      _remove(path)
+    if path.parent == DATA and is_valid_stack_name(path.name) and (path.exists() or path.is_symlink()):
+      _remove_stack_dir(path)
       removed = str(path)
   STACK_PATH.unlink(missing_ok=True)
   _set_install(state="idle")
