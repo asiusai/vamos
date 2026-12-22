@@ -1,7 +1,7 @@
 """Remove a non-reserved stack entry in /data on behalf of vamosd (docs/vamosd.md).
 
 Runs as root via /etc/sudoers.d/vamosd so installStack and uninstallStack can replace or remove
-leftover stack folders owned by another user (such as pre-18.18 installs owned by vamos) inside
+leftover stack folders owned by another user (such as root-owned or legacy UID 1010 folders) inside
 sticky /data. Never follows symlinks, never crosses filesystem boundaries, and rejects reserved
 VamOS and user-data paths.
 """
@@ -17,12 +17,8 @@ DATA = Path("/data")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 # Folders in /data that belong to VamOS, its services, or persistent user data.
 RESERVED = frozenset({
-  "bluetooth",
-  "chrony",
-  "etc",
   "github-runner",
   "gnss",
-  "home",
   "launch.sh",
   "log",
   "lost+found",
@@ -39,7 +35,7 @@ RESERVED = frozenset({
 
 
 def is_valid_stack_name(name: str) -> bool:
-  return bool(NAME.fullmatch(name)) and name not in RESERVED and not name.startswith("vamos-")
+  return bool(NAME.fullmatch(name)) and name not in RESERVED
 
 
 def _rmtree_one_fs(parent_fd: int, name: str, root_dev: int) -> None:

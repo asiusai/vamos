@@ -7,22 +7,20 @@ It contains no stack. The user installs a stack from the app.
 
 | User | UID | Runs | Privileges |
 | --- | --- | --- | --- |
-| `vamos` | 1000 | SSH, USB NCM and UART login, app terminal, tmux server of `stack` | The owner. Passwordless sudo (`/etc/sudoers.d/vamos`). |
+| `vamos` | 1000 | SSH, USB NCM and UART login, app terminal, installed stack (service `stack` and tmux session `stack`) | The owner. Hardware groups `wheel`, `video`, `audio`, `disk`, `dialout`, `gpio`, `gpu`, `bluetooth`. Passwordless sudo (`/etc/sudoers.d/vamos`). |
 | `vamosd` | 1020 | `vamosd` | Reads the device root secret. Sudo allowlist `/etc/sudoers.d/vamosd`. |
-| `stack` | 1010 | The installed stack (service `stack`) | Groups `video`, `audio`, `dialout`, `gpio`, `gpu`. No capabilities. Sudo allowlist `/etc/sudoers.d/stack`. |
 
-- The stack never reads `/persist/asius/identity.seed` (owner `vamosd`, `0400`, directory `0700`). It asks `vamosd` for signatures ([`vamosd`](vamosd.md#device-keys)).
-- The stack has no general sudo and no capabilities. It is not in `wheel`, `disk`, or `bluetooth`. Only `wheel` members may use `su`.
-- The owner keeps full sudo. The owner never runs stack files as `vamos`: use `sudo -iu stack` or `tmux a -t stack`.
+- `/persist/asius/identity.seed` is owned by `vamosd` (`0400`, directory `0700`). Programs normally ask `vamosd` for purpose-bound signatures ([`vamosd`](vamosd.md#device-keys)).
+- The installed stack runs as `vamos` (the owner), with full sudo and hardware access. Only install stacks you trust.
 - Root SSH login is disabled. Only `vamos` may log in over SSH.
 - Default USB NCM and UART password: `vamos`. The setting `PhysicalPasswordLogin` turns it off. Password login needs a USB host address (`192.168.42.0/24`, not the device itself).
-- `passwd` changes persist across OS updates (`/data/etc/vamos-shadow`).
+- `passwd` changes persist across OS updates (`/data/vamos/etc/shadow`).
 - SSH needs a key in the setting `GithubSshKeys`. `SshEnabled` off (the default) limits SSH to USB NCM. With it on, SSH also works over the network and through the relay ([vamosd.md](vamosd.md), "Remote SSH").
 - Shared folders (`/data`, `/tmp`): the kernel blocks link, FIFO, and file planting (`fs.protected_*`) and terminal input injection (`dev.tty.legacy_tiocsti = 0`).
 
-### Stack helpers
+### VamOS helpers
 
-The stack may run only these commands with `sudo -n`:
+Stacks invoke these VamOS helpers with `sudo -n`:
 
 | Command | Effect |
 | --- | --- |
@@ -32,19 +30,16 @@ The stack may run only these commands with `sudo -n`:
 | `vamos-clock sync --source gps --unix-ms <ms> --sample-mono <s>` | GPS time. |
 | `vamos-update install /data/<path> --defer-activation`, `vamos-update activate` | Stage a signed VamOS image (18.18 or newer), then activate it. |
 | `vamos-local-video` | Local Wi-Fi hotspot lease (JSON on standard input). |
-| `vamos-stack-overlay mount <folder>\|unmount\|clean` | Update staging: OverlayFS `/data/safe_staging/merged` over `/data/<folder>`, upper `upper`, work `metadata`. All paths must belong to `stack`. |
+| `vamos-stack-overlay mount <folder>\|unmount\|clean` | Update staging: OverlayFS `/data/safe_staging/merged` over `/data/<folder>`, upper `upper`, work `metadata`. All paths must belong to `vamos`. |
 | `reboot`, `poweroff` | |
-
-Never add a helper that runs stack files or reads a stack-chosen path without verification.
 
 ## Data folder
 
-- Root owns `/data` (group `stack`, mode `1775`). The stack may add entries. The sticky bit stops it from renaming or deleting other entries.
-- VamOS folders on `/data` (`etc`, `home`, `vamos`, `vamos-*`, `bluetooth`, `chrony`, `ssh`, `github-runner`) never belong to the stack.
-  Stage 1 moves a link or a stack-owned entry with such a name to `/data/.vamos-quarantine/` and creates the folder again.
-- Stack files belong to `stack`. `vamosd` clones, installs, and removes them as `stack`.
-- The owner is not in group `stack`: create entries in `/data` with `sudo`.
-- Existing installs from before VamOS 18.18 belong to `vamos`. Reinstall the stack, or run `sudo chown -R stack:stack` on its folders (for example `/data/openpilot`, `/data/params`, `/data/media`).
+- Root owns `/data` (group `vamos`, mode `1775`). `vamos` and the installed stack may add and manage their own entries. The sticky bit stops non-root code from renaming or deleting root-owned OS folders.
+- All VamOS OS and agent state lives under `/data/vamos/` (`root:vamosd 1775`): root-owned OS folders (`root`, `etc`, `bluetooth`, `chrony`, `update`, `boot`, `boot-firmware`, `clock`, `hypervisor`, `wifi`, `power-monitor.log`, `.userdata`, `.ab-ready`, `.userdata-geometry`) plus `vamosd`-owned `settings/` (`vamosd:vamos 2750`) and `authorized-apps.json` (`0644`).
+- `/home` is an ephemeral OverlayFS over `/usr/default/home` in `/rwtmp` (reset on reboot; only `/data` persists). Client SSH keys and `known_hosts` persist in `/data/ssh`, and remote editor servers persist in `/data/tmp/vscode-server`.
+- Stack files belong to `vamos`. `vamosd` clones, installs, and removes them as `vamos`.
+- Upgrades from VamOS 18.18-18.21 automatically migrate legacy `/data/vamos-*`, `/data/etc`, `/data/bluetooth`, `/data/chrony`, `/data/vamos/stack.json`, and UID 1010 (`stack`) files during `root-init` and stage 1.
 
 ## Settings
 
@@ -64,9 +59,9 @@ VamOS has no `/data/params`.
 
 | Item | Contract |
 | --- | --- |
-| Entry point | `/data/launch.sh`, executable. `vamosd` copies it from the repository root at install. |
-| Service | runit service `stack`. Without `/data/launch.sh` it waits and polls every 2 s. |
-| Session | tmux session `stack` (server: user `vamos`); the pane runs as user `stack`, working directory `/data`. `tmux a -t stack` attaches. |
+| Entry point | `/data/launch.sh`, relative symlink to `<repo>/launch.sh` (mode `0755`), created by `vamosd` at install. If `/data/launch.sh` is absent and one valid `/data/<name>/launch.sh` exists, stage 1, service `stack`, and `vamosd` link it automatically. |
+| Service | runit service `stack`. Without an executable `/data/launch.sh` it waits and polls every 2 s. |
+| Session | tmux session `stack` (user `vamos`), working directory `/data`. `tmux a -t stack` attaches. |
 | Resources | cgroup `/sys/fs/cgroup/stack`: all CPUs, CPU weight 100, best-effort I/O 4, OOM score -500, no memory limit. |
 | Stop | `sv down stack` kills the complete cgroup. |
 | Start-up | `/usr/lib/vamos/stack-prepare` runs first: it empties `/data/tmp`. |
@@ -79,9 +74,9 @@ VamOS never uses the cameras or the Panda.
 ## Factory reset
 
 1. The agent (or `sudo /usr/lib/vamos/factory-reset`) writes `/data/__system_reset__` and reboots.
-2. `root-init` moves the old image layers out of `/data/vamos-root`. Stage 2 starts only the serial consoles while the marker exists.
+2. `root-init` moves the old image layers out of `/data/vamos/root`. Stage 2 starts only the serial consoles while the marker exists.
 3. Stage 1 runs `factory-reset --early`. It checks the marker and the userdata device, then erases `/data`.
-   It keeps the running image layer (`vamos-root`) and the A/B storage markers. It removes the marker last.
+   It keeps the running image layer (`/data/vamos/root`) and the A/B storage markers (`/data/vamos/.userdata`, `/data/vamos/.ab-ready`). It removes the marker last.
 4. After a power loss, the next boot erases again.
 
 The device identity in `/persist` stays. After the reset no program is installed.

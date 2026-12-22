@@ -138,11 +138,6 @@ if getent group bluetooth >/dev/null; then
   usermod -aG bluetooth $USERNAME
 fi
 
-# The installed stack runs as user stack: hardware groups, no sudo except
-# /etc/sudoers.d/stack. It can never read the device root secret.
-useradd -m -u 1010 -U -s /usr/bin/bash stack
-test "$(id -u stack):$(id -g stack)" = 1010:1010
-usermod -aG video,audio,dialout,gpio,gpu stack
 # vamosd runs the VamOS daemon. Only it (and root) reads /persist/asius/identity.seed.
 useradd -M -u 1020 -U -d /var/lib/vamosd -s /usr/bin/nologin vamosd
 test "$(id -u vamosd):$(id -g vamosd)" = 1020:1020
@@ -159,8 +154,6 @@ echo "vm.dirty_expire_centisecs = 200" >> /etc/sysctl.conf
 # Raise the process priority limits of the user
 echo "$USERNAME - rtprio 100" >> /etc/security/limits.conf
 echo "$USERNAME - nice -10" >> /etc/security/limits.conf
-echo "stack - rtprio 100" >> /etc/security/limits.conf
-echo "stack - nice -10" >> /etc/security/limits.conf
 
 # Locale setup
 echo "en_US.UTF-8 UTF-8" >> /etc/default/libc-locales
@@ -172,8 +165,8 @@ chown $USERNAME:$USERNAME /data
 chown $USERNAME:$USERNAME /persist
 chown root:root /config
 
-# Sudo rules: /etc/sudoers.d/ in the root overlay (owner, vamosd, and stack).
-# Only wheel members (the owner) may use su: the stack must not log in as the owner with its password.
+# Sudo rules: /etc/sudoers.d/ in the root overlay (owner and vamosd).
+# Only wheel members (the owner) may use su.
 sed -i 's/^auth\s\+sufficient\s\+pam_rootok.so$/&\nauth\t\trequired\tpam_wheel.so use_uid/' /etc/pam.d/su
 grep -q '^auth.*pam_wheel.so use_uid' /etc/pam.d/su
 

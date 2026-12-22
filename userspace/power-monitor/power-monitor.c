@@ -85,7 +85,7 @@ static bool ssh_active(void) {
 
 static void write_shutdown_log(double now, double startup, double watchdog, double ssh, double busy, double max_ts) {
   char path[512];
-  build_path(path, sizeof(path), "/data/vamos-power-monitor.log");
+  build_path(path, sizeof(path), "/data/vamos/power-monitor.log");
   int fd = open(path, O_CREAT | O_WRONLY | O_APPEND | O_CLOEXEC, 0644);
   if (fd < 0) {
     fprintf(stderr, "vamos-power-monitor: cannot write %s: %s\n", path, strerror(errno));

@@ -85,11 +85,11 @@ def _system_disk() -> Path:
 
 DISK = _system_disk()
 PARTLABEL_DIR = Path("/dev/disk/by-partlabel")
-STATE_DIR = Path("/data/vamos-update")
+STATE_DIR = Path("/data/vamos/update")
 STATE_FILE = STATE_DIR / "state.json"
 HISTORY_FILE = STATE_DIR / "history.jsonl"
-USERDATA_MARKER = Path("/data/.vamos-userdata")
-LAYOUT_READY_MARKER = Path("/data/.vamos-ab-ready")
+USERDATA_MARKER = Path("/data/vamos/.userdata")
+LAYOUT_READY_MARKER = Path("/data/vamos/.ab-ready")
 LOCK_FILE = Path("/run/lock/vamos-update.lock")
 CMDLINE_FILE = Path("/proc/cmdline")
 TRIAL_MARKER = Path("/run/vamos-trial-boot")
@@ -1424,6 +1424,12 @@ def _rsync_userdata(source: Path, destination: Path) -> None:
     raise UpdateError(f"userdata rsync failed with status {completed.returncode}")
 
 
+def _touch_marker(root: Path, marker: Path) -> None:
+  target = root / marker.relative_to("/data") if marker.is_relative_to("/data") else root / marker.name
+  target.parent.mkdir(parents=True, exist_ok=True)
+  target.touch()
+
+
 def _migrate_userdata(userdata_device: Path) -> None:
   if os.path.ismount("/data"):
     # A reboot after partition creation mounts the partial userdata volume at
@@ -1432,6 +1438,7 @@ def _migrate_userdata(userdata_device: Path) -> None:
       run(["mount", "--bind", "/", legacy_root], capture=False)
       try:
         _rsync_userdata(Path(legacy_root) / "data", Path("/data"))
+        USERDATA_MARKER.parent.mkdir(parents=True, exist_ok=True)
         USERDATA_MARKER.touch()
         os.sync()
       finally:
@@ -1443,7 +1450,7 @@ def _migrate_userdata(userdata_device: Path) -> None:
     try:
       destination = Path(mount_dir)
       _rsync_userdata(Path("/data"), destination)
-      (destination / USERDATA_MARKER.name).touch()
+      _touch_marker(destination, USERDATA_MARKER)
       os.sync()
     finally:
       run(["umount", mount_dir], capture=False)
@@ -1468,13 +1475,14 @@ def _finish_layout_initialization() -> None:
         raise
   generation = set_boot_control(active)
   if os.path.ismount("/data"):
+    LAYOUT_READY_MARKER.parent.mkdir(parents=True, exist_ok=True)
     LAYOUT_READY_MARKER.touch()
     os.sync()
   else:
     with tempfile.TemporaryDirectory(prefix="vamos-data-ready-") as mount_dir:
       run(["mount", str(disk_partition(5)), mount_dir], capture=False)
       try:
-        (Path(mount_dir) / LAYOUT_READY_MARKER.name).touch()
+        _touch_marker(Path(mount_dir), LAYOUT_READY_MARKER)
         os.sync()
       finally:
         run(["umount", mount_dir], capture=False)

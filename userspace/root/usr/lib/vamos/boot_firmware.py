@@ -26,7 +26,7 @@ sys.path.insert(0, "/usr/lib")
 from vamos.uboot_recipe import NOR_SIZE, SECTOR, prepare  # noqa: E402
 
 RECIPE_DIR = Path("/usr/share/vamos/boot-firmware")
-STATE_DIR = Path("/data/vamos-boot-firmware")
+STATE_DIR = Path("/data/vamos/boot-firmware")
 UPDATE_PUBLIC_KEY = Path("/usr/share/vamos/update-public.pem")
 SOC_SERIAL = Path("/sys/devices/soc0/serial_number")
 MTD_ROOT = Path("/sys/class/mtd")

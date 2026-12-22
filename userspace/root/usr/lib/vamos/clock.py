@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-STATE = Path('/data/vamos-clock/state.json')
+STATE = Path('/data/vamos/clock/state.json')
 RUNTIME = Path('/run/vamos-clock.json')
 SYNCED = Path('/run/vamos-time-synced')
 BUILD = Path('/etc/vamos-build-time')

@@ -207,16 +207,16 @@ class ProgramSocketTest(unittest.TestCase):
     self.assertIsNone(call("app", "getCapabilities")["result"]["stack"])
     self.assertIsNone(methods.live_snapshot()["stack"])
     # Installed only
-    installed = {"url": "https://github.com/asiusai/openpilot", "branch": "master", "path": "/data/openpilot", "installedAt": 1700000000}
+    installed = {"url": "https://github.com/example/demo-stack", "branch": "master", "path": "/data/demo-stack", "installedAt": 1700000000}
     with mock.patch.object(stack, "installed", return_value=installed):
       self.assertEqual(call("app", "getCapabilities")["result"]["stack"], {**installed, "name": None, "version": None, "methods": []})
       self.assertEqual(methods.live_snapshot()["stack"], {**installed, "name": None, "version": None})
       # Installed + running
-      self.fake.hello({"name": "openpilot", "version": "0.10", "methods": ["startStream"]})
+      self.fake.hello({"name": "demo-stack", "version": "0.10", "methods": ["startStream"]})
       wait_for(lambda: self.bridge.provides("startStream"))
       self.assertEqual(call("app", "getCapabilities")["result"]["stack"],
-                       {**installed, "name": "openpilot", "version": "0.10", "methods": ["startStream"]})
-      self.assertEqual(methods.live_snapshot()["stack"], {**installed, "name": "openpilot", "version": "0.10"})
+                       {**installed, "name": "demo-stack", "version": "0.10", "methods": ["startStream"]})
+      self.assertEqual(methods.live_snapshot()["stack"], {**installed, "name": "demo-stack", "version": "0.10"})
 
   def test_button_events(self):
     self.fake.hello({"name": "demo", "methods": []})
@@ -681,7 +681,6 @@ class StackTest(unittest.TestCase):
     self.patches = [
       mock.patch.object(stack, "DATA", self.data),
       mock.patch.object(stack, "LAUNCH", self.data / "launch.sh"),
-      mock.patch.object(stack, "STACK_PATH", self.data / "stack.json"),
       mock.patch.object(stack, "_normalize_url", lambda url: url),
       mock.patch.object(stack, "_sv", lambda action: None),
       mock.patch.object(stack, "AS_STACK", []),
@@ -715,25 +714,30 @@ class StackTest(unittest.TestCase):
   def test_install_and_uninstall(self):
     record = stack.install(self.repository("robot", launch=True), "main")
     self.assertEqual(record["path"], str(self.data / "robot"))
-    self.assertEqual((self.data / "launch.sh").read_text(), "#!/bin/sh\necho started\n")
-    self.assertTrue(os.access(self.data / "launch.sh", os.X_OK))
+    launch = self.data / "launch.sh"
+    self.assertTrue(launch.is_symlink())
+    self.assertEqual(os.readlink(launch), "robot/launch.sh")
+    self.assertEqual(launch.read_text(), "#!/bin/sh\necho started\n")
+    self.assertTrue(os.access(launch, os.X_OK))
     self.assertEqual(stack.installed()["branch"], "main")
     with self.assertRaisesRegex(RuntimeError, "already installed"):
       stack.install(self.repository("other", launch=True))
     self.assertEqual(stack.uninstall()["removed"], str(self.data / "robot"))
     self.assertFalse((self.data / "robot").exists())
-    self.assertFalse((self.data / "launch.sh").exists())
+    self.assertFalse(launch.exists())
+    self.assertFalse(launch.is_symlink())
     self.assertIsNone(stack.installed())
 
   def test_install_replaces_leftover_target_folder(self):
-    leftover = self.data / "openpilot"
+    leftover = self.data / "demo-stack"
     (leftover / "nested").mkdir(parents=True)
     (leftover / "nested/stale").write_text("old")
-    record = stack.install(self.repository("openpilot", launch=True), "main")
+    record = stack.install(self.repository("demo-stack", launch=True), "main")
     self.assertEqual(record["path"], str(leftover))
     self.assertFalse((leftover / "nested/stale").exists())
     self.assertEqual((leftover / "README").read_text(), "x")
-    self.assertTrue((self.data / "launch.sh").is_file())
+    self.assertTrue((self.data / "launch.sh").is_symlink())
+    self.assertEqual(os.readlink(self.data / "launch.sh"), "demo-stack/launch.sh")
 
   def test_failed_install_preserves_existing_folder(self):
     leftover = self.data / "tool"
@@ -746,7 +750,7 @@ class StackTest(unittest.TestCase):
 
   def test_install_falls_back_to_root_helper_when_stack_cannot_remove(self):
     from vamos import stack_remove
-    leftover = self.data / "openpilot"
+    leftover = self.data / "demo-stack"
     leftover.mkdir()
     (leftover / "owned-by-vamos").write_text("old")
     real_as_stack = stack._as_stack
@@ -763,8 +767,8 @@ class StackTest(unittest.TestCase):
       return subprocess.CompletedProcess(["stack-remove", name], 0, "", "")
 
     with mock.patch.object(stack, "_as_stack", fake_as_stack), mock.patch.object(stack, "_as_root_remove", fake_root_remove):
-      record = stack.install(self.repository("openpilot", launch=True), "main")
-    self.assertEqual(fallback_calls, ["openpilot"])
+      record = stack.install(self.repository("demo-stack", launch=True), "main")
+    self.assertEqual(fallback_calls, ["demo-stack"])
     self.assertEqual(record["path"], str(leftover))
     self.assertFalse((leftover / "owned-by-vamos").exists())
 
@@ -772,21 +776,56 @@ class StackTest(unittest.TestCase):
     from vamos import stack_remove
     outside = Path(tempfile.mkdtemp(prefix="outside.", dir=ROOT))
     (outside / "precious").write_text("keep")
-    link = self.data / "openpilot"
+    link = self.data / "demo-stack"
     link.symlink_to(outside)
-    self.assertTrue(stack_remove.remove_stack_entry("openpilot", data=self.data))
+    self.assertTrue(stack_remove.remove_stack_entry("demo-stack", data=self.data))
     self.assertFalse(link.is_symlink())
     self.assertEqual((outside / "precious").read_text(), "keep")
-    self.assertFalse(stack_remove.remove_stack_entry("openpilot", data=self.data))
-    for bad in ("vamos", "vamos-root", "vamos-update", "etc", "home", "bluetooth", "ssh", "media", "params", "launch.sh", ".hidden", "../x", "a/b"):
+    self.assertFalse(stack_remove.remove_stack_entry("demo-stack", data=self.data))
+    for bad in ("vamos", "ssh", "tmp", "media", "params", "launch.sh", "github-runner", ".hidden", "../x", "a/b"):
       with self.assertRaises(ValueError, msg=bad):
         stack_remove.remove_stack_entry(bad, data=self.data)
 
   def test_names(self):
-    self.assertEqual(stack.repo_name("https://github.com/asiusai/openpilot.git"), "openpilot")
-    for name in ("https://x/vamos", "https://x/vamos-root", "https://x/bluetooth", "https://x/media", "https://x/.hidden"):
+    self.assertEqual(stack.repo_name("https://github.com/example/demo-stack.git"), "demo-stack")
+    for name in ("https://x/vamos", "https://x/ssh", "https://x/tmp", "https://x/media", "https://x/.hidden"):
       with self.assertRaises(ValueError):
         stack.repo_name(name)
+
+  def test_installed_reads_live_git_metadata_without_stack_json(self):
+    repo_url = self.repository("robot", launch=True)
+    stack.install(repo_url, "main")
+    self.assertFalse((self.data / "vamos" / "stack.json").exists())
+    info = stack.installed()
+    self.assertEqual(info["url"], repo_url)
+    self.assertEqual(info["branch"], "main")
+    self.assertEqual(info["path"], str(self.data / "robot"))
+    subprocess.run(["git", "-C", str(self.data / "robot"), "checkout", "-q", "-b", "feature"], check=True)
+    self.assertEqual(stack.installed()["branch"], "feature")
+
+  def test_autolink_single_stack_and_skips_ambiguous(self):
+    unreadable = self.data / "private-dir"
+    unreadable.mkdir()
+    unreadable.chmod(0o000)
+    self.addCleanup(lambda: unreadable.chmod(0o700))
+    first = self.data / "demo-stack"
+    first.mkdir()
+    (first / "launch.sh").write_text("#!/bin/sh\necho one\n")
+    info = stack.installed()
+    self.assertIsNotNone(info)
+    self.assertEqual(info["path"], str(first))
+    launch = self.data / "launch.sh"
+    self.assertTrue(launch.is_symlink())
+    self.assertEqual(os.readlink(launch), "demo-stack/launch.sh")
+    self.assertTrue(os.access(launch, os.X_OK))
+    # Multiple candidates without /data/launch.sh must not guess.
+    launch.unlink()
+    second = self.data / "other-stack"
+    second.mkdir()
+    (second / "launch.sh").write_text("#!/bin/sh\necho two\n")
+    self.assertIsNone(stack.installed())
+    self.assertFalse(launch.exists())
+    self.assertFalse(launch.is_symlink())
 
 
 class UrlTest(unittest.TestCase):
@@ -1011,7 +1050,7 @@ class RelayRoomAllowlistTest(unittest.TestCase):
     from vamos.vamosd.program import BusyError, program
     with mock.patch.object(program, "busy", return_value="engaged"):
       with self.assertRaises(BusyError):
-        stack.install("https://github.com/asiusai/openpilot.git")
+        stack.install("https://github.com/example/demo-stack.git")
 
 
 class SecurityHardeningTest(unittest.TestCase):
@@ -1190,7 +1229,7 @@ class SecurityHardeningTest(unittest.TestCase):
         return subprocess.CompletedProcess(command, 0, "ref: refs/heads/master\tHEAD\n", "")
       return subprocess.CompletedProcess(command, 0, "abc\trefs/heads/dev\ndef\trefs/heads/master\n", "")
     with mock.patch.object(stack, "_as_stack", side_effect=fake_as_stack):
-      result = stack.branches("asiusai/openpilot")
+      result = stack.branches("example/demo-stack")
     self.assertEqual(result["default"], "master")
     self.assertEqual(result["branches"], ["master", "dev"])
     self.assertEqual(calls[0][0][:4], ("env", "GIT_TERMINAL_PROMPT=0", "git", "ls-remote"))

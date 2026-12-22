@@ -38,13 +38,17 @@ if [[ ! "$data_source" =~ ^/dev/sd[a-z]+5$ ]] || [[ "$data_source" != "$expected
   exit 1
 fi
 
-# root-init has already moved the old image layers out of vamos-root.
-# Keep the layer of the running image and the A/B storage markers.
+# root-init has already moved the old image layers out of /data/vamos/root.
+# Keep only the layer of the running image and the A/B storage markers.
 # The marker goes last: after a power loss, the next boot erases again.
 find /data -mindepth 1 -maxdepth 1 \
-  ! -name vamos-root ! -name __system_reset__ \
-  ! -name .vamos-userdata ! -name .vamos-ab-ready \
+  ! -name vamos ! -name __system_reset__ \
   -exec rm -rf -- {} +
+if [[ -d /data/vamos ]]; then
+  find /data/vamos -mindepth 1 -maxdepth 1 \
+    ! -name root ! -name .userdata ! -name .ab-ready \
+    -exec rm -rf -- {} +
+fi
 sync
 rm -rf -- "$RESET_MARKER"
 sync

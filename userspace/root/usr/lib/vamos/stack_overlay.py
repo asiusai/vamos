@@ -1,10 +1,10 @@
-"""Update staging overlay of the installed stack (docs/runtime.md, "Stack helpers").
+"""Update staging overlay of the installed stack (docs/runtime.md).
 
 The installed stack stages its own update in an OverlayFS view of its folder: lower /data/<stack>, upper
 /data/safe_staging/upper, work /data/safe_staging/metadata, view /data/safe_staging/merged. Only root can
-mount. The stack user owns all of these paths, so it can rename them or put links there at any time.
-This helper opens each path once, never follows a link, checks the owner, and then mounts, unmounts, and
-removes only through the opened descriptors (/proc/self/fd), never through path names.
+mount. User vamos owns all of these paths; this helper opens each path once without following links,
+checks the owner, and then mounts, unmounts, and removes only through the opened descriptors
+(/proc/self/fd), never through path names.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import sys
 
 DATA = "/data"
 STAGING = "safe_staging"
-STACK_USER = "stack"
+STACK_USER = "vamos"
 OVERLAY_MAGIC = 0x794C7630
 MNT_DETACH = 2
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")

@@ -1,7 +1,6 @@
 """Install and remove the user's stack. The stack starts from /data/launch.sh (service stack)."""
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 import threading
@@ -12,14 +11,12 @@ from typing import Any
 from vamos.stack_remove import NAME, RESERVED, is_valid_stack_name
 from vamos.vamosd.log import log
 from vamos.vamosd.program import program
-from vamos.vamosd.settings import DATA_ROOT, atomic_write
 
 DATA = Path("/data")
 LAUNCH = DATA / "launch.sh"
-STACK_PATH = DATA_ROOT / "stack.json"
 CLONE_TIMEOUT_S = 30 * 60
-# The stack owns its files: vamosd creates and removes them as user stack (/etc/sudoers.d/vamosd).
-AS_STACK = ["sudo", "-n", "-H", "-u", "stack"]
+# Stack files belong to the owner (vamos): vamosd creates and removes them as vamos (/etc/sudoers.d/vamosd).
+AS_STACK = ["sudo", "-n", "-H", "-u", "vamos"]
 BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 
 _lock = threading.Lock()
@@ -65,17 +62,96 @@ def branches(url: str) -> dict[str, Any]:
   return {"url": url, "default": default, "branches": names[:500]}
 
 
-def installed() -> dict[str, Any] | None:
+def _git_info(path: Path) -> tuple[str | None, str | None]:
+  """Read origin URL and current branch directly from .git metadata without spawning git."""
+  branch = None
+  url = None
   try:
-    value = json.loads(STACK_PATH.read_text())
-    return value if isinstance(value, dict) else None
-  except (FileNotFoundError, ValueError):
+    head = (path / ".git" / "HEAD").read_text(encoding="utf-8", errors="replace").strip()
+    if head.startswith("ref: refs/heads/"):
+      branch = head[len("ref: refs/heads/"):].strip() or None
+  except OSError:
+    pass
+  try:
+    in_origin = False
+    for raw in (path / ".git" / "config").read_text(encoding="utf-8", errors="replace").splitlines():
+      line = raw.strip()
+      if not line or line.startswith(("#", ";")):
+        continue
+      if line.startswith("[") and line.endswith("]"):
+        in_origin = line == '[remote "origin"]'
+        continue
+      if in_origin and "=" in line:
+        key, value = line.split("=", 1)
+        if key.strip().lower() == "url":
+          url = value.strip() or None
+          break
+  except OSError:
+    pass
+  return url, branch
+
+
+def _autolink_single_stack() -> None:
+  """If /data/launch.sh is absent and one stack folder in /data has launch.sh, link it automatically."""
+  with _lock:
+    if _install.get("state") == "installing":
+      return
+  if LAUNCH.exists() or not DATA.is_dir():
+    return
+  try:
+    entries = list(DATA.iterdir())
+  except OSError:
+    return
+  candidates: list[Path] = []
+  for entry in entries:
+    try:
+      if entry.is_symlink() or not entry.is_dir() or not is_valid_stack_name(entry.name):
+        continue
+      script = entry / "launch.sh"
+      if script.is_file() and not script.is_symlink():
+        candidates.append(entry)
+    except OSError:
+      continue
+  if len(candidates) != 1:
+    return
+  target = candidates[0]
+  _as_stack("chmod", "0755", "--", str(target / "launch.sh"))
+  _as_stack("ln", "-sfn", "--", f"{target.name}/launch.sh", str(LAUNCH))
+
+
+def _resolve_launch_target() -> Path | None:
+  if not LAUNCH.exists():
     return None
+  try:
+    resolved = LAUNCH.resolve(strict=True)
+  except OSError:
+    return None
+  if not resolved.is_file():
+    return None
+  return resolved.parent
+
+
+def installed() -> dict[str, Any] | None:
+  if not LAUNCH.exists():
+    _autolink_single_stack()
+  stack_dir = _resolve_launch_target()
+  if stack_dir is None:
+    return None
+  url, branch = _git_info(stack_dir) if stack_dir != DATA else (None, None)
+  try:
+    installed_at = int(LAUNCH.lstat().st_mtime)
+  except OSError:
+    installed_at = None
+  record: dict[str, Any] = {"url": url, "branch": branch, "path": str(stack_dir)}
+  if installed_at is not None:
+    record["installedAt"] = installed_at
+  return record
 
 
 def state() -> dict[str, Any]:
   with _lock:
-    return {"installed": installed(), "install": dict(_install)}
+    install_state = dict(_install)
+  return {"installed": installed(), "install": install_state}
 
 
 def _sv(action: str) -> None:
@@ -123,7 +199,7 @@ def install(url: str, branch: str | None = None) -> dict[str, Any]:
   if branch is not None and (not BRANCH.fullmatch(branch) or ".." in branch):
     raise ValueError("Invalid branch name")
   name = repo_name(url)
-  if installed() is not None or LAUNCH.exists():
+  if LAUNCH.exists():
     raise RuntimeError("A stack is already installed. Uninstall it first.")
   with _lock:
     if _install.get("state") == "installing":
@@ -146,14 +222,23 @@ def install(url: str, branch: str | None = None) -> dict[str, Any]:
     if target.exists() or target.is_symlink():
       log.event("agent.stack.removing_existing", path=str(target))
       _remove_stack_dir(target)
-    for step in (("mv", "-T", "--", str(staging), str(target)), ("install", "-m", "0755", "--", str(target / "launch.sh"), str(LAUNCH))):
+    for step in (
+      ("mv", "-T", "--", str(staging), str(target)),
+      ("chmod", "0755", "--", str(target / "launch.sh")),
+      ("ln", "-sfn", "--", f"{name}/launch.sh", str(LAUNCH)),
+    ):
       result = _as_stack(*step)
       if result.returncode != 0:
         raise RuntimeError("Cannot install the stack: " + result.stderr.strip()[-300:])
-    record = {"url": url, "branch": branch, "path": str(target), "installedAt": int(time.time())}  # noqa: TID251
-    atomic_write(STACK_PATH, json.dumps(record).encode(), 0o644)
-    _set_install(state="installed", url=url, branch=branch)
-    log.event("agent.stack.installed", url=url, branch=branch, path=str(target))
+    git_url, git_branch = _git_info(target)
+    record = {
+      "url": git_url or url,
+      "branch": git_branch or branch,
+      "path": str(target),
+      "installedAt": int(LAUNCH.lstat().st_mtime),
+    }
+    _set_install(state="installed", url=record["url"], branch=record["branch"])
+    log.event("agent.stack.installed", url=record["url"], branch=record["branch"], path=str(target))
     _sv("up")
     return record
   except Exception as e:
@@ -168,16 +253,13 @@ def install(url: str, branch: str | None = None) -> dict[str, Any]:
 
 def uninstall() -> dict[str, Any]:
   program.require_idle()
-  record = installed()
+  target = _resolve_launch_target()
   _sv("down")
   _remove(LAUNCH)
   removed = None
-  if record is not None:
-    path = Path(str(record.get("path", "")))
-    if path.parent == DATA and is_valid_stack_name(path.name) and (path.exists() or path.is_symlink()):
-      _remove_stack_dir(path)
-      removed = str(path)
-  STACK_PATH.unlink(missing_ok=True)
+  if target is not None and target.parent == DATA and is_valid_stack_name(target.name) and (target.exists() or target.is_symlink()):
+    _remove_stack_dir(target)
+    removed = str(target)
   _set_install(state="idle")
   _sv("up")
   log.event("agent.stack.uninstalled", path=removed)

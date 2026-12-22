@@ -103,7 +103,7 @@ RUN chown -R $USERNAME:$USERNAME /home/$USERNAME
 # The build context gives copied folders and files group write access. System files are writable by root
 # only: sshd (StrictModes, AuthorizedKeysCommand) and sudo check every parent folder.
 RUN find /usr /etc -xdev -user root ! -type l -perm /022 -exec chmod go-w {} +
-# Sudo rules of the owner, vamosd, and the stack. A syntax error fails the build.
+# Sudo rules of the owner and vamosd. A syntax error fails the build.
 RUN chown root:root /etc/sudoers.d/* && chmod 0440 /etc/sudoers.d/* && visudo -c
 # Void's default .bashrc doesn't source .bash_aliases
 RUN printf '\nif [ -f ~/.bash_aliases ]; then\n    . ~/.bash_aliases\nfi\n' >> /home/$USERNAME/.bashrc
@@ -196,7 +196,7 @@ RUN chmod +x /usr/lib/vamos/persist-password && \
     printf '\npassword required pam_exec.so seteuid /usr/lib/vamos/persist-password\n' >> /etc/pam.d/passwd && \
     printf '\npassword required pam_exec.so seteuid /usr/lib/vamos/persist-password\n' >> /etc/pam.d/system-auth
 
-# DEBUG: SSH setup - sshd_config expects keys in /data/etc/ssh/
+# DEBUG: SSH setup - sshd_config expects keys in /data/vamos/etc/ssh/
 # The /data partition is mounted at runtime from /dev/sda12
 # We need to create the ssh directory structure on first boot
 RUN mkdir -p /var/chroot/ssh

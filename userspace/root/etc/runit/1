@@ -176,7 +176,11 @@ userdata_geometry() {
         read -r userdata_size < "/sys/class/block/${storage_disk_name}5/size" &&
         echo "$disk_size $userdata_start $userdata_size"
 }
-geometry_stamp=/data/.vamos-userdata-geometry
+geometry_stamp=/data/vamos/.userdata-geometry
+if mountpoint -q /data && [ ! -e "$geometry_stamp" ] && [ -f /data/.vamos-userdata-geometry ]; then
+    mkdir -p /data/vamos
+    mv -f /data/.vamos-userdata-geometry "$geometry_stamp" 2>/dev/null || true
+fi
 geometry_before="$(userdata_geometry 2>/dev/null)"
 geometry_checked=""
 [ ! -r "$geometry_stamp" ] || read -r geometry_checked < "$geometry_stamp"
@@ -187,6 +191,7 @@ if [ -f /ASIUS ] && [ -x /usr/bin/vamos-update ] &&
         if mountpoint -q /data && [ -n "$geometry_before" ] &&
            [ "$geometry_before" = "$(userdata_geometry 2>/dev/null)" ] &&
            [ ! -e /run/vamos-partition-table-before-expand.sfdisk ]; then
+            mkdir -p /data/vamos
             printf '%s\n' "$geometry_before" > "$geometry_stamp"
         fi
     else
@@ -217,13 +222,22 @@ if [ "$ab_init_failed" -eq 0 ] && [ -b "$userdata_candidate" ]; then
             /usr/bin/vamos-update expand ||
                 echo "WARN: userdata filesystem expansion remains incomplete"
         fi
+        # Migrate legacy top-level A/B stamps into /data/vamos before reset/init checks.
+        mkdir -p /data/vamos
+        for pair in .vamos-userdata:.userdata .vamos-ab-ready:.ab-ready .vamos-userdata-geometry:.userdata-geometry; do
+            old="/data/${pair%%:*}"
+            new="/data/vamos/${pair#*:}"
+            if [ ! -e "$new" ] && [ -f "$old" ] && [ ! -L "$old" ]; then
+                mv -f "$old" "$new" 2>/dev/null || true
+            fi
+        done
         if [ ! -L /data/__system_reset__ ] && [ -f /data/__system_reset__ ] && [ "$(stat -c %u /data/__system_reset__ 2>/dev/null || true)" = "0" ]; then
             echo "=> Performing requested factory reset"
             if ! /usr/lib/vamos/factory-reset --early; then
                 echo "ERROR: factory reset failed; keeping the marker for recovery"
                 exit 0
             fi
-        elif [ ! -f /data/.vamos-userdata ] || [ ! -f /data/.vamos-ab-ready ]; then
+        elif [ ! -f /data/vamos/.userdata ] || [ ! -f /data/vamos/.ab-ready ]; then
             echo "=> Resuming interrupted A/B initialization"
             if ! /usr/bin/vamos-update initialize --yes; then
                 echo "ERROR: userdata migration failed; retaining legacy rootfs data"
@@ -236,6 +250,25 @@ elif [ -f /ASIUS ]; then
     echo "WARN: A/B initialization incomplete; /data remains on the active rootfs"
 fi
 
+# Migrate legacy top-level OS folders/files into /data/vamos before clock/boot services read them.
+if mountpoint -q /data; then
+    mkdir -p /data/vamos
+    for pair in etc:etc bluetooth:bluetooth chrony:chrony \
+            vamos-update:update vamos-boot:boot vamos-boot-firmware:boot-firmware \
+            vamos-clock:clock vamos-hypervisor:hypervisor vamos-wifi:wifi \
+            vamos-power-monitor.log:power-monitor.log; do
+        old="/data/${pair%%:*}"
+        new="/data/vamos/${pair#*:}"
+        if [ ! -e "$new" ] && [ -e "$old" ] && [ ! -L "$old" ]; then
+            mv -T "$old" "$new" 2>/dev/null || true
+        fi
+    done
+    if [ ! -e /data/vamos/etc/shadow ] && [ -f /data/vamos/etc/vamos-shadow ]; then
+        mv -f /data/vamos/etc/vamos-shadow /data/vamos/etc/shadow 2>/dev/null || true
+    fi
+    rmdir /data/.vamos-quarantine 2>/dev/null || true
+fi
+
 # Restore time after mounting persistent storage and before starting workloads.
 python_step clock /usr/bin/vamos-clock restore || echo "WARN: failed to restore persistent clock"
 
@@ -245,66 +278,74 @@ if [ -f /ASIUS ] && [ -x /usr/bin/vamos-boot ]; then
         echo "WARN: failed to persist boot diagnostics or to reconcile vamOS boot state"
 fi
 
-# Keep the operator home on persistent userdata. Image defaults are added on
-# every boot without replacing files the operator has changed.
+# Ephemeral /home overlay over image defaults in /rwtmp (only /data persists).
 if [ -f /ASIUS ] && [ -d /usr/default/home/vamos ] && ! mountpoint -q /home; then
-  if mountpoint -q /data; then
-    echo "=> Mounting persistent /home"
-    mkdir -p /data/home/vamos /home
-    rsync -a --ignore-existing --chown=vamos:vamos /usr/default/home/vamos/ /data/home/vamos/
-    chown vamos:vamos /data/home/vamos
-    install -d -o stack -g stack -m 0700 /data/home/stack
-    mount --bind /data/home /home || echo "ERROR: failed to bind persistent /home"
-  else
-    echo "=> Persistent userdata unavailable; mounting ephemeral /home overlay"
+    echo "=> Mounting ephemeral /home overlay"
     mkdir -p /rwtmp/home_work /rwtmp/home_upper /home
     chmod 755 /rwtmp/home_work /rwtmp/home_upper
     mount -t overlay overlay \
       -o lowerdir=/usr/default/home,upperdir=/rwtmp/home_upper,workdir=/rwtmp/home_work \
       /home || echo "ERROR: failed to mount /home overlay"
-  fi
 fi
 
-# /data writable scaffolding. This is persistent after A/B initialization and
-# remains a writable rootfs fallback on legacy installations.
-# Root owns /data. Group stack may add entries: the stack keeps its files there.
-# The sticky bit stops the stack from renaming or deleting entries of others.
-chown root:stack /data && chmod 1775 /data || echo "ERROR: cannot set /data permissions"
-# VamOS directories on /data. Root services trust them, so the stack must never own one.
-# A link, a non-directory, or a directory of the stack moves aside before VamOS creates it again.
-stack_uid=$(id -u stack)
-vamos_data_dir() {
-    path=/data/$1
-    if [ -L "$path" ] || { [ -e "$path" ] && { [ ! -d "$path" ] || [ "$(stat -c %u "$path")" = "$stack_uid" ]; }; }; then
-        install -d -m 0700 /data/.vamos-quarantine
-        mv "$path" "/data/.vamos-quarantine/$1.$(date +%s)"
-        echo "WARN: moved /data/$1 aside: the stack created it"
-    fi
-    install -d -o "$2" -g "$3" -m "$4" "$path"
-}
-for entry in etc:root:root:0755 home:root:root:0755 bluetooth:root:root:0700 \
-        vamos-update:root:root:0755 vamos-clock:root:root:0755 vamos-boot:root:root:0755 vamos-boot-firmware:root:root:0700 \
-        vamos-hypervisor:root:root:0755 vamos-wifi:root:root:0700 chrony:chrony:chrony:0750 ssh:vamos:vamos:0700 \
-        github-runner:vamos:vamos:0755 vamos:vamosd:stack:2750; do
+# /data writable scaffolding. Root owns /data with group vamos and sticky bit.
+chown root:vamos /data && chmod 1775 /data || echo "ERROR: cannot set /data permissions"
+install -d -o vamos -g vamos -m 0700 /data/ssh || echo "ERROR: cannot prepare /data/ssh"
+# All VamOS OS and agent state lives under /data/vamos.
+install -d -o root -g vamosd /data/vamos && chmod 01775 /data/vamos || echo "ERROR: cannot prepare /data/vamos"
+for entry in root:root:root:0700 etc:root:root:0755 etc/NetworkManager/system-connections:root:root:0700 etc/ssh:root:root:0700 \
+        bluetooth:root:root:0700 chrony:chrony:chrony:0750 \
+        update:root:root:0755 boot:root:root:0755 boot-firmware:root:root:0700 \
+        clock:root:root:0755 hypervisor:root:root:0755 wifi:root:root:0700 \
+        settings:vamosd:vamos:2750; do
     old_ifs=$IFS
     IFS=:
     set -- $entry
     IFS=$old_ifs
-    vamos_data_dir "$1" "$2" "$3" "$4" || echo "ERROR: cannot prepare /data/$1"
+    install -d -o "$2" -g "$3" "/data/vamos/$1" && chmod "0$4" "/data/vamos/$1" || echo "ERROR: cannot prepare /data/vamos/$1"
 done
-mkdir -p /data/etc/NetworkManager/system-connections 2>/dev/null || true
-# vamosd state: owner vamosd, readable by the stack (docs/vamosd.md).
-install -d -m 2750 -o vamosd -g stack /data/vamos/settings 2>/dev/null || true
-chown -R vamosd:stack /data/vamos && chmod -R u+rwX,g+rX,g-w,o-rwx /data/vamos ||
-    echo "ERROR: cannot set /data/vamos permissions"
-# A recursive chown changes every inode: 0.5 s for 20,000 files at each boot.
-# New files have the correct owner. Repair other files outside the boot path,
-# at idle priority, and change only the files that have a wrong owner.
-{
-    taskset -c 0-3 ionice -c 3 nice -n 19 find /data/home/vamos \
-        \( ! -user vamos -o ! -group vamos \) -exec chown -h vamos:vamos {} + 2>/dev/null
-} &
-chmod 700 /data/etc/NetworkManager/system-connections 2>/dev/null || true
+chown -R vamosd:vamos /data/vamos/settings && chmod -R u+rwX,g+rX,g-w,o-rwx /data/vamos/settings ||
+    echo "ERROR: cannot set /data/vamos/settings permissions"
+if [ -f /data/vamos/authorized-apps.json ]; then
+    chown vamosd:vamos /data/vamos/authorized-apps.json && chmod 0644 /data/vamos/authorized-apps.json || true
+fi
+# Migrate legacy stack.json + copied /data/launch.sh to a relative symlink.
+if [ -f /data/launch.sh ] && [ ! -L /data/launch.sh ] && [ -f /data/vamos/stack.json ]; then
+    legacy_path=$(sed -n 's/.*"path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /data/vamos/stack.json | head -n 1)
+    legacy_name="${legacy_path#/data/}"
+    if [ -n "$legacy_name" ] && [ "$legacy_path" = "/data/$legacy_name" ] && [ -f "/data/$legacy_name/launch.sh" ]; then
+        chmod 0755 "/data/$legacy_name/launch.sh" 2>/dev/null || true
+        ln -sfn "$legacy_name/launch.sh" /data/launch.sh
+        chown -h vamos:vamos /data/launch.sh 2>/dev/null || true
+    fi
+fi
+rm -f /data/vamos/stack.json
+# Auto-link /data/launch.sh before stage 2 if absent and one stack folder has launch.sh.
+if [ ! -e /data/launch.sh ]; then
+    auto_found=""
+    auto_count=0
+    for candidate in /data/*/launch.sh; do
+        [ -f "$candidate" ] && [ ! -L "$candidate" ] || continue
+        dir="${candidate%/launch.sh}"
+        [ ! -L "$dir" ] || continue
+        name="${dir#/data/}"
+        case "$name" in
+            vamos|ssh|tmp|media|params|log|stats|gnss|persist|safe_staging|scons_cache|github-runner|lost+found) continue ;;
+        esac
+        auto_found="$name"
+        auto_count=$((auto_count + 1))
+    done
+    if [ "$auto_count" -eq 1 ]; then
+        chmod 0755 "/data/$auto_found/launch.sh" 2>/dev/null || true
+        ln -sfn -- "$auto_found/launch.sh" /data/launch.sh
+        chown -h vamos:vamos /data/launch.sh 2>/dev/null || true
+    fi
+fi
+# Migrate files left by the removed stack user (UID/GID 1010) on upgrades from VamOS 18.18-18.21.
+if mountpoint -q /data && find /data -xdev -maxdepth 2 \( -uid 1010 -o -gid 1010 \) -print -quit 2>/dev/null | grep -q .; then
+    echo "=> Migrating legacy UID 1010 files on /data to vamos"
+    find /data -xdev \( -uid 1010 -o -gid 1010 \) -exec chown -h vamos:vamos {} + 2>/dev/null || true
+fi
 # Restore only the user's password, retaining the new image's service accounts.
 /usr/lib/vamos/persist-password restore || exit 1
 # Keep physical recovery available when identity storage is damaged.

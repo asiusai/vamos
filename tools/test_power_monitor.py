@@ -23,7 +23,7 @@ class PowerMonitorTests(unittest.TestCase):
     self.temporary = tempfile.TemporaryDirectory()
     self.addCleanup(self.temporary.cleanup)
     self.root = Path(self.temporary.name)
-    for sub in ("var/tmp", "data", "run/vamos/vamosd", "proc/net"):
+    for sub in ("var/tmp", "data/vamos", "run/vamos/vamosd", "proc/net"):
       (self.root / sub).mkdir(parents=True)
     self.marker = self.root / "poweroff.called"
     self.poweroff = self.root / "fake-poweroff"
@@ -43,7 +43,7 @@ class PowerMonitorTests(unittest.TestCase):
     proc.wait(timeout=5)
     self.assertEqual(proc.returncode, 0)
     self.assertTrue(self.marker.exists())
-    log = self.root / "data/vamos-power-monitor.log"
+    log = self.root / "data/vamos/power-monitor.log"
     self.assertTrue(log.is_file())
     self.assertEqual(log.stat().st_mode & 0o777, 0o644)
     self.assertIn("SHUTDOWN", log.read_text())

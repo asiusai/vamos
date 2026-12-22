@@ -23,7 +23,7 @@ from vamos.vamosd.rpc import INVALID_PARAMS, METHOD_NOT_FOUND, NOT_ALLOWED, NOT_
 from vamos.vamosd.settings import KEYS, Settings
 
 OS_VERSION_FILE = Path("/VERSION")
-OS_UPDATE_STATE_FILE = Path("/data/vamos-update/state.json")
+OS_UPDATE_STATE_FILE = Path("/data/vamos/update/state.json")
 BOOT_ID_FILE = Path("/proc/sys/kernel/random/boot_id")
 RESET_MARKER = Path("/data/__system_reset__")
 LIVE_STATE_INTERVAL_S = 0.2
@@ -212,9 +212,9 @@ def factory_reset() -> None:
   program.require_idle()
   if Path("/run/vamos-trial-boot").exists():
     raise RuntimeError("Wait for the VamOS update to finish before resetting")
-  # Stage 1 erases only for a root-owned marker. touch keeps the owner of a marker that the program created,
-  # so remove that one first. /data is sticky: the stack user cannot remove a root-owned marker.
-  subprocess.run(["sudo", "-n", "-u", "stack", "rm", "-f", "--", str(RESET_MARKER)], check=False, timeout=10, capture_output=True)
+  # Stage 1 erases only for a root-owned marker. touch keeps the owner of an existing file,
+  # so remove any vamos-owned marker first.
+  subprocess.run(["sudo", "-n", "-u", "vamos", "rm", "-f", "--", str(RESET_MARKER)], check=False, timeout=10, capture_output=True)
   subprocess.run(["sudo", "-n", "touch", str(RESET_MARKER)], check=True, timeout=10)
   if RESET_MARKER.is_symlink() or not RESET_MARKER.is_file() or RESET_MARKER.stat().st_uid != 0:
     raise RuntimeError("Cannot write the factory reset marker")

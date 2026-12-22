@@ -234,11 +234,11 @@ The device and the flash tool run the same recipe code, `tools/flash/uboot_recip
 1. The `vamos-boot-firmware` service waits for a healthy boot. A trial slot commits first, and a pending stock-UEFI EL2 hypervisor reboot runs before any SPI NOR write.
 2. It does nothing while a program holds the busy lock (`/run/vamos/vamosd/busy` exists), and holds `/run/lock/vamos-boot-firmware.lock` across the install so `vamos-hypervisor-reboot` cannot interrupt a write.
 3. It reads the complete flash twice and selects the recipe variant. An unknown firmware revision gets no write.
-4. It saves the flash as `/data/vamos-boot-firmware/nor-<sha256>.bin` and reads the file back. It keeps the first and the latest backup.
+4. It saves the flash as `/data/vamos/boot-firmware/nor-<sha256>.bin` and reads the file back. It keeps the first and the latest backup.
 5. It writes only the sectors that differ, XBL first, then DEVCFG. Each sector is erased, written, and read back.
 6. It reads the complete flash again and compares the SHA-256 with the signed result.
 
-`vamos-boot-firmware status` shows the state without a write. `/data/vamos-boot-firmware/state.json` holds the last result.
+`vamos-boot-firmware status` shows the state without a write. `/data/vamos/boot-firmware/state.json` holds the last result.
 
 One sector takes about 67 ms. An update from an earlier VamOS U-Boot changes about 340 sectors: about 23 s.
 A power cut in that time leaves a device that starts in EDL. The recipe then completes the installation:
@@ -278,7 +278,7 @@ power removal, unlike a RAM-only marker. Diagnostic writes require at least one
 writable ESP. Entering EDL does not count as a Linux boot or change these stages,
 and stops the watchdog so that recovery is not limited to 30 seconds.
 
-`sudo vamos-boot status` shows the current report. `/data/vamos-boot/` retains
+`sudo vamos-boot status` shows the current report. `/data/vamos/boot/` retains
 `latest.json`, `last-incomplete.json`, and a history bounded to 32 boots. An
 incomplete stage establishes where progress stopped, not why power was lost.
 Reset evidence includes the watchdog driver's `GETBOOTSTATUS` result and the

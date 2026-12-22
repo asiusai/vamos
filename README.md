@@ -147,7 +147,7 @@ The Dragon U-Boot starts a hardware watchdog that Linux and the early userspace
 supervisor take over. Stable boots and OTA trials must reach the common OS
 health checks before it is disarmed. Failed trials roll back on the next normal
 boot. `sudo vamos-boot status` shows the current and previous boot stages plus
-available reset evidence; `/data/vamos-boot/` retains a bounded boot history.
+available reset evidence; `/data/vamos/boot/` retains a bounded boot history.
 See [boot supervision](bootloader/README.md#boot-watchdog-and-diagnostics) for
 timeouts and coverage limits.
 
@@ -174,7 +174,6 @@ The three OS04C10 sensors probe asynchronously, so the UFS host does not wait fo
 
 The four small cores run boot work about three times slower than the four big cores.
 Stage 1 runs on the big cores (`taskset`). Processes that stay after stage 1 get all CPUs again: `udevd` and the boot watchdog.
-The owner-repair job runs on the small cores.
 
 A Python start costs 0.07 s on Dragon, and an import of `vamos.update` 0.3 s more. Keep both out of the boot path:
 
@@ -184,7 +183,7 @@ A Python start costs 0.07 s on Dragon, and an import of `vamos.update` 0.3 s mor
   A new Python step in stage 1 belongs in `STEPS` of that file. Without the helper, a step runs its own command.
 - The helper forks the boot watchdog. It does not start a second interpreter.
 - Boot commands do not import the HTTP client. `tools.update.test_vamos_update` tests this.
-- Stage 1 skips `vamos-update expand` while `/data/.vamos-userdata-geometry` matches the disk and userdata sizes.
+- Stage 1 skips `vamos-update expand` while `/data/vamos/.userdata-geometry` matches the disk and userdata sizes.
 - `03-hypervisor.sh` answers in shell when `/dev/kvm` exists.
 - Each service enters its resource group through a shell wrapper that `vamos-resources prepare` writes. Python handles failures only.
 
@@ -196,7 +195,7 @@ Other rules:
 - Stage 2 gives the service directory an old time. `runsvdir` sleeps one second when the directory changed in the current second.
 - A one-shot service calls `sv down`. A `down` marker alone lets `runsv` restart it each second.
 - Stage 1 loads the radio modules in the background.
-- Stage 1 does not walk the home and data trees. A background job at idle priority repairs files with a wrong owner.
+- Stage 1 does not walk the data tree except for a one-time legacy UID 1010 migration on upgrades from VamOS 18.18-18.21.
 - The kernel has drivers for the Qualcomm family only. `kernel/configs/vamos.config` turns the other 50 SoC families off:
   the image is 10 MB smaller, loads 0.07 s faster in U-Boot, and init starts 0.17 s earlier.
 - Shutdown makes userdata read-only after the root overlay. The next boot then mounts it without a journal replay.
@@ -242,7 +241,7 @@ name remains unchanged in the app and Bluetooth.
 ## Dragon hardware policy
 
 `vamos-clock` restores the later of the image build time and the timestamp in
-`/data/vamos-clock/state.json` before workloads start. Asius v0 does not depend
+`/data/vamos/clock/state.json` before workloads start. Asius v0 does not depend
 on an RTC or GPS. Board-supplied boot time is ignored, and no RTC is read or
 written. The service checkpoints every 30 seconds and at shutdown. An abrupt
 power cut can lose roughly the last checkpoint interval of running time.
@@ -327,11 +326,12 @@ start an EROFS slot.
 The first conversion requires a kernel with Zstandard support.
 EDL can install the new kernel and OS together.
 
-Before runit starts, OverlayFS adds a writable layer under `/data/vamos-root`.
+Before runit starts, OverlayFS adds a writable layer under `/data/vamos/root`.
 Each EROFS image UUID selects its own layer. Reboot keeps local OS changes;
 an OS update gets a new layer, and rollback restores the previous layer.
-Shared `/data` files, identity, Wi-Fi settings, and the persistent home remain
-independent of these layers. Build and debug tools remain usable.
+Shared `/data` files, identity, and Wi-Fi settings remain independent of these
+layers; `/home` is an ephemeral tmpfs OverlayFS over `/usr/default/home`. Build
+and debug tools remain usable.
 
 Image builds remove selected dependency tests and debug sections after the final
 Python dependency installation. Runtime testing helpers, headers, compilers and
@@ -415,7 +415,7 @@ sudo vamos-update activate --reboot
 The system image entry can list deltas: xz-compressed HDiffPatch diffs from an earlier image.
 The ESP is always written in full (15 MB): the installer customizes the installed ESP, so it never equals a published image.
 The updater uses a delta only when the active slot starts with the exact source image (SHA-256 of `from_size` bytes).
-It downloads the diff to `/data/vamos-update`, applies it with `hpatchz` from the active slot to the inactive slot,
+It downloads the diff to `/data/vamos/update`, applies it with `hpatchz` from the active slot to the inactive slot,
 and verifies the result. A missing, failed, or corrupt delta falls back to the full image.
 `state.json` records the method per image (`methods`).
 

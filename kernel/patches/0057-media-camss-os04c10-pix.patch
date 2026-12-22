@@ -1146,7 +1146,7 @@ index e5ee7e717b3bcb88916249cb710d90e840082a4a..435380b065d4a2aa0e6aae631bd2d6fa
  }
  
 +/*
-+ * OS04C10 gamma LUT from openpilot: 64 packed entries.
++ * OS04C10 gamma LUT: 64 packed entries.
 + * Each entry: bits [9:0] = base (10-bit), bits [31:10] = delta to next.
 + */
 +static const u32 os04c10_gamma_lut[64] = {
@@ -1213,7 +1213,7 @@ index e5ee7e717b3bcb88916249cb710d90e840082a4a..435380b065d4a2aa0e6aae631bd2d6fa
 +/*
 + * vfe_pix_configure_isp - Program ISP registers for debayer + YUV pipeline
 + *
-+ * Register values derived from openpilot ife.h and downstream register dump.
++ * Register values derived from IFE hardware headers and downstream register dump.
 + * Programs: demux, white balance, black level, debayer, color correction,
 + * YUV conversion, scaling, cropping, CAMIF, and gamma LUT.
 + */
@@ -1284,7 +1284,7 @@ index e5ee7e717b3bcb88916249cb710d90e840082a4a..435380b065d4a2aa0e6aae631bd2d6fa
 +
 +	/*
 +	 * Neutral saturation CCM. Each row sums to 0x100, so grey balance is
-+	 * preserved. Keep this in sync with openpilot camera_v1.cc defaults.
++	 * preserved. Matches the camera pipeline baseline defaults.
 +	 */
 +	writel_relaxed(0x000001cc, vfe->base + VFE_CC_CFG + 0x00);
 +	writel_relaxed(0x00000f9a, vfe->base + VFE_CC_CFG + 0x04);
@@ -1357,7 +1357,7 @@ index e5ee7e717b3bcb88916249cb710d90e840082a4a..435380b065d4a2aa0e6aae631bd2d6fa
 +	writel_relaxed(CFG_RAW_CROP_EN | CFG_VFE_OUTPUT_EN | CFG_BUS_OUTPUT_EN,
 +		       vfe->base + VFE_CAMIF_CFG);
 +
-+	/* CAMIF subsample and skip (from openpilot ife.h offsets 0x488-0x49c) */
++	/* CAMIF subsample and skip (IFE register offsets 0x488-0x49c) */
 +	writel_relaxed(0x00000000, vfe->base + 0x488);
 +	writel_relaxed(0x00000000, vfe->base + 0x48c);
 +	writel_relaxed(0x00000f0f, vfe->base + 0x490);
@@ -1379,7 +1379,7 @@ index e5ee7e717b3bcb88916249cb710d90e840082a4a..435380b065d4a2aa0e6aae631bd2d6fa
 +	writel_relaxed(in_w - 1, vfe->base + 0xce4);         /* last_pixel */
 +	writel_relaxed(in_h - 1, vfe->base + 0xce8);         /* last_line */
 +
-+	/* Linearization: kneepoints + LUT via DMI (matching openpilot) */
++	/* Linearization: kneepoints + LUT via DMI */
 +	writel_relaxed(0x00000000, vfe->base + VFE_LINEAR_CFG); /* BANK0 */
 +	{ int i;
 +	  for (i = 0; i < 4; i++) {

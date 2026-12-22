@@ -42,7 +42,7 @@ STALE = 15                         # s after which an unseen network leaves wpa_
 BOOT_WAIT = 30.0      # s after start in which wlan0 is awaited closely
 PROFILE_CHECK = 10.0  # s between reads of the saved profiles
 IDLE_STATES = ('disconnected', 'inactive')
-KNOWN = Path('/data/vamos-wifi/known-channels.json')
+KNOWN = Path('/data/vamos/wifi/known-channels.json')
 KNOWN_MAX = 6  # most recent channels kept
 _LIBC = None
 

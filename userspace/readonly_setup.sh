@@ -5,13 +5,13 @@ set -e
 
 # /etc
 rm -rf /etc/timezone /etc/localtime
-ln -s /data/etc/timezone /etc/timezone
-ln -s /data/etc/localtime /etc/localtime
+ln -s /data/vamos/etc/timezone /etc/timezone
+ln -s /data/vamos/etc/localtime /etc/localtime
 
 rm -f /etc/ssh/ssh_host*
 
 rm -rf /etc/NetworkManager/system-connections
-ln -s /data/etc/NetworkManager/system-connections /etc/NetworkManager/system-connections
+ln -s /data/vamos/etc/NetworkManager/system-connections /etc/NetworkManager/system-connections
 
 # setup /usr/default for defaults
 mkdir -p /usr/default/

@@ -9,10 +9,10 @@ while [ ! -S /run/dbus/system_bus_socket ] && [ "$i" -lt 50 ]; do
 done
 sv check dbus >/dev/null || exit 1
 
-mkdir -p /data/bluetooth /var/lib/bluetooth
-chmod 700 /data/bluetooth
+mkdir -p /data/vamos/bluetooth /var/lib/bluetooth
+chmod 700 /data/vamos/bluetooth
 if ! mountpoint -q /var/lib/bluetooth; then
-  mount --bind /data/bluetooth /var/lib/bluetooth
+  mount --bind /data/vamos/bluetooth /var/lib/bluetooth
 fi
 rfkill unblock bluetooth >/dev/null 2>&1 || true
 

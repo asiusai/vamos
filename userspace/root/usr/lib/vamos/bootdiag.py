@@ -8,7 +8,7 @@ from vamos import update
 
 
 REPORT = Path("/run/vamos-boot.json")
-HISTORY_DIR = Path("/data/vamos-boot")
+HISTORY_DIR = Path("/data/vamos/boot")
 BOOTSTATUS = Path("/run/vamos-watchdog-bootstatus")
 
 

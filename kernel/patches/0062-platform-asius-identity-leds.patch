@@ -398,8 +398,8 @@ index e32e01b2a9bdd970d6f2b2bf6b051472c9a16103..b381cea7b9dba757d9f247c68e634587
 +	depends on ARCH_QCOM
 +	default y
 +	help
-+	  Expose the Asius v0 model and the sysfs interface expected by
-+	  openpilot hardware logging.
++	  Expose the Asius v0 model and the sysfs interface for userspace
++	  hardware logging.
 +
  endif # ARM64_PLATFORM_DEVICES
 diff --git a/drivers/platform/arm64/Makefile b/drivers/platform/arm64/Makefile

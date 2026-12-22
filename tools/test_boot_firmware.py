@@ -294,12 +294,12 @@ class BootFirmwareTests(unittest.TestCase):
     run_dir = root / "run2"
     recipe_dir = root / "share2"
     data_dir = root / "data2"
-    for directory in (bin_dir, run_dir, recipe_dir, data_dir / "vamos-boot-firmware"):
+    for directory in (bin_dir, run_dir, recipe_dir, data_dir / "vamos/boot-firmware"):
       directory.mkdir(parents=True)
     (recipe_dir / "uboot.json").write_text("{}\n")
     (run_dir / "vamos-boot-healthy").touch()
     # Stale state.json from an older OS must not stop retries when current run returns deferred.
-    (data_dir / "vamos-boot-firmware/state.json").write_text('{"state": "unsupported"}\n')
+    (data_dir / "vamos/boot-firmware/state.json").write_text('{"state": "unsupported"}\n')
     counter = root / "counter"
     installer = bin_dir / "vamos-boot-firmware"
     installer.write_text(

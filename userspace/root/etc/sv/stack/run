@@ -1,5 +1,5 @@
 #!/bin/sh
-# Service stack: run the installed stack, /data/launch.sh, as user stack in
+# Service stack: run the installed stack, /data/launch.sh, as user vamos in
 # the tmux session "stack". Without /data/launch.sh the service waits.
 exec 2>&1
 
@@ -38,22 +38,47 @@ if ! /usr/lib/vamos/stack-prepare; then
   exit 1
 fi
 
-# vamosd copies the stack's launch.sh to this path after an install.
+# Auto-link /data/launch.sh when missing and a single stack folder in /data has launch.sh.
+autolink_launch() {
+  [ -e "$LAUNCH" ] && return 0
+  found=""
+  count=0
+  for candidate in /data/*/launch.sh; do
+    [ -f "$candidate" ] && [ ! -L "$candidate" ] || continue
+    dir="${candidate%/launch.sh}"
+    [ ! -L "$dir" ] || continue
+    name="${dir#/data/}"
+    case "$name" in
+      vamos|ssh|tmp|media|params|log|stats|gnss|persist|safe_staging|scons_cache|github-runner|lost+found) continue ;;
+    esac
+    found="$name"
+    count=$((count + 1))
+  done
+  if [ "$count" -eq 1 ]; then
+    chmod 0755 "/data/$found/launch.sh" 2>/dev/null || true
+    [ ! -L "$LAUNCH" ] || rm -f "$LAUNCH"
+    sudo -u vamos ln -sfn -- "$found/launch.sh" "$LAUNCH" 2>/dev/null || true
+  fi
+}
+
+autolink_launch
+
+# vamosd links /data/launch.sh to the stack's launch.sh after an install.
 # A background sleep lets a stop end at once.
 if [ ! -x "$LAUNCH" ] || [ -d "$LAUNCH" ]; then
   echo "stack: no stack installed; waiting for $LAUNCH"
   while [ ! -x "$LAUNCH" ] || [ -d "$LAUNCH" ]; do
+    autolink_launch
+    [ -x "$LAUNCH" ] && [ ! -d "$LAUNCH" ] && break
     sleep 2 &
     wait $!
   done
 fi
 
-# The tmux server runs as the owner (vamos): `tmux a -t stack` attaches. The pane drops to user stack
-# (hardware groups, no capabilities, no sudo except /etc/sudoers.d/stack) before the stack starts.
-# The shell after the stack also runs as stack: the owner never shares a terminal with the stack.
-# Reset the login environment so caches use the home of stack.
-RUN_AS_STACK="/usr/sbin/setpriv --reuid=stack --regid=stack --init-groups --inh-caps=-all --reset-env"
-PANE_CMD="sudo -n /usr/bin/vamos-resources stack $RUN_AS_STACK /usr/bin/bash -l -c 'cd /data && $LAUNCH; exec /usr/bin/bash -l'"
+# The tmux server and pane run as the owner (vamos) inside the stack cgroup:
+# `tmux a -t stack` attaches directly to the running stack shell.
+RUN_AS_OWNER="/usr/sbin/setpriv --reuid=vamos --regid=vamos --init-groups --reset-env --"
+PANE_CMD="sudo -n /usr/bin/vamos-resources stack $RUN_AS_OWNER /usr/bin/bash -l -c 'cd /data && $LAUNCH; exec /usr/bin/bash -l'"
 
 if sudo -u vamos /usr/bin/tmux has-session -t stack 2>/dev/null; then
   sudo -u vamos /usr/bin/tmux respawn-pane -k -t stack:0.0 "$PANE_CMD"

@@ -276,7 +276,7 @@ class LayoutInitializationTest(unittest.TestCase):
     with tempfile.TemporaryDirectory() as temporary:
       directory = Path(temporary)
       selector = directory / "BOOTAA64.EFI"
-      ready_marker = directory / ".vamos-ab-ready"
+      ready_marker = directory / "vamos" / ".ab-ready"
       selector.write_bytes(b"selector")
       with (
         mock.patch.object(update, "BOOT_SELECTOR_SOURCE", selector),
@@ -461,7 +461,7 @@ class LayoutInitializationTest(unittest.TestCase):
       ],
     }
     with tempfile.TemporaryDirectory() as temporary:
-      marker = Path(temporary) / ".vamos-userdata"
+      marker = Path(temporary) / "vamos" / ".userdata"
       with (
         mock.patch.object(update.os, "geteuid", return_value=0),
         mock.patch.object(update, "USERDATA_MARKER", marker),

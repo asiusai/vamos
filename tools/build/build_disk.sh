@@ -222,9 +222,10 @@ truncate -s "$USERDATA_SIZE" "$USERDATA_IMG"
 # inode-table writes across the otherwise untouched 99 GiB filesystem.
 mkfs.ext4 -F -L VAMOS-DATA -m 0 -E lazy_itable_init=0,lazy_journal_init=0 "$USERDATA_IMG" >/dev/null
 mount_image "$USERDATA_IMG"
+docker exec "$MOUNT_CONTAINER_ID" mkdir -p "$MOUNT_DIR/vamos"
 docker exec "$MOUNT_CONTAINER_ID" touch \
-  "$MOUNT_DIR/.vamos-userdata" \
-  "$MOUNT_DIR/.vamos-ab-ready"
+  "$MOUNT_DIR/vamos/.userdata" \
+  "$MOUNT_DIR/vamos/.ab-ready"
 docker exec "$MOUNT_CONTAINER_ID" chown 1000:1000 "$MOUNT_DIR"
 unmount_image
 e2fsck -fn "$USERDATA_IMG"

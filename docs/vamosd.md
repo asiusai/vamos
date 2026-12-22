@@ -15,13 +15,12 @@
 
 ## State
 
-Directory `/data/vamos/`, owner `vamosd`, group `stack`, mode `2750`. Files are `0640` or `0644`: the stack reads them, only `vamosd` writes them.
+Directory `/data/vamos/` holds all VamOS OS and agent state (owner `root`, group `vamosd`, mode `1775`). Agent files live alongside root-owned OS subdirectories: `settings/` is `vamosd:vamos 2750` (files `0640`), and `authorized-apps.json` is `vamosd:vamos 0644`. `vamos` and the stack read them; only `vamosd` writes them.
 
 | Path | Content |
 | --- | --- |
 | `/data/vamos/settings/<Key>` | One file per setting. UTF-8 text; JSON for structured values; `0`/`1` for booleans. |
 | `/data/vamos/authorized-apps.json` | `{ "<app public key>": { "publicKey", "storagePublicKey", "label", "createdAt", "role" } }`. Programs may read it to encrypt recordings for every listed key, of every role. |
-| `/data/vamos/stack.json` | `{ "url", "branch", "path", "installedAt" }` of the installed stack, or absent. |
 
 Settings keys: `DeviceName`, `GithubUsername`, `GithubSshKeys`, `SshEnabled`, `PhysicalPasswordLogin`, `AppTerminalEnabled`, `BluetoothPairingUntil`, `ApiHost`.
 Programs may read `ApiHost` (default `https://api.asius.ai` when the file is missing; empty string disables the API). Only `vamosd` writes settings. `vamosd` owns `ApiHost`; a program keeps no copy.
@@ -29,7 +28,7 @@ VamOS settings and stack parameters are separate: apps use `getSettings`/`setSet
 
 ## Stack socket
 
-Unix stream socket `/run/vamos/vamosd/vamosd.sock` (directory: owner `vamosd`, group `stack`, mode `2750`), mode `0660`. Only the stack user (and root) can connect. One JSON object per line (UTF-8, `\n`).
+Unix stream socket `/run/vamos/vamosd/vamosd.sock` (directory: owner `vamosd`, group `vamos`, mode `2750`), mode `0660`. Only `vamos` (and root) can connect. One JSON object per line (UTF-8, `\n`).
 
 Protocol version: 1. The first message on each connection is `hello`. The agent answers `hello` with its own `hello`. A missing or unknown `protocol`, or another message before `hello`, gets `{"type":"error","error":{"code":-32600,"message":"…"}}` and the agent closes the connection. A program may open several connections (for example one per process). The registrations of a connection end when it closes. Methods, state, and button subscriptions combine over all connections; the busy lock holds while any connection sets it; the LEDs follow the connection that set them last.
 
@@ -106,7 +105,7 @@ Agent methods:
 | `connectNetwork(ssid, password?, hidden?)`, `disconnectNetwork(ssid?)`, `forgetNetwork(ssid)` | `null`. The change runs in the background; `operation` in the network state reports it. |
 | `setNetworkMetered(metered)` | `null`. `metered`: `"metered"`, `"unmetered"`, or `"default"` (NetworkManager decides). Applies to the active Wi-Fi connection. |
 | `getTimeChallenge`, `syncTime(challenge, unixTimeMs)` | |
-| `installStack(url, branch?)` / `uninstallStack` | `<stack.json>` / `{"removed": path \| null}`. See install flow. |
+| `installStack(url, branch?)` / `uninstallStack` | `{"url", "branch", "path", "installedAt"}` (derived from `/data/launch.sh` and `.git` metadata) / `{"removed": path \| null}`. See install flow. |
 | `getStackBranches(url)` | `{"url", "default", "branches"}`: the branches of a repository (`git ls-remote`, default branch first, at most 500). `url` is an https Git URL or `owner/repository` (GitHub). |
 | `factoryReset` | `null`. Wipes `/data` on the next boot. |
 
@@ -198,8 +197,8 @@ The agent publishes one snapshot per subscriber interval (0.2 s). Agent keys: `b
 
 ## Install flow
 
-1. No `/data/launch.sh`: service `stack` waits. The app calls `installStack`.
-2. `vamosd` clones `git clone --depth 1 --recurse-submodules --shallow-submodules [-b <branch>] <url>` into a staging folder as user `stack`, checks `launch.sh`, deletes any leftover `/data/<repo name>` (using `/usr/lib/vamos/stack-remove` if owned by another user), and moves the clone into `/data/<repo name>`. All stack files belong to `stack`.
+1. No `/data/launch.sh`: if one valid `/data/<name>/launch.sh` exists, stage 1, service `stack`, and `vamosd` link `/data/launch.sh -> <name>/launch.sh` automatically. Otherwise service `stack` waits and the app calls `installStack`.
+2. `vamosd` clones `git clone --depth 1 --recurse-submodules --shallow-submodules [-b <branch>] <url>` into a staging folder as user `vamos`, checks `launch.sh`, deletes any leftover `/data/<repo name>` (using `/usr/lib/vamos/stack-remove` if owned by another user), and moves the clone into `/data/<repo name>`. All stack files belong to `vamos`.
 3. No `launch.sh` in the clone root: `vamosd` deletes the clone and returns an error.
-4. `vamosd` copies `launch.sh` to `/data/launch.sh` (mode `0755`), writes `stack.json`, and starts `stack`.
-5. `uninstallStack` stops `stack`, deletes `/data/<repo name>`, `/data/launch.sh`, and `stack.json`.
+4. `vamosd` sets mode `0755` on `<repo name>/launch.sh`, creates relative symlink `/data/launch.sh -> <repo name>/launch.sh`, and starts `stack`. Stack metadata (`url`, `branch`, `path`, `installedAt`) is derived directly from `/data/launch.sh` and `.git/{HEAD,config}`.
+5. `uninstallStack` stops `stack` and deletes `/data/<repo name>` and `/data/launch.sh`.
