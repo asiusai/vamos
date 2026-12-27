@@ -381,6 +381,22 @@ class AgentToolsTest(unittest.TestCase):
     self.assertIn("live-stream", seen)
     stopped = call("app", "stopCommand", {"sessionId": bg["sessionId"]})["result"]
     self.assertTrue(stopped["stopped"])
+    self.assertIn("stdout", stopped)
+
+    # Bad cwd fails immediately on startCommand; inverted readFile range fails; listFiles supports offset.
+    bad_cwd = call("app", "startCommand", {"command": "echo hi", "cwd": str(self.tmp / "missing-dir")})
+    self.assertIn("error", bad_cwd)
+    (self.tmp / "a.txt").write_text("1\n2\n3\n")
+    (self.tmp / "b.txt").write_text("x\n")
+    inv_read = call("app", "readFile", {"path": str(self.tmp / "a.txt"), "startLine": 3, "endLine": 1})
+    self.assertIn("error", inv_read)
+    listed_page = call("app", "listFiles", {"path": str(self.tmp), "maxEntries": 1, "offset": 0})["result"]
+    self.assertEqual(listed_page["offset"], 0)
+    self.assertEqual(listed_page["totalEntries"], 2)
+    self.assertTrue(listed_page["truncated"])
+    listed_page2 = call("app", "listFiles", {"path": str(self.tmp), "maxEntries": 1, "offset": 1})["result"]
+    self.assertEqual(listed_page2["entries"][0]["name"], "b.txt")
+    self.assertFalse(listed_page2["truncated"])
 
 
 class RouteTest(unittest.TestCase):

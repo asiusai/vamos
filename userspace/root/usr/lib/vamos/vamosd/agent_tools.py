@@ -25,9 +25,9 @@ AS_OWNER: list[str] = ["sudo", "-n", "-H", "-u", "vamos"]
 DEFAULT_TIMEOUT_MS = 30_000
 MAX_TIMEOUT_MS = 120_000
 MIN_TIMEOUT_MS = 100
-DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024
-MAX_OUTPUT_BYTES = 256 * 1024
-MAX_FILE_WRITE_BYTES = 1024 * 1024
+DEFAULT_MAX_OUTPUT_BYTES = 32 * 1024
+MAX_OUTPUT_BYTES = 128 * 1024
+MAX_FILE_WRITE_BYTES = 128 * 1024
 MAX_BG_COMMANDS = 8
 BG_COMMAND_TTL_S = 30 * 60
 BG_BUFFER_BYTES = 256 * 1024
@@ -55,13 +55,13 @@ if op == "list":
   if not p.is_dir():
     raise ValueError(f"Not a directory: {p}")
   limit = max(1, min(1000, int(req.get("maxEntries", 200))))
-  entries = []
-  truncated = False
+  offset = max(0, int(req.get("offset") or 0))
   names = sorted(os.listdir(p))
-  for name in names:
-    if len(entries) >= limit:
-      truncated = True
-      break
+  total_entries = len(names)
+  page = names[offset:offset + limit]
+  truncated = offset + len(page) < total_entries
+  entries = []
+  for name in page:
     child = p / name
     try:
       st = child.lstat()
@@ -76,7 +76,7 @@ if op == "list":
       entries.append({"name": name, "type": kind, "size": int(st.st_size), "mtime": int(st.st_mtime)})
     except OSError:
       entries.append({"name": name, "type": "other", "size": 0, "mtime": 0})
-  print(json.dumps({"path": str(p), "entries": entries, "truncated": truncated}))
+  print(json.dumps({"path": str(p), "offset": offset, "totalEntries": total_entries, "entries": entries, "truncated": truncated}))
 
 elif op == "read":
   p = resolve_path(req["path"])
@@ -85,17 +85,30 @@ elif op == "read":
   if not p.is_file():
     raise ValueError(f"Not a file: {p}")
   size = p.stat().st_size
-  max_bytes = max(1024, min(262144, int(req.get("maxBytes", 65536))))
+  max_bytes = max(1024, min(131072, int(req.get("maxBytes", 65536))))
   start_line = max(1, int(req.get("startLine") or 1))
   end_line = req.get("endLine")
   if end_line is not None:
-    end_line = max(start_line, int(end_line))
+    end_line = int(end_line)
+    if end_line < start_line:
+      raise ValueError(f"end_line ({end_line}) must be >= start_line ({start_line})")
   raw = p.read_bytes()
   if b"\x00" in raw[:8192]:
     raise ValueError("File appears to be binary")
   text = raw.decode("utf-8", errors="replace")
   lines = text.splitlines(keepends=True)
   total_lines = len(lines)
+  if total_lines == 0 or start_line > total_lines:
+    print(json.dumps({
+      "path": str(p),
+      "content": "",
+      "totalLines": total_lines,
+      "startLine": 0,
+      "endLine": 0,
+      "size": int(size),
+      "truncated": False,
+    }))
+    sys.exit(0)
   slice_end = min(total_lines, end_line) if end_line is not None else total_lines
   selected = lines[start_line - 1:slice_end]
   out_parts = []
@@ -113,14 +126,12 @@ elif op == "read":
     out_parts.append(line)
     used += len(encoded)
     actual_end = idx
-  if end_line is not None and slice_end < total_lines:
-    truncated = truncated or False
   print(json.dumps({
     "path": str(p),
     "content": "".join(out_parts),
     "totalLines": total_lines,
-    "startLine": start_line if total_lines else 0,
-    "endLine": actual_end if total_lines else 0,
+    "startLine": start_line,
+    "endLine": actual_end,
     "size": int(size),
     "truncated": truncated,
   }))
@@ -129,11 +140,14 @@ elif op == "write":
   p = resolve_path(req["path"])
   content = req["content"]
   data = content.encode("utf-8")
-  if len(data) > 1024 * 1024:
-    raise ValueError("File content exceeds 1 MiB limit")
-  p.parent.mkdir(parents=True, exist_ok=True)
-  mode = p.stat().st_mode & 0o777 if p.exists() and not p.is_symlink() else 0o644
-  fd, tmp = tempfile.mkstemp(prefix=".asius-write-", dir=str(p.parent))
+  if len(data) > 131072:
+    raise ValueError("File content exceeds 128 KiB single-call limit")
+  try:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    mode = p.stat().st_mode & 0o777 if p.exists() and not p.is_symlink() else 0o644
+    fd, tmp = tempfile.mkstemp(prefix=".asius-write-", dir=str(p.parent))
+  except PermissionError:
+    raise PermissionError(f"Permission denied writing {p}") from None
   try:
     with os.fdopen(fd, "wb") as f:
       f.write(data)
@@ -141,6 +155,12 @@ elif op == "write":
       os.fsync(f.fileno())
     os.chmod(tmp, mode)
     os.replace(tmp, p)
+  except PermissionError:
+    try:
+      os.unlink(tmp)
+    except OSError:
+      pass
+    raise PermissionError(f"Permission denied writing {p}") from None
   except Exception:
     try:
       os.unlink(tmp)
@@ -157,22 +177,25 @@ elif op == "edit":
   new_text = req["newText"]
   replace_all = bool(req.get("replaceAll", False))
   if not old_text:
-    raise ValueError("oldText must not be empty")
+    raise ValueError("old_text must not be empty")
   raw = p.read_bytes()
   if b"\x00" in raw[:8192]:
     raise ValueError("Cannot edit a binary file")
   text = raw.decode("utf-8")
   count = text.count(old_text)
   if count == 0:
-    raise ValueError("oldText not found in file")
+    raise ValueError("old_text not found in file")
   if count > 1 and not replace_all:
-    raise ValueError(f"oldText matches {count} times; provide more context or set replaceAll=true")
+    raise ValueError(f"old_text matches {count} times; provide more context or set replace_all=true")
   updated = text.replace(old_text, new_text) if replace_all else text.replace(old_text, new_text, 1)
   data = updated.encode("utf-8")
   if len(data) > 1024 * 1024:
     raise ValueError("Edited file exceeds 1 MiB limit")
   mode = p.stat().st_mode & 0o777
-  fd, tmp = tempfile.mkstemp(prefix=".asius-edit-", dir=str(p.parent))
+  try:
+    fd, tmp = tempfile.mkstemp(prefix=".asius-edit-", dir=str(p.parent))
+  except PermissionError:
+    raise PermissionError(f"Permission denied editing {p}") from None
   try:
     with os.fdopen(fd, "wb") as f:
       f.write(data)
@@ -180,6 +203,12 @@ elif op == "edit":
       os.fsync(f.fileno())
     os.chmod(tmp, mode)
     os.replace(tmp, p)
+  except PermissionError:
+    try:
+      os.unlink(tmp)
+    except OSError:
+      pass
+    raise PermissionError(f"Permission denied editing {p}") from None
   except Exception:
     try:
       os.unlink(tmp)
@@ -290,17 +319,20 @@ def _run_file_helper(payload: dict[str, Any]) -> dict[str, Any]:
   return json.loads(result.stdout)
 
 
-def _bounded_read(stream, sink: bytearray, limit: int, flag: list[bool]) -> None:
+def _bounded_read(stream, sink: bytearray, budget: list[int], lock: threading.Lock, flag: list[bool]) -> None:
   try:
     while True:
       chunk = stream.read(4096)
       if not chunk:
         break
-      remaining = limit - len(sink)
-      if remaining > 0:
-        sink.extend(chunk[:remaining])
-      if len(chunk) > remaining:
-        flag[0] = True
+      with lock:
+        remaining = budget[0]
+        if remaining > 0:
+          take = chunk[:remaining]
+          sink.extend(take)
+          budget[0] -= len(take)
+        if len(chunk) > remaining:
+          flag[0] = True
   except OSError:
     pass
   finally:
@@ -308,6 +340,19 @@ def _bounded_read(stream, sink: bytearray, limit: int, flag: list[bool]) -> None
       stream.close()
     except OSError:
       pass
+
+
+def _validate_cwd(workdir: str) -> None:
+  check = subprocess.run(
+    _owner_command("test", "-d", workdir),
+    env=_owner_env(),
+    stdin=subprocess.DEVNULL,
+    capture_output=True,
+    timeout=5,
+    check=False,
+  )
+  if check.returncode != 0:
+    raise ValueError(f"Working directory not found: {workdir}")
 
 
 def exec_command(command: str, cwd: str | None = None, timeout_ms: int | None = None, max_output_bytes: int | None = None) -> dict[str, Any]:
@@ -319,6 +364,7 @@ def exec_command(command: str, cwd: str | None = None, timeout_ms: int | None = 
   workdir = cwd or _default_cwd()
   if "\x00" in workdir or "\x00" in command:
     raise ValueError("Invalid null byte in command")
+  _validate_cwd(workdir)
   shell_cmd = _owner_command("bash", "-lc", f"cd -- {subprocess.list2cmdline([workdir])} && {command}" if AS_OWNER else command)
   process = subprocess.Popen(
     shell_cmd,
@@ -332,9 +378,11 @@ def exec_command(command: str, cwd: str | None = None, timeout_ms: int | None = 
   )
   out_buf = bytearray()
   err_buf = bytearray()
+  budget = [cap]
+  buf_lock = threading.Lock()
   truncated = [False]
-  t_out = threading.Thread(target=_bounded_read, args=(process.stdout, out_buf, cap, truncated), daemon=True)
-  t_err = threading.Thread(target=_bounded_read, args=(process.stderr, err_buf, cap, truncated), daemon=True)
+  t_out = threading.Thread(target=_bounded_read, args=(process.stdout, out_buf, budget, buf_lock, truncated), daemon=True)
+  t_err = threading.Thread(target=_bounded_read, args=(process.stderr, err_buf, budget, buf_lock, truncated), daemon=True)
   t_out.start()
   t_err.start()
   deadline = time.monotonic() + timeout / 1000.0
@@ -429,6 +477,7 @@ class CommandManager:
     workdir = cwd or _default_cwd()
     if "\x00" in workdir or "\x00" in command:
       raise ValueError("Invalid null byte in command")
+    _validate_cwd(workdir)
     with self._lock:
       self._reap_locked()
       running = sum(1 for s in self._sessions.values() if s.process.poll() is None)
@@ -464,7 +513,8 @@ class CommandManager:
       with session.lock:
         out_data, out_more = _drain(session.stdout, cap)
         session.stdout_bytes -= len(out_data)
-        err_data, err_more = _drain(session.stderr, cap)
+        err_cap = max(0, cap - len(out_data))
+        err_data, err_more = _drain(session.stderr, err_cap)
         session.stderr_bytes -= len(err_data)
         truncated = session.truncated or out_more or err_more
         session.truncated = False
@@ -489,7 +539,21 @@ class CommandManager:
     was_running = session.process.poll() is None
     if was_running:
       _kill_process_group(session.process)
-    return {"sessionId": session_id, "stopped": was_running, "exitCode": session.process.poll()}
+    with session.lock:
+      out_data, out_more = _drain(session.stdout, DEFAULT_MAX_OUTPUT_BYTES)
+      session.stdout_bytes -= len(out_data)
+      err_cap = max(0, DEFAULT_MAX_OUTPUT_BYTES - len(out_data))
+      err_data, err_more = _drain(session.stderr, err_cap)
+      session.stderr_bytes -= len(err_data)
+      truncated = session.truncated or out_more or err_more
+    return {
+      "sessionId": session_id,
+      "stopped": was_running,
+      "exitCode": session.process.poll(),
+      "stdout": out_data.decode("utf-8", errors="replace"),
+      "stderr": err_data.decode("utf-8", errors="replace"),
+      "truncated": truncated,
+    }
 
   def close_owner(self, owner: str) -> None:
     with self._lock:
@@ -529,8 +593,13 @@ def _drain(queue: deque[bytes], cap: int) -> tuple[bytes, bool]:
 commands = CommandManager()
 
 
-def list_files(path: str, max_entries: int | None = None) -> dict[str, Any]:
-  return _run_file_helper({"op": "list", "path": path, "maxEntries": 200 if max_entries is None else int(max_entries)})
+def list_files(path: str, max_entries: int | None = None, offset: int | None = None) -> dict[str, Any]:
+  return _run_file_helper({
+    "op": "list",
+    "path": path,
+    "maxEntries": 200 if max_entries is None else int(max_entries),
+    "offset": 0 if offset is None else int(offset),
+  })
 
 
 def read_file(path: str, start_line: int | None = None, end_line: int | None = None, max_bytes: int | None = None) -> dict[str, Any]:
@@ -539,14 +608,14 @@ def read_file(path: str, start_line: int | None = None, end_line: int | None = N
     "path": path,
     "startLine": 1 if start_line is None else int(start_line),
     "endLine": None if end_line is None else int(end_line),
-    "maxBytes": DEFAULT_MAX_OUTPUT_BYTES if max_bytes is None else int(max_bytes),
+    "maxBytes": 65536 if max_bytes is None else int(max_bytes),
   })
 
 
 def write_file(path: str, content: str) -> dict[str, Any]:
   program.require_idle()
   if len(content.encode("utf-8")) > MAX_FILE_WRITE_BYTES:
-    raise ValueError("File content exceeds 1 MiB limit")
+    raise ValueError("File content exceeds 128 KiB single-call limit")
   return _run_file_helper({"op": "write", "path": path, "content": content})
 
 

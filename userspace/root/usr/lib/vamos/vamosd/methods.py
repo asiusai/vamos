@@ -176,9 +176,9 @@ def execCommand(command: str, cwd: str | None = None, timeoutMs: int | None = No
   return agent_tools.exec_command(command, cwd, timeoutMs, maxOutputBytes)
 
 
-@dispatcher.add_method(path=_string, maxEntries=either(one_of(None), _int))
-def listFiles(path: str, maxEntries: int | None = None) -> dict[str, Any]:
-  return agent_tools.list_files(path, maxEntries)
+@dispatcher.add_method(path=_string, maxEntries=either(one_of(None), _int), offset=either(one_of(None), _int))
+def listFiles(path: str, maxEntries: int | None = None, offset: int | None = None) -> dict[str, Any]:
+  return agent_tools.list_files(path, maxEntries, offset)
 
 
 @dispatcher.add_method(path=_string, startLine=either(one_of(None), _int), endLine=either(one_of(None), _int),
