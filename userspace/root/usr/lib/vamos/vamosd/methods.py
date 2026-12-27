@@ -10,6 +10,7 @@ from typing import Any
 
 import requests
 
+from vamos.vamosd import agent_tools
 from vamos.vamosd import network as _network  # noqa: F401  registers the network methods
 from vamos.vamosd import relayd, stack
 from vamos.vamosd.clock import ClockChallenges
@@ -18,8 +19,18 @@ from vamos.vamosd.dispatch import _json_value, _string, dispatcher
 from vamos.vamosd.identity import get_device_identity
 from vamos.vamosd.log import log
 from vamos.vamosd.program import ProgramError, program
-from vamos.vamosd.relayd import CONNECTING_ROLES, ROLES, add_storage_app, app_role, forget_app, load_authorized_apps, pairing_url, set_app_role
-from vamos.vamosd.rpc import INVALID_PARAMS, METHOD_NOT_FOUND, NOT_ALLOWED, NOT_AUTHORIZED, dict_of, either, error_object, handle, list_of, one_of, regex
+from vamos.vamosd.relayd import (
+  FULL_PERMISSIONS,
+  PERMISSION_KEYS,
+  add_authorized_peer,
+  app_permissions,
+  forget_app,
+  load_authorized_apps,
+  normalize_permissions,
+  pairing_url,
+  set_app_permissions,
+)
+from vamos.vamosd.rpc import INVALID_PARAMS, METHOD_NOT_FOUND, NOT_ALLOWED, NOT_AUTHORIZED, boolean, dict_of, either, error_object, handle, list_of, one_of, regex
 from vamos.vamosd.settings import KEYS, Settings
 
 OS_VERSION_FILE = Path("/VERSION")
@@ -45,11 +56,17 @@ WRITABLE_SETTINGS = {"SshEnabled", "PhysicalPasswordLogin", "ApiHost"}
 # Settings that change device access: the busy lock blocks them.
 ACCESS_SETTINGS = {"SshEnabled", "PhysicalPasswordLogin", "ApiHost"}
 LIVE_SETTINGS = ("SshEnabled", "PhysicalPasswordLogin", "AppTerminalEnabled", "ApiHost")
-# vamosd methods for the read role. Every other vamosd method and the terminal need the write role.
+# vamosd methods for peers with read (without write). Every other vamosd method, agent tools, and the terminal need write.
 READ_METHODS = frozenset({"echo", "getCapabilities", "getSettings", "getNetworkState"})
 # Methods that can take long. Transports run them outside their receive loop.
-BLOCKING_METHODS = {"installStack", "getStackBranches", "uninstallStack", "connectNetwork", "setGithubUsername", "factoryReset",
-                    "getNetworkState"}
+BLOCKING_METHODS = {
+  "installStack", "getStackBranches", "uninstallStack", "connectNetwork", "setGithubUsername", "factoryReset",
+  "getNetworkState", "execCommand", "startCommand", "pollCommand", "stopCommand",
+  "listFiles", "readFile", "writeFile", "editFile", "searchFiles",
+}
+
+_int = lambda v: isinstance(v, int) and not isinstance(v, bool)
+_permissions_param = dict_of(one_of(*PERMISSION_KEYS), boolean)
 
 clock_challenges = ClockChallenges()
 
@@ -121,7 +138,7 @@ def setDeviceName(name: str) -> dict[str, str]:
 
 
 def _peer(app: dict[str, Any]) -> dict[str, Any]:
-  return {"publicKey": app["publicKey"], "label": app.get("label"), "createdAt": app.get("createdAt"), "role": app["role"]}
+  return {"publicKey": app["publicKey"], "label": app.get("label"), "createdAt": app.get("createdAt"), "permissions": dict(app["permissions"])}
 
 
 @dispatcher.add_method
@@ -134,22 +151,55 @@ def removeAuthorizedPeer(publicKey: str) -> dict[str, Any]:
   return {"removed": forget_app(publicKey)}
 
 
-@dispatcher.add_method(publicKey=_string, role=one_of(*ROLES),
+@dispatcher.add_method(publicKey=_string, permissions=_permissions_param,
                        storagePublicKey=either(one_of(None), _string),
                        label=either(one_of(None), regex(r"[^\x00-\x1f]{1,80}")))
-def setAuthorizedPeer(publicKey: str, role: str, storagePublicKey: str | None = None, label: str | None = None) -> dict[str, Any]:
-  """Add a storage-only peer (with storagePublicKey and label) or change an existing peer's role."""
+def setAuthorizedPeer(publicKey: str, permissions: dict[str, bool], storagePublicKey: str | None = None, label: str | None = None) -> dict[str, Any]:
+  """Add a peer directly by public key (with storagePublicKey and label) or change an existing peer's permissions."""
+  perms = normalize_permissions(permissions)
   if storagePublicKey is not None or label is not None:
-    if role != "storage" or not storagePublicKey or not label:
-      raise ValueError("Adding a peer requires role='storage', storagePublicKey, and label")
-    return _peer(add_storage_app(publicKey, storagePublicKey, label))
-  return _peer(set_app_role(publicKey, role))
+    if not storagePublicKey or not label:
+      raise ValueError("Adding a peer requires storagePublicKey and label")
+    return _peer(add_authorized_peer(publicKey, storagePublicKey, perms, label))
+  return _peer(set_app_permissions(publicKey, perms))
 
 
-@dispatcher.add_method(role=one_of(*ROLES))
-def getPairingUrl(role: str) -> str:
+@dispatcher.add_method(permissions=_permissions_param)
+def getPairingUrl(permissions: dict[str, bool]) -> str:
   program.require_idle()
-  return pairing_url(get_device_identity(), role)
+  return pairing_url(get_device_identity(), permissions)
+
+
+@dispatcher.add_method(command=_string, cwd=either(one_of(None), _string),
+                       timeoutMs=either(one_of(None), _int), maxOutputBytes=either(one_of(None), _int))
+def execCommand(command: str, cwd: str | None = None, timeoutMs: int | None = None, maxOutputBytes: int | None = None) -> dict[str, Any]:
+  return agent_tools.exec_command(command, cwd, timeoutMs, maxOutputBytes)
+
+
+@dispatcher.add_method(path=_string, maxEntries=either(one_of(None), _int))
+def listFiles(path: str, maxEntries: int | None = None) -> dict[str, Any]:
+  return agent_tools.list_files(path, maxEntries)
+
+
+@dispatcher.add_method(path=_string, startLine=either(one_of(None), _int), endLine=either(one_of(None), _int),
+                       maxBytes=either(one_of(None), _int))
+def readFile(path: str, startLine: int | None = None, endLine: int | None = None, maxBytes: int | None = None) -> dict[str, Any]:
+  return agent_tools.read_file(path, startLine, endLine, maxBytes)
+
+
+@dispatcher.add_method(path=_string, content=_string)
+def writeFile(path: str, content: str) -> dict[str, Any]:
+  return agent_tools.write_file(path, content)
+
+
+@dispatcher.add_method(path=_string, oldText=_string, newText=_string, replaceAll=either(one_of(None), boolean))
+def editFile(path: str, oldText: str, newText: str, replaceAll: bool | None = None) -> dict[str, Any]:
+  return agent_tools.edit_file(path, oldText, newText, bool(replaceAll))
+
+
+@dispatcher.add_method(path=_string, query=_string, maxMatches=either(one_of(None), _int))
+def searchFiles(path: str, query: str, maxMatches: int | None = None) -> dict[str, Any]:
+  return agent_tools.search_files(path, query, maxMatches)
 
 
 def validate_ssh_keys(text: str) -> str:
@@ -274,22 +324,29 @@ def _stack_info(role: str | None = None, *, include_methods: bool = False) -> di
   return result
 
 
-def get_capabilities(role: str) -> dict[str, Any]:
-  """Methods that this app's role may call: vamosd methods in os.methods, stack methods in stack.methods."""
-  return {"role": role, "os": {"version": os_version(), "methods": agent_methods(role)}, "stack": _stack_info(role, include_methods=True)}
+def get_capabilities(permissions: dict[str, bool]) -> dict[str, Any]:
+  """Methods that this peer's permissions allow: vamosd methods in os.methods, stack methods in stack.methods."""
+  role = "write" if permissions["write"] else "read"
+  return {"permissions": dict(permissions), "os": {"version": os_version(), "methods": agent_methods(permissions)},
+          "stack": _stack_info(role, include_methods=True)}
 
 
-def methods_for(sender: str, transport: str, role: str = "write") -> dict[str, Any]:
+def methods_for(sender: str, transport: str, permissions: dict[str, bool] | None = None) -> dict[str, Any]:
+  perms = dict(FULL_PERMISSIONS) if permissions is None else permissions
   return dispatcher | {
-    "getCapabilities": lambda: get_capabilities(role),
+    "getCapabilities": lambda: get_capabilities(perms),
     "getTimeChallenge": lambda: clock_challenges.challenge(sender),
     "syncTime": lambda challenge, unixTimeMs: clock_challenges.sync(sender, challenge, unixTimeMs),
+    "startCommand": lambda command, cwd=None: agent_tools.commands.start(sender, command, cwd) if isinstance(command, str) and (cwd is None or isinstance(cwd, str)) else (_ for _ in ()).throw(TypeError("invalid param")),
+    "pollCommand": lambda sessionId, maxBytes=None: agent_tools.commands.poll(sender, sessionId, maxBytes) if isinstance(sessionId, str) and (maxBytes is None or _int(maxBytes)) else (_ for _ in ()).throw(TypeError("invalid param")),
+    "stopCommand": lambda sessionId: agent_tools.commands.stop(sender, sessionId) if isinstance(sessionId, str) else (_ for _ in ()).throw(TypeError("invalid param")),
   }
 
 
-def agent_methods(role: str = "write") -> list[str]:
-  """vamosd methods that the role may call. getCapabilities returns them as os.methods."""
-  return sorted(name for name in methods_for("", "") if role == "write" or name in READ_METHODS)
+def agent_methods(permissions: dict[str, bool] | None = None) -> list[str]:
+  """vamosd methods that the permissions allow. getCapabilities returns them as os.methods."""
+  perms = dict(FULL_PERMISSIONS) if permissions is None else permissions
+  return sorted(name for name in methods_for("", "", perms) if perms["write"] or name in READ_METHODS)
 
 
 def _error(request_id: Any, code: int, message: str) -> dict:
@@ -297,13 +354,14 @@ def _error(request_id: Any, code: int, message: str) -> dict:
 
 
 def route(sender: str, transport: str, body: dict) -> dict:
-  """Run one JSON-RPC request from an authorized app. The app's role decides which methods it may call. Return the JSON-RPC reply."""
+  """Run one JSON-RPC request from an authorized peer. Its permissions decide which methods it may call."""
   method = body.get("method")
   request_id = body.get("id")
-  role = app_role(sender)
-  if role not in CONNECTING_ROLES:
+  perms = app_permissions(sender)
+  if not perms or not perms["read"]:
     return _error(request_id, NOT_AUTHORIZED, "App is not authorized")
-  table = methods_for(sender, transport, role)
+  role = "write" if perms["write"] else "read"
+  table = methods_for(sender, transport, perms)
   if isinstance(method, str) and method not in table and program.provides(method):
     params = body.get("params") or {}
     if not isinstance(params, dict):
@@ -314,8 +372,8 @@ def route(sender: str, transport: str, body: dict) -> dict:
       return {"jsonrpc": "2.0", "id": request_id, "error": error_object(e)}
   if isinstance(method, str) and method not in table:
     return _error(request_id, METHOD_NOT_FOUND, "Method not available: no program provides it")
-  if role != "write" and method not in READ_METHODS:
-    return _error(request_id, NOT_ALLOWED, "This app's role does not allow this method")
+  if not perms["write"] and method not in READ_METHODS:
+    return _error(request_id, NOT_ALLOWED, "This app's permissions do not allow this method")
   return json.loads(handle(body, table))
 
 

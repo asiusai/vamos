@@ -4,6 +4,7 @@ import json
 import os
 import random
 import ssl
+import sys
 import threading
 import time
 
@@ -22,10 +23,42 @@ from vamos.vamosd.session import b64, canonical, unb64
 
 AUTHORIZED_APPS_PATH = DATA_ROOT / "authorized-apps.json"
 PAIR_TOKEN_SECONDS = 300
-# Roles of authorized apps (docs/vamosd.md, "Roles"). write: every method and the terminal. read: the methods in
-# READ_METHODS and the program's readMethods, live state, recordings. storage: recording keys only, no connection.
-ROLES = ("write", "read", "storage")
-CONNECTING_ROLES = frozenset({"write", "read"})
+# Separate permissions of authorized peers (docs/vamosd.md, "Permissions").
+# storage: recording keys. read: connect, live state, read-only methods, navigation. write: everything (implies read).
+PERMISSION_KEYS = ("storage", "read", "write")
+FULL_PERMISSIONS: dict[str, bool] = {"storage": True, "read": True, "write": True}
+READ_PERMISSIONS: dict[str, bool] = {"storage": True, "read": True, "write": False}
+STORAGE_PERMISSIONS: dict[str, bool] = {"storage": True, "read": False, "write": False}
+_LEGACY_ROLES: dict[str, dict[str, bool]] = {
+  "write": FULL_PERMISSIONS,
+  "read": READ_PERMISSIONS,
+  "storage": STORAGE_PERMISSIONS,
+}
+
+
+def normalize_permissions(value: object) -> dict[str, bool]:
+  if not isinstance(value, dict) or not set(value).issubset(PERMISSION_KEYS):
+    raise ValueError("Invalid permissions")
+  for key, flag in value.items():
+    if not isinstance(flag, bool):
+      raise ValueError(f"Invalid permission flag: {key}")
+  write = bool(value.get("write", False))
+  read = bool(value.get("read", False)) or write
+  storage = bool(value.get("storage", False))
+  if not (storage or read or write):
+    raise ValueError("Select at least one permission")
+  return {"storage": storage, "read": read, "write": write}
+
+
+def _stored_permissions(app: dict) -> dict[str, bool]:
+  raw = app.get("permissions")
+  if isinstance(raw, dict):
+    try:
+      return normalize_permissions(raw)
+    except ValueError:
+      pass
+  legacy = app.get("role")
+  return dict(_LEGACY_ROLES.get(legacy, FULL_PERMISSIONS) if isinstance(legacy, str) else FULL_PERMISSIONS)
 
 
 _wake_event = threading.Event()
@@ -65,7 +98,7 @@ def decode_storage_public_key(value: str) -> xwing.PublicKey:
 
 # The relay room checks the authorized apps at each message, up to 100 times a second.
 # Validate a stored value once; key validation (base58 and ML-KEM) cost relayd 10 % of a small core.
-_authorized_cache: tuple[tuple[int, int, int] | None, dict[str, dict[str, str | int]]] | None = None
+_authorized_cache: tuple[tuple[int, int, int] | None, dict[str, dict[str, object]]] | None = None
 
 
 def authorized_apps_version() -> tuple[int, int, int] | None:
@@ -77,23 +110,23 @@ def authorized_apps_version() -> tuple[int, int, int] | None:
     return None
 
 
-def load_authorized_apps(*, strict: bool = False) -> dict[str, dict[str, str | int]]:
+def load_authorized_apps(*, strict: bool = False) -> dict[str, dict[str, object]]:
   global _authorized_cache
   try:
     version = authorized_apps_version()
     if not strict and _authorized_cache is not None and _authorized_cache[0] == version:
-      return {key: dict(record) for key, record in _authorized_cache[1].items()}
+      return {key: {**record, "permissions": dict(record["permissions"])} for key, record in _authorized_cache[1].items()}
     try:
       raw_apps = json.loads(AUTHORIZED_APPS_PATH.read_bytes())
     except FileNotFoundError:
       raw_apps = {}
     if not isinstance(raw_apps, dict):
       raise ValueError("Invalid authorized apps storage")
-    apps = {}
+    apps: dict[str, dict[str, object]] = {}
     for public_key, app in raw_apps.items():
       if not is_identity(public_key):
         continue
-      record: dict[str, str | int] = {"publicKey": public_key}
+      record: dict[str, object] = {"publicKey": public_key}
       if isinstance(app, dict):
         if isinstance(app.get("storagePublicKey"), str):
           try:
@@ -105,24 +138,26 @@ def load_authorized_apps(*, strict: bool = False) -> dict[str, dict[str, str | i
           record["label"] = app["label"]
         if isinstance(app.get("createdAt"), (int, float)):
           record["createdAt"] = int(app["createdAt"])
-        record["role"] = app["role"] if app.get("role") in ROLES else "write"
+        record["permissions"] = _stored_permissions(app)
+      else:
+        record["permissions"] = dict(FULL_PERMISSIONS)
       apps[public_key] = record
     _authorized_cache = (version, apps)
-    return {key: dict(record) for key, record in apps.items()}
+    return {key: {**record, "permissions": dict(record["permissions"])} for key, record in apps.items()}
   except Exception:
     if strict:
       raise
     return {}
 
 
-def connecting_apps() -> dict[str, dict[str, str | int]]:
-  """Apps that may open a session (relay or Bluetooth). Storage-only apps never connect."""
-  return {key: app for key, app in load_authorized_apps().items() if app["role"] in CONNECTING_ROLES}
+def connecting_apps() -> dict[str, dict[str, object]]:
+  """Peers that may open a session (relay or Bluetooth). Storage-only peers never connect."""
+  return {key: app for key, app in load_authorized_apps().items() if app["permissions"]["read"]}
 
 
-def app_role(public_key: str) -> str | None:
+def app_permissions(public_key: str) -> dict[str, bool] | None:
   app = load_authorized_apps().get(public_key)
-  return str(app["role"]) if app else None
+  return dict(app["permissions"]) if app else None
 
 
 def _notify_relay_allowlist() -> None:
@@ -130,15 +165,17 @@ def _notify_relay_allowlist() -> None:
   relay.notify_allowlist()
 
 
-def _close_peer_terminals(public_key: str) -> None:
-  from vamos.vamosd import bluetoothd, relay
+def _close_peer_sessions(public_key: str) -> None:
+  from vamos.vamosd import agent_tools, relay
   relay.terminal_manager.close_identity(public_key)
-  engine = bluetoothd.active_engine
+  agent_tools.commands.close_owner(public_key)
+  bluetoothd = sys.modules.get("vamos.vamosd.bluetoothd")
+  engine = getattr(bluetoothd, "active_engine", None) if bluetoothd is not None else None
   if engine is not None:
     engine.terminal_manager.close_identity(public_key)
 
 
-def save_authorized_apps(apps: dict[str, dict[str, str | int]]) -> None:
+def save_authorized_apps(apps: dict[str, dict[str, object]]) -> None:
   # Programs read this file to encrypt data for the paired apps.
   atomic_write(AUTHORIZED_APPS_PATH, json.dumps(apps, separators=(",", ":")).encode(), 0o644)
   _notify_relay_allowlist()
@@ -152,11 +189,10 @@ def authorized_apps_lock():
     yield
 
 
-def authorize_app(public_key: str, storage_public_key: str, role: str, label: str | None = None) -> dict[str, str | int]:
-  """Save an app with a role. A new pairing replaces the role of an app that was already paired."""
-  if role not in ROLES:
-    raise ValueError("Invalid role")
-  if role in CONNECTING_ROLES:
+def authorize_app(public_key: str, storage_public_key: str, permissions: dict[str, bool], label: str | None = None) -> dict[str, object]:
+  """Save a peer with permissions. A new authorization replaces the permissions of an existing peer."""
+  perms = normalize_permissions(permissions)
+  if perms["read"]:
     program.require_idle()
   if not is_identity(public_key):
     raise ValueError("invalid app peer key")
@@ -165,41 +201,46 @@ def authorize_app(public_key: str, storage_public_key: str, role: str, label: st
     raise ValueError("Invalid app label")
   with authorized_apps_lock():
     apps = load_authorized_apps(strict=True)
-    app = apps.get(public_key, {"publicKey": public_key, "createdAt": int(wall_time())})
-    app['storagePublicKey'] = storage_public_key
-    app["role"] = role
+    existing = apps.get(public_key)
+    if existing and existing["permissions"]["write"] and not perms["write"]:
+      if not any(app["permissions"]["write"] for key, app in apps.items() if key != public_key):
+        raise ValueError("Keep at least one app with full access")
+    app = existing or {"publicKey": public_key, "createdAt": int(wall_time())}
+    app["storagePublicKey"] = storage_public_key
+    app["permissions"] = perms
+    app.pop("role", None)
     if label:
       app["label"] = label
     apps[public_key] = app
     save_authorized_apps(apps)
-  if role != "write":
-    _close_peer_terminals(public_key)
+  if not perms["write"]:
+    _close_peer_sessions(public_key)
   return app
 
 
-def add_storage_app(public_key: str, storage_public_key: str, label: str) -> dict[str, str | int]:
-  """Give a key recording access only (for example "Share with Asius"). The key needs no session with the device."""
-  existing = load_authorized_apps(strict=True).get(public_key)
-  if existing and existing["role"] != "storage":
-    raise ValueError("This key already has device access. Change its role instead.")
-  return authorize_app(public_key, storage_public_key, "storage", label)
+def add_authorized_peer(public_key: str, storage_public_key: str, permissions: dict[str, bool], label: str) -> dict[str, object]:
+  """Add a peer directly by public key (Share with Asius, MCP OAuth, agent keys)."""
+  perms = normalize_permissions(permissions)
+  if not label or len(label) > 80:
+    raise ValueError("Invalid app label")
+  return authorize_app(public_key, storage_public_key, perms, label)
 
 
-def set_app_role(public_key: str, role: str) -> dict[str, str | int]:
-  if role not in ROLES:
-    raise ValueError("Invalid role")
+def set_app_permissions(public_key: str, permissions: dict[str, bool]) -> dict[str, object]:
+  perms = normalize_permissions(permissions)
   program.require_idle()
   with authorized_apps_lock():
     apps = load_authorized_apps(strict=True)
     if public_key not in apps:
       raise ValueError("This app is not authorized")
-    if role != "write" and not any(app["role"] == "write" for key, app in apps.items() if key != public_key):
+    if not perms["write"] and not any(app["permissions"]["write"] for key, app in apps.items() if key != public_key):
       raise ValueError("Keep at least one app with full access")
-    apps[public_key]["role"] = role
+    apps[public_key]["permissions"] = perms
+    apps[public_key].pop("role", None)
     save_authorized_apps(apps)
     app = apps[public_key]
-  if role != "write":
-    _close_peer_terminals(public_key)
+  if not perms["write"]:
+    _close_peer_sessions(public_key)
   return app
 
 
@@ -211,7 +252,7 @@ def forget_app(public_key: str) -> bool:
     if existed:
       save_authorized_apps(apps)
   if existed:
-    _close_peer_terminals(public_key)
+    _close_peer_sessions(public_key)
   return existed
 
 
@@ -224,17 +265,16 @@ def sign_jwt(payload: dict, expiry_seconds: int) -> str:
   return f"{signed}.{b64(key.sign(signed.encode()))}"
 
 
-def pairing_url(recipient: str, role: str) -> str:
-  """A one-time invitation for another app. The signed token holds the role that the device grants."""
-  if role not in ROLES:
-    raise ValueError("Invalid role")
-  token = sign_jwt({"type": "pair", "to": recipient, "role": role, "jti": pairing_invitation.issue(recipient, PAIR_TOKEN_SECONDS)}, PAIR_TOKEN_SECONDS)
+def pairing_url(recipient: str, permissions: dict[str, bool]) -> str:
+  """A one-time invitation for another app. The signed token holds the permissions that the device grants."""
+  perms = normalize_permissions(permissions)
+  token = sign_jwt({"type": "pair", "to": recipient, "permissions": perms, "jti": pairing_invitation.issue(recipient, PAIR_TOKEN_SECONDS)}, PAIR_TOKEN_SECONDS)
   _notify_relay_allowlist()
   return f"https://app.asius.ai/pair#token={token}"
 
 
-def verify_pair_token(token: str | None, recipient: str) -> str | None:
-  """Consume a valid invitation. Return its role, or None."""
+def verify_pair_token(token: str | None, recipient: str) -> dict[str, bool] | None:
+  """Consume a valid invitation. Return its permissions, or None."""
   try:
     if not isinstance(token, str) or len(token) > 16384:
       return None
@@ -244,11 +284,12 @@ def verify_pair_token(token: str | None, recipient: str) -> str | None:
       return None
     verify_signature(recipient, unb64(algorithm['key']), unb64(signature), f"{header}.{payload}".encode())
     verified = json.loads(unb64(payload))
-    role = verified.get("role")
-    if (verified.get("type") == "pair" and verified.get("to") == recipient and role in ROLES and
-        pairing_invitation.consume(verified.get("jti"), recipient)):
+    if verified.get("type") != "pair" or verified.get("to") != recipient or "permissions" not in verified:
+      return None
+    perms = normalize_permissions(verified["permissions"])
+    if pairing_invitation.consume(verified.get("jti"), recipient):
       _notify_relay_allowlist()
-      return role
+      return perms
     return None
   except Exception:
     return None

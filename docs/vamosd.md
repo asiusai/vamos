@@ -20,7 +20,7 @@ Directory `/data/vamos/` holds all VamOS OS and agent state (owner `root`, group
 | Path | Content |
 | --- | --- |
 | `/data/vamos/settings/<Key>` | One file per setting. UTF-8 text; JSON for structured values; `0`/`1` for booleans. |
-| `/data/vamos/authorized-apps.json` | `{ "<app public key>": { "publicKey", "storagePublicKey", "label", "createdAt", "role" } }`. Programs may read it to encrypt recordings for every listed key, of every role. |
+| `/data/vamos/authorized-apps.json` | `{ "<app public key>": { "publicKey", "storagePublicKey", "label", "createdAt", "permissions": { "storage", "read", "write" } } }`. Programs read it to wrap recording keys for every peer with `storage: true`. |
 
 Settings keys: `DeviceName`, `GithubUsername`, `GithubSshKeys`, `SshEnabled`, `PhysicalPasswordLogin`, `AppTerminalEnabled`, `BluetoothPairingUntil`, `ApiHost`.
 Programs may read `ApiHost` (default `https://api.asius.ai` when the file is missing; empty string disables the API). Only `vamosd` writes settings. `vamosd` owns `ApiHost`; a program keeps no copy.
@@ -68,21 +68,21 @@ A compromised program can use these operations while it runs. It cannot copy the
 
 Errors: `-32602` for a request that the rules above refuse, `-32601` for an unknown request, `-32000` when the identity is unavailable.
 
-## Roles
+## Permissions
 
-Each authorized app has one role. The agent checks it for every request on both transports.
+Each authorized peer has three boolean permissions: `storage`, `read`, and `write`. `write` implies `read`. At least one permission must be true. `vamosd` enforces `read` and `write` on relay and Bluetooth; storage uploaders enforce `storage`.
 
-| Role | Gets | Granted by |
+| Permission | Gets | Granted by |
 | --- | --- | --- |
-| `write` | Every method, the terminal, live state, recordings. | Bluetooth pairing (button), or an invitation with role `write`. |
-| `read` | Agent methods `echo`, `getCapabilities`, `getSettings`, `getNetworkState`; the program's `readMethods`; live state; recordings. No terminal. | An invitation with role `read` (for example a car screen). |
-| `storage` | Recording keys only. The key never opens a session: the relay does not admit it and Bluetooth refuses it. | An invitation with role `storage` (the device still sends its `pair-response`), or `setAuthorizedPeer` with `role: "storage"` (for example "Share with Asius"). |
+| `storage` | Recording keys in `access.json`. Without `read`, the key never opens a session. | Bluetooth pairing, invitation, or `setAuthorizedPeer` (for example "Share with Asius" or an MCP agent). |
+| `read` | Agent methods `echo`, `getCapabilities`, `getSettings`, `getNetworkState`; the program's `readMethods` (Live, navigation, read-only params); live state. No terminal, files, or writes. | Bluetooth pairing, invitation, or `setAuthorizedPeer`. |
+| `write` | Everything (implies `read`): all settings/params, stack management, peer management, terminal, `execCommand`/`startCommand`, and file RPCs. With `storage`, also grants recording publication/deletion in `access.json`. | Bluetooth pairing (default), invitation, or `setAuthorizedPeer`. |
 
-- Only `write` apps manage access: `getPairingUrl(role)`, `setAuthorizedPeer`, `removeAuthorizedPeer`.
-- The invitation token holds the role. The device saves the app with that role after it consumes the invitation. A new pairing replaces the role of a paired app.
-- A record without `role` has role `write`.
-- `setAuthorizedPeer` refuses a role change that leaves no `write` app.
-- `getCapabilities` returns the caller's `role` and only the methods that the role may call.
+- Only `write` peers manage access: `getPairingUrl(permissions)`, `setAuthorizedPeer`, `removeAuthorizedPeer`.
+- The invitation token holds `permissions`. The device saves the peer with those permissions after consuming the invitation.
+- Legacy records with `"role"` on disk map on load (`write` -> all true, `read` -> `storage` + `read`, `storage` -> `storage` only).
+- `setAuthorizedPeer` refuses a change that leaves no `write` peer.
+- `getCapabilities` returns the caller's `permissions` and only the methods that it may call.
 
 ## App methods
 
@@ -93,13 +93,17 @@ Agent methods:
 | Method | Result |
 | --- | --- |
 | `echo(message)` | `message` |
-| `getCapabilities` | `{"role", "os":{"version","methods":[…]}, "stack":{"url"?,"branch"?,"path"?,"installedAt"?,"name","version","methods"} \| null}`. `role` is the caller's role. `os.methods` lists the `vamosd` methods and `stack.methods` the stack methods that this role may call. |
+| `getCapabilities` | `{"permissions": {"storage","read","write"}, "os":{"version","methods":[…]}, "stack":{"url"?,"branch"?,"path"?,"installedAt"?,"name","version","methods"} \| null}`. `os.methods` lists the `vamosd` methods and `stack.methods` the stack methods that this peer may call. |
 | `setDeviceName(name)` | `{"name"}` |
 | `getSettings(names?)` | `{<key>: value}`. Readable keys: `ApiHost`, `AppTerminalEnabled`, `DeviceName`, `GithubSshKeys`, `GithubUsername`, `PhysicalPasswordLogin`, `SshEnabled`. Without `names`: all of them. |
 | `setSettings(settings)` | `{<key>: new value}`. Writable keys: `SshEnabled`, `PhysicalPasswordLogin`, `ApiHost`. `null` restores the default. All keys or none: an unknown key fails with `-32602`, a wrong type with `-32000`. All writable keys need an idle device. |
-| `getAuthorizedPeers` / `removeAuthorizedPeer(publicKey)` | `{"peers":[{"publicKey","label","createdAt","role"}]}` / `{"removed": bool}` |
-| `getPairingUrl(role)` | One-time invitation URL for another app, 5 minutes. `role`: `write`, `read`, or `storage`. Needs an idle device. |
-| `setAuthorizedPeer(publicKey, role, storagePublicKey?, label?)` | The peer record. `role`: `write`, `read`, or `storage`. Changes an existing peer's role (needs an idle device, refuses to leave no `write` app) or adds a `storage`-only peer when `storagePublicKey` and `label` are provided. |
+| `getAuthorizedPeers` / `removeAuthorizedPeer(publicKey)` | `{"peers":[{"publicKey","label","createdAt","permissions"}]}` / `{"removed": bool}` |
+| `getPairingUrl(permissions)` | One-time invitation URL for another app, 5 minutes. `permissions`: `{"storage","read","write"}`. Needs an idle device. |
+| `setAuthorizedPeer(publicKey, permissions, storagePublicKey?, label?)` | The peer record. Updates an existing peer's permissions (needs an idle device, refuses to leave no `write` peer) or adds a peer directly by public key when `storagePublicKey` and `label` are provided (needs an idle device when `read` or `write` is true). |
+| `execCommand(command, cwd?, timeoutMs?, maxOutputBytes?)` | `{"exitCode","stdout","stderr","timedOut","truncated"}`. Runs `bash -lc` as `vamos`. Write permission and idle device required. |
+| `startCommand(command, cwd?)` / `pollCommand(sessionId, maxBytes?)` / `stopCommand(sessionId)` | Background shell command as `vamos`. Write permission and idle device required. |
+| `listFiles(path, maxEntries?)` / `readFile(path, startLine?, endLine?, maxBytes?)` / `searchFiles(path, query, maxMatches?)` | Read directory entries, UTF-8 text slices, or text matches as `vamos`. Write permission required. |
+| `writeFile(path, content)` / `editFile(path, oldText, newText, replaceAll?)` | Atomic UTF-8 file write or exact search/replace as `vamos`. Write permission and idle device required. |
 | `setGithubUsername(username)` | `{"username": name \| null}`. An empty name removes the keys. |
 | `getNetworkState(scan?)` | See network state below. `scan: true` triggers a fresh Wi-Fi scan first. |
 | `connectNetwork(ssid, password?, hidden?)`, `disconnectNetwork(ssid?)`, `forgetNetwork(ssid)` | `null`. The change runs in the background; `operation` in the network state reports it. |

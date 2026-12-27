@@ -6,7 +6,7 @@ import signal
 import sys
 import threading
 
-from vamos.vamosd import bluetoothd, leds, pairing_mode, relay, relayd, speech
+from vamos.vamosd import agent_tools, bluetoothd, leds, pairing_mode, relay, relayd, speech
 from vamos.vamosd.device_name import get_device_name, sync_device_hostname
 from vamos.vamosd.log import log
 from vamos.vamosd.program import program
@@ -37,6 +37,7 @@ def _on_program_change() -> None:
   pairing_mode.disable_pairing_mode()
   def close_terminals() -> None:
     relay.terminal_manager.close_all()
+    agent_tools.commands.close_all()
     engine = bluetoothd.active_engine
     if engine is not None:
       engine.terminal_manager.close_all()

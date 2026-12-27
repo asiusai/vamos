@@ -16,14 +16,18 @@ os.environ["VAMOS_DATA"] = str(ROOT / "data")
 os.environ["VAMOSD_RUN"] = str(ROOT / "run")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "userspace/root/usr/lib"))
 
-from vamos.vamosd import leds, methods, pairing_invitation, relayd, speech, stack  # noqa: E402
+from vamos.vamosd import agent_tools, leds, methods, pairing_invitation, relayd, speech, stack  # noqa: E402
 from vamos.vamosd.program import Program  # noqa: E402
 from vamos.vamosd.pqc import RootIdentity  # noqa: E402
 from vamos.vamosd.session import b64  # noqa: E402
 
-# Roles of the test senders. RoleTest uses the real authorized-apps store.
-TEST_ROLES = {"app": "write", "screen": "read", "asius": "storage"}
-mock.patch.object(methods, "app_role", lambda key: TEST_ROLES.get(key)).start()
+# Permissions of the test senders. PermissionsTest uses the real authorized-apps store.
+TEST_PERMISSIONS = {
+  "app": {"storage": True, "read": True, "write": True},
+  "screen": {"storage": True, "read": True, "write": False},
+  "asius": {"storage": True, "read": False, "write": False},
+}
+mock.patch.object(methods, "app_permissions", lambda key: TEST_PERMISSIONS.get(key)).start()
 
 
 def call(sender: str, method: str, params: dict | None = None) -> dict:
@@ -76,7 +80,11 @@ class ProgramSocketTest(unittest.TestCase):
     self.fake = FakeProgram(self.bridge.path)
     self.patch = mock.patch.multiple("vamos.vamosd.methods", program=self.bridge)
     self.patch.start()
-    self.patches = [mock.patch("vamos.vamosd.stack.program", self.bridge), mock.patch("vamos.vamosd.pairing_mode.program", self.bridge)]
+    self.patches = [
+      mock.patch("vamos.vamosd.stack.program", self.bridge),
+      mock.patch("vamos.vamosd.pairing_mode.program", self.bridge),
+      mock.patch("vamos.vamosd.agent_tools.program", self.bridge),
+    ]
     for patch in self.patches:
       patch.start()
 
@@ -104,22 +112,28 @@ class ProgramSocketTest(unittest.TestCase):
     self.assertEqual(reply["result"], {"ok": True})
     self.assertEqual(message["role"], "write")
     capabilities = call("app", "getCapabilities")["result"]
-    self.assertEqual(capabilities["role"], "write")
+    self.assertEqual(capabilities["permissions"], {"storage": True, "read": True, "write": True})
     self.assertNotIn("program", capabilities)
     self.assertEqual(capabilities["stack"], {"name": "demo", "version": "1", "methods": ["getParams", "startStream"]})
     self.assertIn("getSettings", capabilities["os"]["methods"])
     self.assertIn("setSettings", capabilities["os"]["methods"])
+    self.assertIn("execCommand", capabilities["os"]["methods"])
+    self.assertIn("editFile", capabilities["os"]["methods"])
     self.assertNotIn("getParams", capabilities["os"]["methods"])
 
-  def test_read_role(self):
+  def test_read_permissions(self):
     self.fake.hello({"name": "demo", "methods": ["setNavigationDestination", "setParams"], "readMethods": ["setNavigationDestination"]})
     wait_for(lambda: self.bridge.provides("setParams"))
     capabilities = call("screen", "getCapabilities")["result"]
-    self.assertEqual(capabilities["role"], "read")
+    self.assertEqual(capabilities["permissions"], {"storage": True, "read": True, "write": False})
     self.assertNotIn("program", capabilities)
     self.assertEqual(capabilities["stack"], {"name": "demo", "version": "", "methods": ["setNavigationDestination"]})
     self.assertEqual(sorted(capabilities["os"]["methods"]), sorted(methods.READ_METHODS))
-    for method, params in (("setParams", {"params": {}}), ("getPairingUrl", {"role": "read"}), ("setSettings", {"settings": {"SshEnabled": True}}),
+    for method, params in (("setParams", {"params": {}}),
+                           ("getPairingUrl", {"permissions": {"storage": True, "read": True, "write": False}}),
+                           ("setSettings", {"settings": {"SshEnabled": True}}),
+                           ("execCommand", {"command": "echo hi"}),
+                           ("readFile", {"path": "/etc/hostname"}),
                            ("factoryReset", None), ("installStack", {"url": "a/b"}), ("removeAuthorizedPeer", {"publicKey": "x"}),
                            ("getTimeChallenge", None), ("syncTime", {"challenge": "x", "unixTimeMs": 1700000000000})):
       self.assertEqual(call("screen", method, params)["error"]["code"], -32005, method)
@@ -133,7 +147,7 @@ class ProgramSocketTest(unittest.TestCase):
     self.assertIn("result", reply)
     self.assertIn("DeviceName", call("screen", "getSettings", {"names": ["DeviceName"]})["result"])
 
-  def test_storage_role_and_strangers_cannot_call(self):
+  def test_storage_only_and_strangers_cannot_call(self):
     for sender in ("asius", "stranger"):
       self.assertEqual(call(sender, "getCapabilities")["error"]["code"], -32002)
 
@@ -157,9 +171,14 @@ class ProgramSocketTest(unittest.TestCase):
     self.fake.send({"type": "busy", "busy": True, "reason": "engaged"})
     wait_for(lambda: self.bridge.busy() == "engaged")
     self.assertEqual(self.bridge.busy_path.read_text(), "engaged")
-    reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "getPairingUrl", "params": {"role": "read"}})
+    reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 1, "method": "getPairingUrl",
+                                           "params": {"permissions": {"storage": True, "read": True, "write": False}}})
     self.assertEqual(reply["error"], {"code": -32001, "message": "Device is busy: engaged", "data": {"reason": "engaged"}})
     reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 3, "method": "setSettings", "params": {"settings": {"SshEnabled": True}}})
+    self.assertEqual(reply["error"]["code"], -32001)
+    reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 4, "method": "execCommand", "params": {"command": "echo hi"}})
+    self.assertEqual(reply["error"]["code"], -32001)
+    reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 5, "method": "writeFile", "params": {"path": "/tmp/x", "content": "x"}})
     self.assertEqual(reply["error"]["code"], -32001)
     reply = methods.route("app", "relay", {"jsonrpc": "2.0", "id": 2, "method": "uninstallStack"})
     self.assertEqual(reply["error"]["code"], -32001)
@@ -226,8 +245,8 @@ class ProgramSocketTest(unittest.TestCase):
     self.assertEqual(self.fake.receive(), {"type": "button", "action": "press", "started": 1.5})
 
 
-class RoleTest(unittest.TestCase):
-  """The authorized-apps store: roles, role-bound invitations, and storage-only keys."""
+class PermissionsTest(unittest.TestCase):
+  """The authorized-apps store: separate storage/read/write permissions, invitations, and direct peer additions."""
 
   def setUp(self):
     relayd.AUTHORIZED_APPS_PATH.unlink(missing_ok=True)
@@ -250,38 +269,109 @@ class RoleTest(unittest.TestCase):
     key = RootIdentity(os.urandom(64))
     return key.identity(), b64(key.storage_key().public_key().public_bytes_raw())
 
-  def test_invitation_carries_the_role(self):
+  def test_invitation_carries_permissions(self):
     owner = self.device.identity()
-    for role in ("read", "write", "storage"):
-      token = relayd.pairing_url(owner, role).split("#token=")[1]
-      self.assertEqual(relayd.verify_pair_token(token, owner), role)
+    for perms in (
+      {"storage": True, "read": True, "write": False},
+      {"storage": True, "read": True, "write": True},
+      {"storage": True, "read": False, "write": False},
+      {"storage": False, "read": True, "write": False},
+    ):
+      token = relayd.pairing_url(owner, perms).split("#token=")[1]
+      self.assertEqual(relayd.verify_pair_token(token, owner), perms)
       self.assertIsNone(relayd.verify_pair_token(token, owner), "an invitation works once")
     with self.assertRaises(ValueError):
-      relayd.pairing_url(owner, "admin")
+      relayd.pairing_url(owner, {"storage": False, "read": False, "write": False})
 
-  def test_roles(self):
+  def test_permissions_and_direct_peer_add(self):
     phone, phone_storage = self.app()
-    relayd.authorize_app(phone, phone_storage, "write", "Phone")
+    relayd.authorize_app(phone, phone_storage, relayd.FULL_PERMISSIONS, "Phone")
     screen, screen_storage = self.app()
-    relayd.authorize_app(screen, screen_storage, "read", "Car screen")
-    self.assertEqual(relayd.app_role(screen), "read")
+    relayd.authorize_app(screen, screen_storage, {"storage": False, "read": True, "write": False}, "Car screen")
+    self.assertEqual(relayd.app_permissions(screen), {"storage": False, "read": True, "write": False})
     with self.assertRaisesRegex(ValueError, "full access"):
-      relayd.set_app_role(phone, "read")
-    self.assertEqual(relayd.set_app_role(screen, "write")["role"], "write")
-    self.assertEqual(relayd.set_app_role(phone, "read")["role"], "read")
+      relayd.set_app_permissions(phone, relayd.READ_PERMISSIONS)
+    # write implies read automatically
+    self.assertEqual(relayd.set_app_permissions(screen, {"storage": False, "read": False, "write": True})["permissions"],
+                     {"storage": False, "read": True, "write": True})
+    self.assertEqual(relayd.set_app_permissions(phone, relayd.READ_PERMISSIONS)["permissions"], relayd.READ_PERMISSIONS)
+    agent, agent_storage = self.app()
+    added = relayd.add_authorized_peer(agent, agent_storage, {"storage": True, "read": True, "write": True}, "Gemini")
+    self.assertEqual(added["permissions"], relayd.FULL_PERMISSIONS)
     asius, asius_storage = self.app()
-    self.assertEqual(relayd.add_storage_app(asius, asius_storage, "Asius")["role"], "storage")
-    self.assertEqual(set(relayd.connecting_apps()), {phone, screen})
-    self.assertEqual(set(relayd.load_authorized_apps()), {phone, screen, asius})
+    self.assertEqual(relayd.add_authorized_peer(asius, asius_storage, relayd.STORAGE_PERMISSIONS, "Asius")["permissions"], relayd.STORAGE_PERMISSIONS)
+    self.assertEqual(set(relayd.connecting_apps()), {phone, screen, agent})
+    self.assertEqual(set(relayd.load_authorized_apps()), {phone, screen, agent, asius})
     with self.assertRaises(ValueError):
-      relayd.add_storage_app(screen, screen_storage, "Asius")
-    with self.assertRaises(ValueError):
-      relayd.set_app_role(screen, "admin")
+      relayd.set_app_permissions(screen, {"storage": False, "read": False, "write": False})
 
-  def test_missing_role_is_write(self):
-    key, storage = self.app()
-    relayd.save_authorized_apps({key: {"publicKey": key, "storagePublicKey": storage}})
-    self.assertEqual(relayd.app_role(key), "write")
+  def test_legacy_roles_on_disk_migrate_on_load(self):
+    k_write, s_write = self.app()
+    k_read, s_read = self.app()
+    k_storage, s_storage = self.app()
+    k_missing, s_missing = self.app()
+    relayd.save_authorized_apps({
+      k_write: {"publicKey": k_write, "storagePublicKey": s_write, "role": "write"},
+      k_read: {"publicKey": k_read, "storagePublicKey": s_read, "role": "read"},
+      k_storage: {"publicKey": k_storage, "storagePublicKey": s_storage, "role": "storage"},
+      k_missing: {"publicKey": k_missing, "storagePublicKey": s_missing},
+    })
+    self.assertEqual(relayd.app_permissions(k_write), relayd.FULL_PERMISSIONS)
+    self.assertEqual(relayd.app_permissions(k_read), relayd.READ_PERMISSIONS)
+    self.assertEqual(relayd.app_permissions(k_storage), relayd.STORAGE_PERMISSIONS)
+    self.assertEqual(relayd.app_permissions(k_missing), relayd.FULL_PERMISSIONS)
+
+
+class AgentToolsTest(unittest.TestCase):
+  def setUp(self):
+    self.tmp = Path(tempfile.mkdtemp(dir=ROOT))
+    self.patch = mock.patch.object(agent_tools, "AS_OWNER", [])
+    self.patch.start()
+
+  def tearDown(self):
+    agent_tools.commands.close_all()
+    self.patch.stop()
+
+  def test_file_rpcs_roundtrip(self):
+    target = str(self.tmp / "sub" / "hello.txt")
+    written = call("app", "writeFile", {"path": target, "content": "alpha\nbeta\ngamma\n"})["result"]
+    self.assertEqual(written["bytes"], len("alpha\nbeta\ngamma\n"))
+    listing = call("app", "listFiles", {"path": str(self.tmp / "sub")})["result"]
+    self.assertEqual([e["name"] for e in listing["entries"]], ["hello.txt"])
+    read = call("app", "readFile", {"path": target, "startLine": 2, "endLine": 3})["result"]
+    self.assertEqual(read["content"], "beta\ngamma\n")
+    self.assertEqual(read["totalLines"], 3)
+    edited = call("app", "editFile", {"path": target, "oldText": "beta", "newText": "BETA"})["result"]
+    self.assertEqual(edited["replacements"], 1)
+    search = call("app", "searchFiles", {"path": str(self.tmp), "query": "BETA"})["result"]
+    self.assertEqual(len(search["matches"]), 1)
+    self.assertEqual(search["matches"][0]["line"], 2)
+
+  def test_exec_and_background_commands(self):
+    res = call("app", "execCommand", {"command": "printf 'ok-stdout' && printf 'ok-stderr' >&2", "cwd": str(self.tmp)})["result"]
+    self.assertEqual(res["exitCode"], 0)
+    self.assertEqual(res["stdout"], "ok-stdout")
+    self.assertEqual(res["stderr"], "ok-stderr")
+    self.assertFalse(res["timedOut"])
+    timed = call("app", "execCommand", {"command": "sleep 5", "cwd": str(self.tmp), "timeoutMs": 150})["result"]
+    self.assertTrue(timed["timedOut"])
+
+    started = call("app", "startCommand", {"command": "echo step1; sleep 0.1; echo step2", "cwd": str(self.tmp)})["result"]
+    sid = started["sessionId"]
+    chunks = []
+    for _ in range(40):
+      polled = call("app", "pollCommand", {"sessionId": sid})["result"]
+      chunks.append(polled["stdout"])
+      if not polled["running"]:
+        self.assertEqual(polled["exitCode"], 0)
+        break
+      time.sleep(0.05)
+    self.assertIn("step1", "".join(chunks))
+    self.assertIn("step2", "".join(chunks))
+
+    bg = call("app", "startCommand", {"command": "sleep 30", "cwd": str(self.tmp)})["result"]
+    stopped = call("app", "stopCommand", {"sessionId": bg["sessionId"]})["result"]
+    self.assertTrue(stopped["stopped"])
 
 
 class RouteTest(unittest.TestCase):
@@ -1318,8 +1408,8 @@ class SecurityHardeningTest(unittest.TestCase):
     self.addCleanup(lambda: relayd.AUTHORIZED_APPS_PATH.unlink(missing_ok=True))
     phone_key, other_key = RootIdentity(os.urandom(64)), RootIdentity(os.urandom(64))
     phone, other = phone_key.identity(), other_key.identity()
-    relayd.authorize_app(phone, b64(phone_key.storage_key().public_key().public_bytes_raw()), "write", "Phone")
-    relayd.authorize_app(other, b64(other_key.storage_key().public_key().public_bytes_raw()), "write", "Backup")
+    relayd.authorize_app(phone, b64(phone_key.storage_key().public_key().public_bytes_raw()), relayd.FULL_PERMISSIONS, "Phone")
+    relayd.authorize_app(other, b64(other_key.storage_key().public_key().public_bytes_raw()), relayd.FULL_PERMISSIONS, "Backup")
     relay_tm, ble_tm = self._terminal_managers("relay", "ble")
     relay_tm.handle("conn-phone", {"action": "open", "sessionId": "s1"}, identity=phone)
     relay_tm.handle("conn-other", {"action": "open", "sessionId": "s2"}, identity=other)
@@ -1327,7 +1417,7 @@ class SecurityHardeningTest(unittest.TestCase):
     self.assertEqual(set(relay_tm.sessions), {"conn-phone", "conn-other"})
     with mock.patch.object(relay, "terminal_manager", relay_tm), mock.patch.object(bluetoothd, "active_engine", mock.Mock(terminal_manager=ble_tm)):
       # Downgrading the phone closes its relay and Bluetooth terminals and keeps the other app's terminal.
-      relayd.set_app_role(phone, "read")
+      relayd.set_app_permissions(phone, relayd.READ_PERMISSIONS)
       self.assertEqual(set(relay_tm.sessions), {"conn-other"})
       self.assertEqual(ble_tm.sessions, {})
       # A read app cannot open a terminal.

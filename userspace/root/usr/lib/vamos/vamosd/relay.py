@@ -18,7 +18,7 @@ from vamos.vamosd.log import log
 from vamos.vamosd.pairing_invitation import active_admissions, permits_admission
 from vamos.vamosd.program import program
 from vamos.vamosd.relay_room import RelayRoom
-from vamos.vamosd.relayd import app_role, authorize_app, connecting_apps, verify_pair_token
+from vamos.vamosd.relayd import app_permissions, authorize_app, connecting_apps, verify_pair_token
 from vamos.vamosd.remote_ssh import RemoteSsh, allowed_keys
 from vamos.vamosd.settings import Settings
 from vamos.vamosd.terminal import TerminalManager
@@ -99,22 +99,22 @@ def handle_peer_message(connection: str, sender: str, body: dict, sid: str, owne
       remote_ssh.handle(room, connection, sender, sid, owner, body.get("payload"))
       return
     if body.get("type") == "pair-request":
-      role = verify_pair_token(body.get("pairToken"), owner) if body.get("publicKey") == sender else None
-      if role is None:
+      perms = verify_pair_token(body.get("pairToken"), owner) if body.get("publicKey") == sender else None
+      if perms is None:
         raise ValueError("Invalid pairing invitation")
       storage_public_key = body.get("storagePublicKey")
       if not isinstance(storage_public_key, str):
         raise ValueError("Invalid recording public key")
-      authorize_app(sender, storage_public_key, role, label=body.get("label") if isinstance(body.get("label"), str) else None)
-      room.send(connection, {"type": "pair-response", "publicKey": owner, "deviceType": device_type(), "name": get_device_name(), "role": role}, sid,
+      authorize_app(sender, storage_public_key, perms, label=body.get("label") if isinstance(body.get("label"), str) else None)
+      room.send(connection, {"type": "pair-response", "publicKey": owner, "deviceType": device_type(), "name": get_device_name(), "permissions": perms}, sid,
                 pairing=True)
       return
-    role = app_role(sender)
-    if role not in ("write", "read"):
+    perms = app_permissions(sender)
+    if not perms or not perms["read"]:
       return
     if body.get("type") == "event":
-      # The terminal is a root-capable shell: write role only.
-      if body.get("name") == "terminal" and role == "write":
+      # The terminal is a root-capable shell: write permission only.
+      if body.get("name") == "terminal" and perms["write"]:
         terminal_manager.handle(connection, body.get("payload"), identity=sender)
     elif body.get("method"):
       handle_rpc(sender, body, connection, sid)

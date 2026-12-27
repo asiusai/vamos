@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from vamos.vamosd.program import program
-from vamos.vamosd.relayd import app_role
+from vamos.vamosd.relayd import app_permissions
 from vamos.vamosd.settings import Settings
 from vamos.vamosd.stream import TERMINAL, Stream
 
@@ -109,7 +109,7 @@ class TerminalManager:
   def __init__(self, send: Send, params=None, is_allowed: Callable[[str], bool] | None = None):
     self.send = send
     self.params = params if params is not None else Settings()
-    self.is_allowed = is_allowed if is_allowed is not None else (lambda identity: app_role(identity) == "write")
+    self.is_allowed = is_allowed if is_allowed is not None else (lambda identity: bool((app_permissions(identity) or {}).get("write")))
     self.sessions: dict[str, TerminalSession] = {}
     self.resizers: dict[str, Callable[[Any, Any], None]] = {}
     self.lock = threading.Lock()
