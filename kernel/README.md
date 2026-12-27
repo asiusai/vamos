@@ -105,9 +105,7 @@ GPIO0, which Asius uses for the IMU interrupt. The IMU I2C controller remains
 `i2c6` through the existing userspace `/dev/i2c-1` link.
 Disable header `spi14` too: GPIO57 drives the Panda v6 IR current sink.
 Mainline `pwm-gpio` and `pwm-leds` expose `asius:ir` at 1 kHz with brightness
-0-100 and a default-off state. The EFI peripheral setup supplies the same
-wiring for a stock firmware device tree. GPIO29 supplies the Panda button's
-`KEY_PROG1` input through `gpio-keys`.
+0-100 and a default-off state. The EFI peripheral setup supplies the same wiring for a stock firmware device tree.
 Firmware gap reservations exclude named
 `no-map` regions: overlapping `/memreserve/` entries prevent
 upstream remoteproc from requesting the DSP regions on 7.2. The complete

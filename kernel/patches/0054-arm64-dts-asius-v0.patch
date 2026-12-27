@@ -6,7 +6,7 @@ See kernel/README.md for provenance, scope and removed patches.
 
 ---
 diff --git a/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts b/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
-index 696fef50f577..0d589a9b943a 100644
+index 696fef5..1f3c65f 100644
 --- a/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
 +++ b/arch/arm64/boot/dts/qcom/qcs6490-radxa-dragon-q6a.dts
 @@ -4,6 +4,15 @@
@@ -44,7 +44,7 @@ index 696fef50f577..0d589a9b943a 100644
  	compatible = "radxa,dragon-q6a", "qcom,qcm6490";
  	chassis-type = "embedded";
  
-@@ -44,6 +55,11 @@ aliases {
+@@ -44,6 +55,11 @@
  		mmc0 = &sdhc_1;
  		mmc1 = &sdhc_2;
  		serial0 = &uart5;
@@ -56,7 +56,7 @@ index 696fef50f577..0d589a9b943a 100644
  	};
  
  	wcd938x: audio-codec {
-@@ -128,43 +144,38 @@ user-led {
+@@ -128,43 +144,38 @@
  	};
  
  	reserved-memory {
@@ -114,7 +114,7 @@ index 696fef50f577..0d589a9b943a 100644
  			no-map;
  		};
  
-@@ -184,12 +195,12 @@ qtee_mem: qtee@c1300000 {
+@@ -184,12 +195,12 @@
  		};
  
  		trusted_apps_mem: trusted-apps@c1800000 {
@@ -130,7 +130,7 @@ index 696fef50f577..0d589a9b943a 100644
  			no-map;
  		};
  	};
-@@ -258,6 +269,69 @@ vph_pwr: regulator-vph-pwr {
+@@ -258,6 +269,61 @@
  		regulator-boot-on;
  		regulator-always-on;
  	};
@@ -179,16 +179,8 @@ index 696fef50f577..0d589a9b943a 100644
 +	gpio-keys {
 +		compatible = "gpio-keys";
 +
-+		pinctrl-0 = <&kypd_vol_up_n>, <&panda_button_n>;
++		pinctrl-0 = <&kypd_vol_up_n>;
 +		pinctrl-names = "default";
-+
-+		key-panda-button {
-+			label = "Panda Button";
-+			gpios = <&tlmm 29 GPIO_ACTIVE_LOW>;
-+			linux,code = <KEY_PROG1>;
-+			debounce-interval = <20>;
-+			linux,can-disable;
-+		};
 +
 +		key-volume-up {
 +			label = "Volume Up";
@@ -200,7 +192,7 @@ index 696fef50f577..0d589a9b943a 100644
  };
  
  &apps_rsc {
-@@ -275,8 +349,13 @@ regulators-0 {
+@@ -275,8 +341,13 @@
  		vdd-s8-supply = <&vph_pwr>;
  		vdd-l1-l4-l12-l15-supply = <&vreg_s7b_0p536>;
  		vdd-l2-l7-supply = <&vreg_bob_3p296>;
@@ -214,7 +206,7 @@ index 696fef50f577..0d589a9b943a 100644
  
  		vreg_s1b_1p84: smps1 {
  			regulator-name = "vreg_s1b_1p84";
-@@ -284,6 +363,12 @@ vreg_s1b_1p84: smps1 {
+@@ -284,6 +355,12 @@
  			regulator-max-microvolt = <2040000>;
  		};
  
@@ -227,7 +219,7 @@ index 696fef50f577..0d589a9b943a 100644
  		vreg_s7b_0p536: smps7 {
  			regulator-name = "vreg_s7b_0p536";
  			regulator-min-microvolt = <536000>;
-@@ -299,12 +384,9 @@ vreg_s8b_1p2: smps8 {
+@@ -299,12 +376,9 @@
  
  		vreg_l1b_0p912: ldo1 {
  			regulator-name = "vreg_l1b_0p912";
@@ -241,7 +233,7 @@ index 696fef50f577..0d589a9b943a 100644
  		};
  
  		vreg_l2b_3p072: ldo2 {
-@@ -312,19 +394,34 @@ vreg_l2b_3p072: ldo2 {
+@@ -312,19 +386,34 @@
  			regulator-min-microvolt = <2704000>;
  			regulator-max-microvolt = <3544000>;
  			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
@@ -283,7 +275,7 @@ index 696fef50f577..0d589a9b943a 100644
  		};
  
  		vreg_l7b_2p96: ldo7 {
-@@ -337,6 +434,13 @@ vreg_l7b_2p96: ldo7 {
+@@ -337,6 +426,13 @@
  							RPMH_REGULATOR_MODE_HPM>;
  		};
  
@@ -297,7 +289,7 @@ index 696fef50f577..0d589a9b943a 100644
  		vreg_l9b_1p2: ldo9 {
  			regulator-name = "vreg_l9b_1p2";
  			regulator-min-microvolt = <1200000>;
-@@ -347,6 +451,48 @@ vreg_l9b_1p2: ldo9 {
+@@ -347,6 +443,48 @@
  						   RPMH_REGULATOR_MODE_HPM>;
  		};
  
@@ -346,7 +338,7 @@ index 696fef50f577..0d589a9b943a 100644
  		vreg_l17b_1p8: ldo17 {
  			regulator-name = "vreg_l17b_1p8";
  			regulator-min-microvolt = <1800000>;
-@@ -388,18 +534,77 @@ regulators-1 {
+@@ -388,18 +526,77 @@
  		vdd-s9-supply = <&vph_pwr>;
  		vdd-s10-supply = <&vph_pwr>;
  		vdd-l1-l12-supply = <&vreg_s1b_1p84>;
@@ -427,7 +419,7 @@ index 696fef50f577..0d589a9b943a 100644
  		};
  
  		vreg_l6c_2p96: ldo6 {
-@@ -412,6 +617,20 @@ vreg_l6c_2p96: ldo6 {
+@@ -412,6 +609,20 @@
  						   RPMH_REGULATOR_MODE_HPM>;
  		};
  
@@ -448,7 +440,7 @@ index 696fef50f577..0d589a9b943a 100644
  		vreg_l9c_2p96: ldo9 {
  			regulator-name = "vreg_l9c_2p96";
  			regulator-min-microvolt = <2704000>;
-@@ -427,9 +646,27 @@ vreg_l10c_0p88: ldo10 {
+@@ -427,9 +638,27 @@
  			regulator-min-microvolt = <720000>;
  			regulator-max-microvolt = <1048000>;
  			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
@@ -479,7 +471,7 @@ index 696fef50f577..0d589a9b943a 100644
  		};
  
  		vreg_bob_3p296: bob {
-@@ -448,6 +685,9 @@ &gcc {
+@@ -448,6 +677,9 @@
  			   <GCC_MSS_Q6SS_BOOT_CLK_SRC>,
  			   <GCC_MSS_Q6_MEMNOC_AXI_CLK>,
  			   <GCC_MSS_SNOC_AXI_CLK>,
@@ -489,7 +481,7 @@ index 696fef50f577..0d589a9b943a 100644
  			   <GCC_SEC_CTRL_CLK_SRC>,
  			   <GCC_WPSS_AHB_BDG_MST_CLK>,
  			   <GCC_WPSS_AHB_CLK>,
-@@ -467,13 +707,13 @@ &gpu {
+@@ -467,13 +699,13 @@
  };
  
  &gpu_zap_shader {
@@ -507,7 +499,7 @@ index 696fef50f577..0d589a9b943a 100644
  };
  
  /* Pin 27, 28 in GPIO header */
-@@ -556,14 +796,18 @@ &pcie1 {
+@@ -556,14 +788,18 @@
  		    <0x500 &apps_smmu 0x1c89 0x0 0x1>,
  		    <0x501 &apps_smmu 0x1c90 0x0 0x1>;
  
@@ -528,7 +520,7 @@ index 696fef50f577..0d589a9b943a 100644
  };
  
  &pm7325_gpios {
-@@ -572,6 +816,14 @@ pm7325_adc_default: adc-default-state {
+@@ -572,6 +808,14 @@
  		function = PMIC_GPIO_FUNC_NORMAL;
  		bias-high-impedance;
  	};
@@ -543,7 +535,7 @@ index 696fef50f577..0d589a9b943a 100644
  };
  
  &pm7325_temp_alarm {
-@@ -662,23 +914,27 @@ channel@14a {
+@@ -662,23 +906,27 @@
  };
  
  &pon_pwrkey {
@@ -577,7 +569,7 @@ index 696fef50f577..0d589a9b943a 100644
  		reg = <0>;
  
  		spi-max-frequency = <104000000>;
-@@ -703,7 +959,7 @@ &remoteproc_adsp {
+@@ -703,7 +951,7 @@
  };
  
  &remoteproc_cdsp {
@@ -586,7 +578,7 @@ index 696fef50f577..0d589a9b943a 100644
  	status = "okay";
  };
  
-@@ -715,7 +971,7 @@ &sdhc_1 {
+@@ -715,7 +963,7 @@
  	vmmc-supply = <&vreg_l7b_2p96>;
  	vqmmc-supply = <&vreg_l19b_1p8>;
  
@@ -595,7 +587,7 @@ index 696fef50f577..0d589a9b943a 100644
  };
  
  &sdhc_2 {
-@@ -726,27 +982,43 @@ &sdhc_2 {
+@@ -726,27 +974,43 @@
  	vqmmc-supply = <&vreg_l6c_2p96>;
  
  	cd-gpios = <&tlmm 91 GPIO_ACTIVE_LOW>;
@@ -645,7 +637,7 @@ index 696fef50f577..0d589a9b943a 100644
  		};
  
  		platform {
-@@ -754,15 +1026,15 @@ platform {
+@@ -754,15 +1018,15 @@
  		};
  	};
  
@@ -667,7 +659,7 @@ index 696fef50f577..0d589a9b943a 100644
  		};
  
  		platform {
-@@ -774,19 +1046,25 @@ platform {
+@@ -774,19 +1038,25 @@
  /* Pin 11, 29, 31, 32 in GPIO header */
  &spi7 {
  	qcom,enable-gsi-dma;
@@ -696,18 +688,10 @@ index 696fef50f577..0d589a9b943a 100644
  };
  
  &swr0 {
-@@ -953,6 +1231,21 @@ wcd_default: wcd-reset-n-active-state {
+@@ -953,6 +1223,13 @@
  		bias-disable;
  		output-low;
  	};
-+
-+	panda_button_n: panda-button-n-state {
-+		pins = "gpio29";
-+		function = "gpio";
-+		drive-strength = <2>;
-+		bias-disable;
-+		input-enable;
-+	};
 +
 +	ufs_cd: ufs-cd-state {
 +		pins = "gpio7";
@@ -718,7 +702,7 @@ index 696fef50f577..0d589a9b943a 100644
  };
  
  &uart5 {
-@@ -1021,10 +1314,18 @@ &usb_2_hsphy {
+@@ -1021,10 +1298,18 @@
  };
  
  &venus {
@@ -738,7 +722,7 @@ index 696fef50f577..0d589a9b943a 100644
  &pcie0_clkreq_n {
  	bias-pull-up;
  	drive-strength = <2>;
-@@ -1093,3 +1394,433 @@ &sdc2_data {
+@@ -1093,3 +1378,433 @@
  	bias-pull-up;
  	drive-strength = <10>;
  };

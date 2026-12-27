@@ -160,7 +160,7 @@ def find_button_keys() -> list[str]:
   for name_path in sorted(glob.glob("/sys/class/input/event*/device/name")):
     try:
       with open(name_path, encoding="utf-8") as f:
-        if f.read().strip() in ("gpio-keys", "pmic_pwrkey"):
+        if f.read().strip() == "pmic_pwrkey":
           paths.append(f"/dev/input/{name_path.split('/')[-3]}")
     except OSError:
       continue
