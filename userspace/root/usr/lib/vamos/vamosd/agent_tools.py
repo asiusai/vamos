@@ -327,6 +327,7 @@ def exec_command(command: str, cwd: str | None = None, timeout_ms: int | None = 
     stdin=subprocess.DEVNULL,
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
+    bufsize=0,
     start_new_session=True,
   )
   out_buf = bytearray()
@@ -442,6 +443,7 @@ class CommandManager:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        bufsize=0,
         start_new_session=True,
       )
       session = _BgCommand(session_id=session_id, owner=owner, process=process, started_at=time.monotonic())

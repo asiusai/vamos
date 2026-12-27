@@ -369,7 +369,16 @@ class AgentToolsTest(unittest.TestCase):
     self.assertIn("step1", "".join(chunks))
     self.assertIn("step2", "".join(chunks))
 
-    bg = call("app", "startCommand", {"command": "sleep 30", "cwd": str(self.tmp)})["result"]
+    bg = call("app", "startCommand", {"command": "echo live-stream; sleep 30", "cwd": str(self.tmp)})["result"]
+    seen = ""
+    for _ in range(40):
+      polled = call("app", "pollCommand", {"sessionId": bg["sessionId"]})["result"]
+      seen += polled["stdout"]
+      if "live-stream" in seen:
+        self.assertTrue(polled["running"])
+        break
+      time.sleep(0.05)
+    self.assertIn("live-stream", seen)
     stopped = call("app", "stopCommand", {"sessionId": bg["sessionId"]})["result"]
     self.assertTrue(stopped["stopped"])
 
