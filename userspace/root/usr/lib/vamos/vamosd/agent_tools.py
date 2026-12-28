@@ -562,6 +562,15 @@ class CommandManager:
       if session.process.poll() is None:
         _kill_process_group(session.process)
 
+  def close_unauthorized(self, is_allowed) -> None:
+    if not self._sessions:
+      return
+    with self._lock:
+      matches = [self._sessions.pop(sid) for sid, s in list(self._sessions.items()) if not is_allowed(s.owner)]
+    for session in matches:
+      if session.process.poll() is None:
+        _kill_process_group(session.process)
+
   def close_all(self) -> None:
     with self._lock:
       sessions = list(self._sessions.values())

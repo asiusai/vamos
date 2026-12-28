@@ -22,6 +22,7 @@ from vamos.vamosd.program import ProgramError, program
 from vamos.vamosd.relayd import (
   FULL_PERMISSIONS,
   PERMISSION_KEYS,
+  UNSET,
   add_authorized_peer,
   app_permissions,
   forget_app,
@@ -138,7 +139,13 @@ def setDeviceName(name: str) -> dict[str, str]:
 
 
 def _peer(app: dict[str, Any]) -> dict[str, Any]:
-  return {"publicKey": app["publicKey"], "label": app.get("label"), "createdAt": app.get("createdAt"), "permissions": dict(app["permissions"])}
+  return {
+    "publicKey": app["publicKey"],
+    "label": app.get("label"),
+    "createdAt": app.get("createdAt"),
+    "expiresAt": app.get("expiresAt"),
+    "permissions": dict(app["permissions"]),
+  }
 
 
 @dispatcher.add_method
@@ -153,21 +160,23 @@ def removeAuthorizedPeer(publicKey: str) -> dict[str, Any]:
 
 @dispatcher.add_method(publicKey=_string, permissions=_permissions_param,
                        storagePublicKey=either(one_of(None), _string),
-                       label=either(one_of(None), regex(r"[^\x00-\x1f]{1,80}")))
-def setAuthorizedPeer(publicKey: str, permissions: dict[str, bool], storagePublicKey: str | None = None, label: str | None = None) -> dict[str, Any]:
-  """Add a peer directly by public key (with storagePublicKey and label) or change an existing peer's permissions."""
+                       label=either(one_of(None), regex(r"[^\x00-\x1f]{1,80}")),
+                       expiresAt=either(one_of(None), _int))
+def setAuthorizedPeer(publicKey: str, permissions: dict[str, bool], storagePublicKey: str | None = None,
+                      label: str | None = None, expiresAt: Any = UNSET) -> dict[str, Any]:
+  """Add a peer directly by public key (with storagePublicKey and label) or change an existing peer's permissions or expiry."""
   perms = normalize_permissions(permissions)
   if storagePublicKey is not None or label is not None:
     if not storagePublicKey or not label:
       raise ValueError("Adding a peer requires storagePublicKey and label")
-    return _peer(add_authorized_peer(publicKey, storagePublicKey, perms, label))
-  return _peer(set_app_permissions(publicKey, perms))
+    return _peer(add_authorized_peer(publicKey, storagePublicKey, perms, label, None if expiresAt is UNSET else expiresAt))
+  return _peer(set_app_permissions(publicKey, perms, expiresAt))
 
 
-@dispatcher.add_method(permissions=_permissions_param)
-def getPairingUrl(permissions: dict[str, bool]) -> str:
+@dispatcher.add_method(permissions=_permissions_param, expiresAt=either(one_of(None), _int))
+def getPairingUrl(permissions: dict[str, bool], expiresAt: int | None = None) -> str:
   program.require_idle()
-  return pairing_url(get_device_identity(), permissions)
+  return pairing_url(get_device_identity(), permissions, expiresAt)
 
 
 @dispatcher.add_method(command=_string, cwd=either(one_of(None), _string),

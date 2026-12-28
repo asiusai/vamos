@@ -278,8 +278,13 @@ class PermissionsTest(unittest.TestCase):
       {"storage": False, "read": True, "write": False},
     ):
       token = relayd.pairing_url(owner, perms).split("#token=")[1]
-      self.assertEqual(relayd.verify_pair_token(token, owner), perms)
+      self.assertEqual(relayd.verify_pair_token(token, owner), (perms, None))
       self.assertIsNone(relayd.verify_pair_token(token, owner), "an invitation works once")
+    future = int(relayd.wall_time()) + 3600
+    exp_token = relayd.pairing_url(owner, relayd.READ_PERMISSIONS, future).split("#token=")[1]
+    self.assertEqual(relayd.verify_pair_token(exp_token, owner), (relayd.READ_PERMISSIONS, future))
+    with self.assertRaises(ValueError):
+      relayd.pairing_url(owner, relayd.READ_PERMISSIONS, int(relayd.wall_time()) - 10)
     with self.assertRaises(ValueError):
       relayd.pairing_url(owner, {"storage": False, "read": False, "write": False})
 
@@ -320,6 +325,42 @@ class PermissionsTest(unittest.TestCase):
     self.assertEqual(relayd.app_permissions(k_read), relayd.READ_PERMISSIONS)
     self.assertEqual(relayd.app_permissions(k_storage), relayd.STORAGE_PERMISSIONS)
     self.assertEqual(relayd.app_permissions(k_missing), relayd.FULL_PERMISSIONS)
+
+  def test_peer_expiry_enforcement_and_preservation(self):
+    phone, phone_storage = self.app()
+    agent, agent_storage = self.app()
+    now = [1_800_000_000.0]
+    with mock.patch.object(relayd, "wall_time", lambda: now[0]):
+      relayd.authorize_app(phone, phone_storage, relayd.FULL_PERMISSIONS, "Phone")
+      # Cannot put expiry on the only permanent write peer
+      with self.assertRaisesRegex(ValueError, "permanent full access"):
+        relayd.set_app_permissions(phone, relayd.FULL_PERMISSIONS, int(now[0]) + 3600)
+      # Reject past or boolean expiry
+      with self.assertRaises(ValueError):
+        relayd.add_authorized_peer(agent, agent_storage, relayd.FULL_PERMISSIONS, "Agent", int(now[0]) - 1)
+      with self.assertRaises(ValueError):
+        relayd.add_authorized_peer(agent, agent_storage, relayd.FULL_PERMISSIONS, "Agent", True)  # type: ignore[arg-type]
+      # Add expiring agent peer
+      exp = int(now[0]) + 3600
+      added = relayd.add_authorized_peer(agent, agent_storage, relayd.FULL_PERMISSIONS, "Agent", exp)
+      self.assertEqual(added["expiresAt"], exp)
+      # Still cannot demote phone because agent is expiring, not permanent
+      with self.assertRaisesRegex(ValueError, "permanent full access"):
+        relayd.set_app_permissions(phone, relayd.READ_PERMISSIONS)
+      # Changing agent permissions without passing expiresAt preserves existing expiry
+      updated = relayd.set_app_permissions(agent, relayd.READ_PERMISSIONS)
+      self.assertEqual(updated["expiresAt"], exp)
+      # Passing None clears expiry; once permanent write, phone can be demoted
+      cleared = relayd.set_app_permissions(agent, relayd.FULL_PERMISSIONS, None)
+      self.assertNotIn("expiresAt", cleared)
+      # Re-add expiry and verify cache filters it out as soon as wall_time passes exp
+      relayd.set_app_permissions(agent, relayd.FULL_PERMISSIONS, exp)
+      self.assertIn(agent, relayd.connecting_apps())
+      self.assertEqual(relayd.app_permissions(agent), relayd.FULL_PERMISSIONS)
+      now[0] = float(exp)
+      self.assertNotIn(agent, relayd.connecting_apps())
+      self.assertIsNone(relayd.app_permissions(agent))
+      self.assertNotIn(agent, relayd.load_authorized_apps())
 
 
 class AgentToolsTest(unittest.TestCase):

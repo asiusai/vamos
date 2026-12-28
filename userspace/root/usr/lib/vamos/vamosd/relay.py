@@ -10,7 +10,7 @@ import time
 
 from websocket import ABNF, WebSocket, WebSocketTimeoutException
 
-from vamos.vamosd import methods
+from vamos.vamosd import agent_tools, methods
 from vamos.vamosd.device_name import get_device_name
 from vamos.vamosd.device_type import device_type
 from vamos.vamosd.identity import get_device_private_key
@@ -99,13 +99,14 @@ def handle_peer_message(connection: str, sender: str, body: dict, sid: str, owne
       remote_ssh.handle(room, connection, sender, sid, owner, body.get("payload"))
       return
     if body.get("type") == "pair-request":
-      perms = verify_pair_token(body.get("pairToken"), owner) if body.get("publicKey") == sender else None
-      if perms is None:
+      verified = verify_pair_token(body.get("pairToken"), owner) if body.get("publicKey") == sender else None
+      if verified is None:
         raise ValueError("Invalid pairing invitation")
+      perms, expires_at = verified
       storage_public_key = body.get("storagePublicKey")
       if not isinstance(storage_public_key, str):
         raise ValueError("Invalid recording public key")
-      authorize_app(sender, storage_public_key, perms, label=body.get("label") if isinstance(body.get("label"), str) else None)
+      authorize_app(sender, storage_public_key, perms, label=body.get("label") if isinstance(body.get("label"), str) else None, expires_at=expires_at)
       room.send(connection, {"type": "pair-response", "publicKey": owner, "deviceType": device_type(), "name": get_device_name(), "permissions": perms}, sid,
                 pairing=True)
       return
@@ -269,6 +270,7 @@ def handle_long_poll(ws: WebSocket, relay_host: str, owner: str) -> None:
     thread.start()
   try:
     while not end_event.wait(0.25):
+      agent_tools.commands.close_unauthorized(lambda peer: bool((app_permissions(peer) or {}).get("write")))
       if params.get("ApiHost", return_default=True) != relay_host:
         end_event.set()
   finally:

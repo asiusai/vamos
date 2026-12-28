@@ -78,10 +78,11 @@ Each authorized peer has three boolean permissions: `storage`, `read`, and `writ
 | `read` | Agent methods `echo`, `getCapabilities`, `getSettings`, `getNetworkState`; the program's `readMethods` (Live, navigation, read-only params); live state. No terminal, files, or writes. | Bluetooth pairing, invitation, or `setAuthorizedPeer`. |
 | `write` | Everything (implies `read`): all settings/params, stack management, peer management, terminal, `execCommand`/`startCommand`, and file RPCs. With `storage`, also grants recording publication/deletion in `access.json`. | Bluetooth pairing (default), invitation, or `setAuthorizedPeer`. |
 
-- Only `write` peers manage access: `getPairingUrl(permissions)`, `setAuthorizedPeer`, `removeAuthorizedPeer`.
-- The invitation token holds `permissions`. The device saves the peer with those permissions after consuming the invitation.
+- Only `write` peers manage access: `getPairingUrl(permissions, expiresAt?)`, `setAuthorizedPeer`, `removeAuthorizedPeer`.
+- Peers may have an optional `expiresAt` (Unix epoch seconds; absent/`null` means never). Expired peers are rejected on relay, Bluetooth, RPC, and storage uploads, and pruned on the next write.
+- The invitation token holds `permissions` and optional `expiresAt`. The device saves the peer with those settings after consuming the invitation.
 - Legacy records with `"role"` on disk map on load (`write` -> all true, `read` -> `storage` + `read`, `storage` -> `storage` only).
-- `setAuthorizedPeer` refuses a change that leaves no `write` peer.
+- `setAuthorizedPeer` refuses a change that leaves no permanent (`expiresAt: null`) `write` peer.
 - `getCapabilities` returns the caller's `permissions` and only the methods that it may call.
 
 ## App methods
@@ -97,9 +98,9 @@ Agent methods:
 | `setDeviceName(name)` | `{"name"}` |
 | `getSettings(names?)` | `{<key>: value}`. Readable keys: `ApiHost`, `AppTerminalEnabled`, `DeviceName`, `GithubSshKeys`, `GithubUsername`, `PhysicalPasswordLogin`, `SshEnabled`. Without `names`: all of them. |
 | `setSettings(settings)` | `{<key>: new value}`. Writable keys: `SshEnabled`, `PhysicalPasswordLogin`, `ApiHost`. `null` restores the default. All keys or none: an unknown key fails with `-32602`, a wrong type with `-32000`. All writable keys need an idle device. |
-| `getAuthorizedPeers` / `removeAuthorizedPeer(publicKey)` | `{"peers":[{"publicKey","label","createdAt","permissions"}]}` / `{"removed": bool}` |
-| `getPairingUrl(permissions)` | One-time invitation URL for another app, 5 minutes. `permissions`: `{"storage","read","write"}`. Needs an idle device. |
-| `setAuthorizedPeer(publicKey, permissions, storagePublicKey?, label?)` | The peer record. Updates an existing peer's permissions (needs an idle device, refuses to leave no `write` peer) or adds a peer directly by public key when `storagePublicKey` and `label` are provided (needs an idle device when `read` or `write` is true). |
+| `getAuthorizedPeers` / `removeAuthorizedPeer(publicKey)` | `{"peers":[{"publicKey","label","createdAt","expiresAt","permissions"}]}` / `{"removed": bool}` |
+| `getPairingUrl(permissions, expiresAt?)` | One-time invitation URL for another app, 5 minutes. `permissions`: `{"storage","read","write"}`, optional `expiresAt` (Unix seconds or `null` for never). Needs an idle device. |
+| `setAuthorizedPeer(publicKey, permissions, storagePublicKey?, label?, expiresAt?)` | The peer record. Updates an existing peer's permissions or expiry (omitting `expiresAt` keeps the current expiry, `null` clears it; needs an idle device, refuses to leave no permanent `write` peer) or adds a peer directly by public key when `storagePublicKey` and `label` are provided (needs an idle device when `read` or `write` is true). |
 | `execCommand(command, cwd?, timeoutMs?, maxOutputBytes?)` | `{"exitCode","stdout","stderr","timedOut","truncated"}`. Runs `bash -lc` as `vamos`. Write permission and idle device required. |
 | `startCommand(command, cwd?)` / `pollCommand(sessionId, maxBytes?)` / `stopCommand(sessionId)` | Background shell command as `vamos`. Write permission and idle device required. |
 | `listFiles(path, maxEntries?)` / `readFile(path, startLine?, endLine?, maxBytes?)` / `searchFiles(path, query, maxMatches?)` | Read directory entries, UTF-8 text slices, or text matches as `vamos`. Write permission required. |

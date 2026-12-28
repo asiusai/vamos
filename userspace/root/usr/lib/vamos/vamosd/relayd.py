@@ -23,6 +23,8 @@ from vamos.vamosd.session import b64, canonical, unb64
 
 AUTHORIZED_APPS_PATH = DATA_ROOT / "authorized-apps.json"
 PAIR_TOKEN_SECONDS = 300
+MAX_EXPIRES_AT = 253402300799  # 9999-12-31T23:59:59Z
+UNSET: object = object()
 # Separate permissions of authorized peers (docs/vamosd.md, "Permissions").
 # storage: recording keys. read: connect, live state, read-only methods, navigation. write: everything (implies read).
 PERMISSION_KEYS = ("storage", "read", "write")
@@ -110,12 +112,36 @@ def authorized_apps_version() -> tuple[int, int, int] | None:
     return None
 
 
+def normalize_expires_at(value: object) -> int | None:
+  if value is None:
+    return None
+  if isinstance(value, bool) or not isinstance(value, int):
+    raise ValueError("Invalid expiry timestamp")
+  if value <= int(wall_time()) or value > MAX_EXPIRES_AT:
+    raise ValueError("Expiry must be in the future")
+  return value
+
+
+def _is_expired(record: dict[str, object], now: float) -> bool:
+  expires_at = record.get("expiresAt")
+  return isinstance(expires_at, int) and now >= expires_at
+
+
+def _has_permanent_write_peer(apps: dict[str, dict[str, object]], *, exclude: str | None = None) -> bool:
+  return any(app["permissions"]["write"] and app.get("expiresAt") is None for key, app in apps.items() if key != exclude)
+
+
 def load_authorized_apps(*, strict: bool = False) -> dict[str, dict[str, object]]:
   global _authorized_cache
   try:
     version = authorized_apps_version()
+    now = wall_time()
     if not strict and _authorized_cache is not None and _authorized_cache[0] == version:
-      return {key: {**record, "permissions": dict(record["permissions"])} for key, record in _authorized_cache[1].items()}
+      return {
+        key: {**record, "permissions": dict(record["permissions"])}
+        for key, record in _authorized_cache[1].items()
+        if not _is_expired(record, now)
+      }
     try:
       raw_apps = json.loads(AUTHORIZED_APPS_PATH.read_bytes())
     except FileNotFoundError:
@@ -136,14 +162,21 @@ def load_authorized_apps(*, strict: bool = False) -> dict[str, dict[str, object]
           record["storagePublicKey"] = app["storagePublicKey"]
         if isinstance(app.get("label"), str):
           record["label"] = app["label"]
-        if isinstance(app.get("createdAt"), (int, float)):
+        if isinstance(app.get("createdAt"), (int, float)) and not isinstance(app.get("createdAt"), bool):
           record["createdAt"] = int(app["createdAt"])
+        raw_expires = app.get("expiresAt")
+        if isinstance(raw_expires, (int, float)) and not isinstance(raw_expires, bool) and int(raw_expires) > 0:
+          record["expiresAt"] = int(raw_expires)
         record["permissions"] = _stored_permissions(app)
       else:
         record["permissions"] = dict(FULL_PERMISSIONS)
       apps[public_key] = record
     _authorized_cache = (version, apps)
-    return {key: {**record, "permissions": dict(record["permissions"])} for key, record in apps.items()}
+    return {
+      key: {**record, "permissions": dict(record["permissions"])}
+      for key, record in apps.items()
+      if not _is_expired(record, now)
+    }
   except Exception:
     if strict:
       raise
@@ -189,9 +222,11 @@ def authorized_apps_lock():
     yield
 
 
-def authorize_app(public_key: str, storage_public_key: str, permissions: dict[str, bool], label: str | None = None) -> dict[str, object]:
-  """Save a peer with permissions. A new authorization replaces the permissions of an existing peer."""
+def authorize_app(public_key: str, storage_public_key: str, permissions: dict[str, bool], label: str | None = None,
+                  expires_at: int | None = None) -> dict[str, object]:
+  """Save a peer with permissions and optional expiry. A new authorization replaces an existing peer's settings."""
   perms = normalize_permissions(permissions)
+  exp = normalize_expires_at(expires_at)
   if perms["read"]:
     program.require_idle()
   if not is_identity(public_key):
@@ -202,13 +237,17 @@ def authorize_app(public_key: str, storage_public_key: str, permissions: dict[st
   with authorized_apps_lock():
     apps = load_authorized_apps(strict=True)
     existing = apps.get(public_key)
-    if existing and existing["permissions"]["write"] and not perms["write"]:
-      if not any(app["permissions"]["write"] for key, app in apps.items() if key != public_key):
-        raise ValueError("Keep at least one app with full access")
+    if existing and existing["permissions"]["write"] and existing.get("expiresAt") is None and (not perms["write"] or exp is not None):
+      if not _has_permanent_write_peer(apps, exclude=public_key):
+        raise ValueError("Keep at least one app with permanent full access")
     app = existing or {"publicKey": public_key, "createdAt": int(wall_time())}
     app["storagePublicKey"] = storage_public_key
     app["permissions"] = perms
     app.pop("role", None)
+    if exp is not None:
+      app["expiresAt"] = exp
+    else:
+      app.pop("expiresAt", None)
     if label:
       app["label"] = label
     apps[public_key] = app
@@ -218,27 +257,34 @@ def authorize_app(public_key: str, storage_public_key: str, permissions: dict[st
   return app
 
 
-def add_authorized_peer(public_key: str, storage_public_key: str, permissions: dict[str, bool], label: str) -> dict[str, object]:
+def add_authorized_peer(public_key: str, storage_public_key: str, permissions: dict[str, bool], label: str,
+                        expires_at: int | None = None) -> dict[str, object]:
   """Add a peer directly by public key (Share with Asius, MCP OAuth, agent keys)."""
   perms = normalize_permissions(permissions)
   if not label or len(label) > 80:
     raise ValueError("Invalid app label")
-  return authorize_app(public_key, storage_public_key, perms, label)
+  return authorize_app(public_key, storage_public_key, perms, label, expires_at)
 
 
-def set_app_permissions(public_key: str, permissions: dict[str, bool]) -> dict[str, object]:
+def set_app_permissions(public_key: str, permissions: dict[str, bool], expires_at: object = UNSET) -> dict[str, object]:
   perms = normalize_permissions(permissions)
   program.require_idle()
   with authorized_apps_lock():
     apps = load_authorized_apps(strict=True)
     if public_key not in apps:
       raise ValueError("This app is not authorized")
-    if not perms["write"] and not any(app["permissions"]["write"] for key, app in apps.items() if key != public_key):
-      raise ValueError("Keep at least one app with full access")
-    apps[public_key]["permissions"] = perms
-    apps[public_key].pop("role", None)
+    existing = apps[public_key]
+    new_exp = existing.get("expiresAt") if expires_at is UNSET else normalize_expires_at(expires_at)
+    if (not perms["write"] or new_exp is not None) and not _has_permanent_write_peer(apps, exclude=public_key):
+      raise ValueError("Keep at least one app with permanent full access")
+    existing["permissions"] = perms
+    existing.pop("role", None)
+    if new_exp is not None:
+      existing["expiresAt"] = new_exp
+    else:
+      existing.pop("expiresAt", None)
     save_authorized_apps(apps)
-    app = apps[public_key]
+    app = existing
   if not perms["write"]:
     _close_peer_sessions(public_key)
   return app
@@ -265,16 +311,20 @@ def sign_jwt(payload: dict, expiry_seconds: int) -> str:
   return f"{signed}.{b64(key.sign(signed.encode()))}"
 
 
-def pairing_url(recipient: str, permissions: dict[str, bool]) -> str:
-  """A one-time invitation for another app. The signed token holds the permissions that the device grants."""
+def pairing_url(recipient: str, permissions: dict[str, bool], expires_at: int | None = None) -> str:
+  """A one-time invitation for another app. The signed token holds the permissions and optional expiry."""
   perms = normalize_permissions(permissions)
-  token = sign_jwt({"type": "pair", "to": recipient, "permissions": perms, "jti": pairing_invitation.issue(recipient, PAIR_TOKEN_SECONDS)}, PAIR_TOKEN_SECONDS)
+  exp = normalize_expires_at(expires_at)
+  payload: dict[str, object] = {"type": "pair", "to": recipient, "permissions": perms, "jti": pairing_invitation.issue(recipient, PAIR_TOKEN_SECONDS)}
+  if exp is not None:
+    payload["expiresAt"] = exp
+  token = sign_jwt(payload, PAIR_TOKEN_SECONDS)
   _notify_relay_allowlist()
   return f"https://app.asius.ai/pair#token={token}"
 
 
-def verify_pair_token(token: str | None, recipient: str) -> dict[str, bool] | None:
-  """Consume a valid invitation. Return its permissions, or None."""
+def verify_pair_token(token: str | None, recipient: str) -> tuple[dict[str, bool], int | None] | None:
+  """Consume a valid invitation. Return (permissions, expires_at), or None."""
   try:
     if not isinstance(token, str) or len(token) > 16384:
       return None
@@ -287,9 +337,10 @@ def verify_pair_token(token: str | None, recipient: str) -> dict[str, bool] | No
     if verified.get("type") != "pair" or verified.get("to") != recipient or "permissions" not in verified:
       return None
     perms = normalize_permissions(verified["permissions"])
+    exp = normalize_expires_at(verified.get("expiresAt"))
     if pairing_invitation.consume(verified.get("jti"), recipient):
       _notify_relay_allowlist()
-      return perms
+      return perms, exp
     return None
   except Exception:
     return None
