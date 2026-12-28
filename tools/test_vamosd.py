@@ -296,9 +296,9 @@ class PermissionsTest(unittest.TestCase):
     self.assertEqual(relayd.app_permissions(screen), {"storage": False, "read": True, "write": False})
     with self.assertRaisesRegex(ValueError, "full access"):
       relayd.set_app_permissions(phone, relayd.READ_PERMISSIONS)
-    # write implies read automatically
+    # write implies storage and read automatically
     self.assertEqual(relayd.set_app_permissions(screen, {"storage": False, "read": False, "write": True})["permissions"],
-                     {"storage": False, "read": True, "write": True})
+                     {"storage": True, "read": True, "write": True})
     self.assertEqual(relayd.set_app_permissions(phone, relayd.READ_PERMISSIONS)["permissions"], relayd.READ_PERMISSIONS)
     agent, agent_storage = self.app()
     added = relayd.add_authorized_peer(agent, agent_storage, {"storage": True, "read": True, "write": True}, "Gemini")

@@ -26,7 +26,7 @@ PAIR_TOKEN_SECONDS = 300
 MAX_EXPIRES_AT = 253402300799  # 9999-12-31T23:59:59Z
 UNSET: object = object()
 # Separate permissions of authorized peers (docs/vamosd.md, "Permissions").
-# storage: recording keys. read: connect, live state, read-only methods, navigation. write: everything (implies read).
+# storage: recording keys. read: connect, live state, read-only methods, navigation. write: everything (implies storage and read).
 PERMISSION_KEYS = ("storage", "read", "write")
 FULL_PERMISSIONS: dict[str, bool] = {"storage": True, "read": True, "write": True}
 READ_PERMISSIONS: dict[str, bool] = {"storage": True, "read": True, "write": False}
@@ -46,7 +46,7 @@ def normalize_permissions(value: object) -> dict[str, bool]:
       raise ValueError(f"Invalid permission flag: {key}")
   write = bool(value.get("write", False))
   read = bool(value.get("read", False)) or write
-  storage = bool(value.get("storage", False))
+  storage = bool(value.get("storage", False)) or write
   if not (storage or read or write):
     raise ValueError("Select at least one permission")
   return {"storage": storage, "read": read, "write": write}
