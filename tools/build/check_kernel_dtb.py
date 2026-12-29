@@ -58,7 +58,23 @@ def check_ufs_link(path: Path) -> None:
     raise ValueError(f"Dragon UFS requires Rate A with two lanes; found rate={rate!r}, lanes={lanes!r}")
 
 
+def check_gnss_uart(path: Path) -> None:
+  uart = "/soc@0/geniqup@ac0000/serial@a98000"
+  spi = "/soc@0/geniqup@ac0000/spi@a98000"
+  alias = subprocess.check_output(["fdtget", "-t", "s", str(path), "/aliases", "serial1"], text=True).strip()
+  uart_status = subprocess.check_output(["fdtget", "-t", "s", str(path), uart, "status"], text=True).strip()
+  spi_status = subprocess.check_output(["fdtget", "-t", "s", str(path), spi, "status"], text=True).strip()
+  pinctrl_names = subprocess.check_output(["fdtget", "-t", "s", str(path), uart, "pinctrl-names"], text=True).split()
+  pinctrl_0 = subprocess.check_output(["fdtget", "-t", "u", str(path), uart, "pinctrl-0"], text=True).split()
+  pinctrl_1 = subprocess.check_output(["fdtget", "-t", "u", str(path), uart, "pinctrl-1"], text=True).split()
+  if alias != uart or uart_status != "okay" or spi_status != "disabled":
+    raise ValueError(f"Dragon GNSS UART14 misconfigured: alias={alias!r}, uart={uart_status!r}, spi={spi_status!r}")
+  if pinctrl_names != ["default", "sleep"] or len(pinctrl_0) != 2 or len(pinctrl_1) != 2:
+    raise ValueError(f"Dragon GNSS UART14 requires 2-wire default/sleep pinctrl; found names={pinctrl_names!r}, p0={len(pinctrl_0)}, p1={len(pinctrl_1)}")
+
+
 if __name__ == "__main__":
   path = Path(sys.argv[1])
   check_reservations(path)
   check_ufs_link(path)
+  check_gnss_uart(path)

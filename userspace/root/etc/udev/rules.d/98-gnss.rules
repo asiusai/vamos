@@ -1,0 +1,2 @@
+# Onboard HAT GNSS receiver on QUP UART14 (serial@a98000 / ttyHS1)
+SUBSYSTEM=="tty", KERNELS=="a98000.serial", SYMLINK+="gnss", GROUP="dialout", MODE="0660"

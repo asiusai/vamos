@@ -44,10 +44,11 @@ index 696fef5..1f3c65f 100644
  	compatible = "radxa,dragon-q6a", "qcom,qcm6490";
  	chassis-type = "embedded";
  
-@@ -44,6 +55,11 @@
+@@ -44,6 +55,12 @@
  		mmc0 = &sdhc_1;
  		mmc1 = &sdhc_2;
  		serial0 = &uart5;
++		serial1 = &uart14;
 +		spi0 = &spi12;
 +		i2c16 = &cci0_i2c0;
 +		i2c17 = &cci0_i2c1;
@@ -683,7 +684,7 @@ index 696fef5..1f3c65f 100644
  &spi14 {
 -	qcom,enable-gsi-dma;
 -	status = "okay";
-+	/* Header pin 22 (GPIO57) controls the Panda IR illuminator. */
++	/* Header pins 22 (GPIO57), 33 (GPIO56 GNSS_PWR_EN), and 36/37 (UART14 GNSS). */
 +	status = "disabled";
  };
  
@@ -722,7 +723,7 @@ index 696fef5..1f3c65f 100644
  &pcie0_clkreq_n {
  	bias-pull-up;
  	drive-strength = <2>;
-@@ -1093,3 +1378,433 @@
+@@ -1093,3 +1379,465 @@
  	bias-pull-up;
  	drive-strength = <10>;
  };
@@ -1151,6 +1152,38 @@ index 696fef5..1f3c65f 100644
 +		drive-strength = <2>;
 +		bias-pull-up;
 +	};
++
++	qup_uart14_sleep_tx: qup-uart14-sleep-tx-state {
++		pins = "gpio58";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++		output-low;
++	};
++
++	qup_uart14_sleep_rx: qup-uart14-sleep-rx-state {
++		pins = "gpio59";
++		function = "gpio";
++		bias-pull-down;
++		input-enable;
++	};
++};
++
++&qup_uart14_tx {
++	drive-strength = <2>;
++	bias-disable;
++};
++
++&qup_uart14_rx {
++	bias-pull-up;
++};
++
++&uart14 {
++	/* Two-wire GNSS UART only; GPIO56 is GNSS_PWR_EN and GPIO57 stays free. */
++	pinctrl-0 = <&qup_uart14_tx>, <&qup_uart14_rx>;
++	pinctrl-1 = <&qup_uart14_sleep_tx>, <&qup_uart14_sleep_rx>;
++	pinctrl-names = "default", "sleep";
++	status = "okay";
 +};
 +
 +&watchdog {

@@ -1,0 +1,48 @@
+From: Asius <dev@asius.ai>
+Subject: [PATCH] serial: qcom-geni: reload UART firmware over preloaded protocol
+
+Both Dragon U-Boot and stock firmware preload SPI protocol firmware into
+QUP SE14 (0xa98000) because upstream Dragon enables spi14. Asius v0 uses
+that serial engine as UART14 for the onboard GNSS receiver.
+
+Reload GENI UART firmware when the wrapper provides firmware-name and the
+loaded protocol is not UART, and bracket the load with power_state off/on
+because geni_load_se_firmware() turns SE resources and pinctrl off before
+returning.
+
+---
+diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_geni_serial.c
+--- a/drivers/tty/serial/qcom_geni_serial.c
++++ b/drivers/tty/serial/qcom_geni_serial.c
+@@ -1202,15 +1202,27 @@ static int qcom_geni_serial_port_setup(struct uart_port *uport)
+ 	int ret;
+ 
+ 	proto = geni_se_read_proto(&port->se);
+-	if (proto == GENI_SE_INVALID_PROTO) {
++	if (proto != GENI_SE_UART) {
++		if (proto != GENI_SE_INVALID_PROTO &&
++		    (!uport->dev->parent ||
++		     !of_property_present(uport->dev->parent->of_node,
++					  "firmware-name"))) {
++			dev_err(uport->dev, "Invalid FW loaded, proto: %d\n", proto);
++			return -ENXIO;
++		}
++		if (port->dev_data->power_state)
++			port->dev_data->power_state(uport, false);
+ 		ret = geni_load_se_firmware(&port->se, GENI_SE_UART);
++		if (port->dev_data->power_state) {
++			int pwr_ret = port->dev_data->power_state(uport, true);
++
++			if (!ret)
++				ret = pwr_ret;
++		}
+ 		if (ret) {
+ 			dev_err(uport->dev, "UART firmware load failed ret: %d\n", ret);
+ 			return ret;
+ 		}
+-	} else if (proto != GENI_SE_UART) {
+-		dev_err(uport->dev, "Invalid FW loaded, proto: %d\n", proto);
+-		return -ENXIO;
+ 	}
+ 
+ 	qcom_geni_serial_stop_rx(uport);

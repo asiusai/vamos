@@ -74,6 +74,7 @@ by subsystem. Original authors remain credited in patch headers and source.
 | 0119 | Probe the three OS04C10 sensors asynchronously: their probes ran one after another ahead of the UFS host and delayed the root device. With cameras, the UFS host registers 0.21 s earlier and all three cameras deliver frames |
 | 0120 | Keep a USB port with `asius,dual-role` dual-role when boot firmware wrote a fixed `dr_mode`. Older U-Boot builds write `host` or `peripheral` for the saved USB mode; the role must change at run time |
 | 0121 | Make the external USB port dual-role with the device role at start. `vamos-usb-role` selects the role from what is attached |
+| 0122 | Reload GENI UART firmware when boot firmware preloaded another protocol on the serial engine, and restore SE resources and pinctrl after firmware loading |
 
 Patches 0103-0116 come from the pinned
 [Armbian QCS6490 series](https://github.com/armbian/build/tree/c17c62a7c4cf435de60e650831274a9291ced2c2/patch/kernel/archive/qcs6490-7.3).
@@ -103,9 +104,9 @@ these names. Bus 20 explicitly maps to `cci1_i2c1`; the old duplicate bus-19
 alias for `cci1_i2c0` is removed. Disable upstream header `i2c0`: it owns
 GPIO0, which Asius uses for the IMU interrupt. The IMU I2C controller remains
 `i2c6` through the existing userspace `/dev/i2c-1` link.
-Disable header `spi14` too: GPIO57 drives the Panda v6 IR current sink.
-Mainline `pwm-gpio` and `pwm-leds` expose `asius:ir` at 1 kHz with brightness
-0-100 and a default-off state. The EFI peripheral setup supplies the same wiring for a stock firmware device tree.
+Disable header `spi14` too: GPIO56 drives `GNSS_PWR_EN`, GPIO57 stays free for IR, and GPIO58/GPIO59 run `uart14` (`serial1`, `/dev/ttyHS1`, symlink `/dev/gnss`) for the onboard UBX-M10050 GNSS receiver.
+Its sleep pinctrl drives GPIO58 low and pulls GPIO59 down whenever `/dev/gnss` is closed, preventing back-powering while `GNSS_PWR_EN` is off.
+Patch 0122 reloads GENI UART firmware over the SPI protocol that boot firmware preloads on `0xa98000`.
 Firmware gap reservations exclude named
 `no-map` regions: overlapping `/memreserve/` entries prevent
 upstream remoteproc from requesting the DSP regions on 7.2. The complete
