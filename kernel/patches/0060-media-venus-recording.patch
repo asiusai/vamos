@@ -1,12 +1,15 @@
 From: Asius <dev@asius.ai>
-Subject: [PATCH] media: venus: retain realtime recording, scaling and EL1 recovery
+Subject: [PATCH] media: venus: retain realtime recording, scaling, max-OPP and EL1 recovery
 
 Rebased for Linux 7.2.7 from the existing VamOS patch series.
+Default venus_clock_scaling to false (debugfs toggleable) so active encode
+sessions run at the top OPP and memory bandwidth without stalling on per-frame
+clock ramp, while still runtime-suspending cleanly when idle.
 See kernel/README.md for provenance, scope and removed patches.
 
 ---
 diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
-index 243e342b0ae75336af17bf630712417e34caa96b..dcf9859e90d6ade999f85e052ae85a6d3e152f0d 100644
+index 243e342b0ae7..dcf9859e90d6 100644
 --- a/drivers/media/platform/qcom/venus/core.c
 +++ b/drivers/media/platform/qcom/venus/core.c
 @@ -24,6 +24,10 @@
@@ -40,8 +43,70 @@ index 243e342b0ae75336af17bf630712417e34caa96b..dcf9859e90d6ade999f85e052ae85a6d
  	core = devm_kzalloc(dev, sizeof(*core), GFP_KERNEL);
  	if (!core)
  		return -ENOMEM;
+diff --git a/drivers/media/platform/qcom/venus/core.h b/drivers/media/platform/qcom/venus/core.h
+index 46705a666776..d95c75a20010 100644
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -31,6 +31,7 @@
+ #define VENUS_MAX_FPS			240
+ 
+ extern int venus_fw_debug;
++extern bool venus_clock_scaling;
+ 
+ struct freq_tbl {
+ 	unsigned int load;
+diff --git a/drivers/media/platform/qcom/venus/dbgfs.c b/drivers/media/platform/qcom/venus/dbgfs.c
+index 726f4b730e69..95e4e6e0528d 100644
+--- a/drivers/media/platform/qcom/venus/dbgfs.c
++++ b/drivers/media/platform/qcom/venus/dbgfs.c
+@@ -16,6 +16,7 @@ void venus_dbgfs_init(struct venus_core *core)
+ {
+ 	core->root = debugfs_create_dir("venus", NULL);
+ 	debugfs_create_x32("fw_level", 0644, core->root, &venus_fw_debug);
++	debugfs_create_bool("clock_scaling", 0644, core->root, &venus_clock_scaling);
+ 
+ #ifdef CONFIG_FAULT_INJECTION
+ 	fault_create_debugfs_attr("fail_ssr", core->root, &venus_ssr_attr);
+diff --git a/drivers/media/platform/qcom/venus/pm_helpers.c b/drivers/media/platform/qcom/venus/pm_helpers.c
+index e88e66be4f6d..eff1e74e2adb 100644
+--- a/drivers/media/platform/qcom/venus/pm_helpers.c
++++ b/drivers/media/platform/qcom/venus/pm_helpers.c
+@@ -229,6 +229,8 @@ static void mbs_to_bw(struct venus_inst *inst, u32 mbs, u32 *avg, u32 *peak)
+ 	}
+ }
+ 
++bool venus_clock_scaling;
++
+ static int load_scale_bw(struct venus_core *core)
+ {
+ 	struct venus_inst *inst = NULL;
+@@ -248,6 +250,11 @@ static int load_scale_bw(struct venus_core *core)
+ 	 * so that device can power down without any warnings.
+ 	 */
+ 
++	if (!venus_clock_scaling && (total_avg || total_peak) && core->res->bw_tbl_enc_size) {
++		total_avg = max(total_avg, core->res->bw_tbl_enc[0].avg);
++		total_peak = max(total_peak, core->res->bw_tbl_enc[0].peak);
++	}
++
+ 	if (!total_avg && !total_peak)
+ 		total_avg = kbps_to_icc(1000);
+ 
+@@ -1267,8 +1274,11 @@ static int load_scale_v4(struct venus_inst *inst)
+ 	freq = max(freq_core1, freq_core2);
+ 
+ 	opp = dev_pm_opp_find_freq_floor(dev, &max_freq);
+-	if (!IS_ERR(opp))
++	if (!IS_ERR(opp)) {
+ 		dev_pm_opp_put(opp);
++		if (!venus_clock_scaling && freq)
++			freq = max_freq;
++	}
+ 
+ 	if (freq > max_freq) {
+ 		dev_dbg(dev, VDBGL "requested clock rate: %lu scaling clock rate : %lu\n",
 diff --git a/drivers/media/platform/qcom/venus/venc.c b/drivers/media/platform/qcom/venus/venc.c
-index 79acf7c1ec9a3a1b36f1a5e83af1f6c330802f08..53684aa622b28ef93265ec338fc2c99a438dfd70 100644
+index 79acf7c1ec9a..53684aa622b2 100644
 --- a/drivers/media/platform/qcom/venus/venc.c
 +++ b/drivers/media/platform/qcom/venus/venc.c
 @@ -200,8 +200,10 @@ venc_try_fmt_common(struct venus_inst *inst, struct v4l2_format *f)

@@ -1,9 +1,9 @@
-diff --git c/arch/arm/dts/qcs6490-radxa-dragon-q6a-u-boot.dtsi w/arch/arm/dts/qcs6490-radxa-dragon-q6a-u-boot.dtsi
+diff --git a/arch/arm/dts/qcs6490-radxa-dragon-q6a-u-boot.dtsi b/arch/arm/dts/qcs6490-radxa-dragon-q6a-u-boot.dtsi
 new file mode 100644
-index 00000000000..4811e029bb9
+index 00000000000..8fea8d03c3d
 --- /dev/null
-+++ w/arch/arm/dts/qcs6490-radxa-dragon-q6a-u-boot.dtsi
-@@ -0,0 +1,82 @@
++++ b/arch/arm/dts/qcs6490-radxa-dragon-q6a-u-boot.dtsi
+@@ -0,0 +1,84 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +
 +/*
@@ -24,6 +24,8 @@ index 00000000000..4811e029bb9
 +
 +/* Asius v0 boots from UFS only. */
 +&ufs_mem_hc {
++	/* Keep Gear 4 with margin for removable UFS modules. */
++	limit-gear-rate = "rate-a";
 +	reset-gpios = <&tlmm 175 GPIO_ACTIVE_LOW>;
 +	vcc-supply = <&vreg_l7b_2p96>;
 +	vccq-supply = <&vreg_l9b_1p2>;
@@ -86,10 +88,10 @@ index 00000000000..4811e029bb9
 +	vdda33-supply = <&vreg_l2b_3p072>;
 +	vdda18-supply = <&vreg_l1c_1p8>;
 +};
-diff --git c/arch/arm/lib/bootm-fdt.c w/arch/arm/lib/bootm-fdt.c
+diff --git a/arch/arm/lib/bootm-fdt.c b/arch/arm/lib/bootm-fdt.c
 index a82ceeaf22f..e01b9533f56 100644
---- c/arch/arm/lib/bootm-fdt.c
-+++ w/arch/arm/lib/bootm-fdt.c
+--- a/arch/arm/lib/bootm-fdt.c
++++ b/arch/arm/lib/bootm-fdt.c
 @@ -24,6 +24,11 @@
  
  DECLARE_GLOBAL_DATA_PTR;
@@ -118,10 +120,10 @@ index a82ceeaf22f..e01b9533f56 100644
  #endif
  
  #ifdef CONFIG_ARMV8_SPIN_TABLE
-diff --git c/arch/arm/mach-snapdragon/Kconfig w/arch/arm/mach-snapdragon/Kconfig
+diff --git a/arch/arm/mach-snapdragon/Kconfig b/arch/arm/mach-snapdragon/Kconfig
 index d3de8693b5a..f8323428a65 100644
---- c/arch/arm/mach-snapdragon/Kconfig
-+++ w/arch/arm/mach-snapdragon/Kconfig
+--- a/arch/arm/mach-snapdragon/Kconfig
++++ b/arch/arm/mach-snapdragon/Kconfig
 @@ -26,6 +26,24 @@ config SYS_MALLOC_LEN
  config LNX_KRNL_IMG_TEXT_OFFSET_BASE
  	default 0x80000000
@@ -147,10 +149,10 @@ index d3de8693b5a..f8323428a65 100644
  config SYS_BOARD
  	string "Snapdragon SoCs based board"
  	help
-diff --git c/arch/arm/mach-snapdragon/Makefile w/arch/arm/mach-snapdragon/Makefile
+diff --git a/arch/arm/mach-snapdragon/Makefile b/arch/arm/mach-snapdragon/Makefile
 index 343e825c6fd..e56b2bf0732 100644
---- c/arch/arm/mach-snapdragon/Makefile
-+++ w/arch/arm/mach-snapdragon/Makefile
+--- a/arch/arm/mach-snapdragon/Makefile
++++ b/arch/arm/mach-snapdragon/Makefile
 @@ -3,5 +3,6 @@
  # (C) Copyright 2015 Mateusz Kulikowski <mateusz.kulikowski@gmail.com>
  
@@ -158,10 +160,10 @@ index 343e825c6fd..e56b2bf0732 100644
 +obj-$(CONFIG_QCOM_SECURE_LAUNCH) += secure_launch.o secure_launch_transition.o
  obj-$(CONFIG_EFI_HAVE_CAPSULE_SUPPORT) += capsule_update.o
  obj-$(CONFIG_OF_LIVE) += of_fixup.o
-diff --git c/arch/arm/mach-snapdragon/board.c w/arch/arm/mach-snapdragon/board.c
+diff --git a/arch/arm/mach-snapdragon/board.c b/arch/arm/mach-snapdragon/board.c
 index 35735f1551c..c40a4e63cf2 100644
---- c/arch/arm/mach-snapdragon/board.c
-+++ w/arch/arm/mach-snapdragon/board.c
+--- a/arch/arm/mach-snapdragon/board.c
++++ b/arch/arm/mach-snapdragon/board.c
 @@ -14,6 +14,7 @@
  #include <asm/io.h>
  #include <asm/psci.h>
@@ -349,12 +351,12 @@ index 35735f1551c..c40a4e63cf2 100644
  	gd->arch.tlb_fillptr = tlb_addr;
  
  	build_mem_map();
-diff --git c/arch/arm/mach-snapdragon/secure_launch.c w/arch/arm/mach-snapdragon/secure_launch.c
+diff --git a/arch/arm/mach-snapdragon/secure_launch.c b/arch/arm/mach-snapdragon/secure_launch.c
 new file mode 100644
-index 00000000000..3846c14fb46
+index 00000000000..a2b9da31524
 --- /dev/null
-+++ w/arch/arm/mach-snapdragon/secure_launch.c
-@@ -0,0 +1,1170 @@
++++ b/arch/arm/mach-snapdragon/secure_launch.c
+@@ -0,0 +1,1171 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +/*
 + * Qualcomm Secure Launch handoff for U-Boot.
@@ -747,9 +749,10 @@ index 00000000000..3846c14fb46
 +static void qcom_pas_copy(const struct qcom_pas_image *image, ulong region_addr,
 +			  size_t region_size)
 +{
++	size_t span = image->max_addr - image->min_addr;
 +	int i;
 +
-+	memset((void *)region_addr, 0, region_size);
++	memset((void *)region_addr, 0, span);
 +	for (i = 0; i < image->program_count; i++) {
 +		const u8 *program = image->programs + i * image->program_size;
 +		u32 type = get_unaligned_le32(program);
@@ -768,7 +771,7 @@ index 00000000000..3846c14fb46
 +		       image->file + offset, file_size);
 +	}
 +	flush_dcache_range(region_addr,
-+			   ALIGN(region_addr + region_size, ARCH_DMA_MINALIGN));
++			   ALIGN(region_addr + span, ARCH_DMA_MINALIGN));
 +}
 +
 +/*
@@ -1525,11 +1528,11 @@ index 00000000000..3846c14fb46
 +
 +	return 0;
 +}
-diff --git c/arch/arm/mach-snapdragon/secure_launch_transition.S w/arch/arm/mach-snapdragon/secure_launch_transition.S
+diff --git a/arch/arm/mach-snapdragon/secure_launch_transition.S b/arch/arm/mach-snapdragon/secure_launch_transition.S
 new file mode 100644
 index 00000000000..102c1244e1d
 --- /dev/null
-+++ w/arch/arm/mach-snapdragon/secure_launch_transition.S
++++ b/arch/arm/mach-snapdragon/secure_launch_transition.S
 @@ -0,0 +1,135 @@
 +/* SPDX-License-Identifier: BSD-3-Clause */
 +/*
@@ -1666,12 +1669,12 @@ index 00000000000..102c1244e1d
 +.global qcom_sl_jump_buffer
 +qcom_sl_jump_buffer:
 +	.zero 8 * 21
-diff --git c/board/qualcomm/asius-dragon-q6a.env w/board/qualcomm/asius-dragon-q6a.env
+diff --git a/board/qualcomm/asius-dragon-q6a.env b/board/qualcomm/asius-dragon-q6a.env
 new file mode 100644
-index 00000000000..49f2efa3ba5
+index 00000000000..3e07b7e5a72
 --- /dev/null
-+++ w/board/qualcomm/asius-dragon-q6a.env
-@@ -0,0 +1,77 @@
++++ b/board/qualcomm/asius-dragon-q6a.env
+@@ -0,0 +1,82 @@
 +stdin=serial
 +stdout=serial
 +stderr=serial
@@ -1694,6 +1697,7 @@ index 00000000000..49f2efa3ba5
 +	test "${vamos_ready}" = "1"
 +vamos_fetch=
 +	setenv vamos_loaded_esp;
++	setenv silent 1;
 +	if fatload ${vamos_interface} ${vamos_device}:${vamos_esp} ${dspfw_addr_r} EFI/vamos/adsp.mbn &&
 +	   setenv vamos_adsp_size ${filesize} &&
 +	   dspload ${dspfw_addr_r} ${filesize} ${adsp_region} && edlprobe poll &&
@@ -1705,14 +1709,15 @@ index 00000000000..49f2efa3ba5
 +	   fatload ${vamos_interface} ${vamos_device}:${vamos_esp} ${fdt_addr_r} ${vamos_dtb} && edlprobe poll &&
 +	   fatload ${vamos_interface} ${vamos_device}:${vamos_esp} ${kernel_addr_r} EFI/vamos/Image; then
 +		setenv vamos_loaded_esp ${vamos_esp};
-+	fi
++	fi;
++	setenv silent
 +vamos_load=
 +	if test "${vamos_loaded_esp}" != "${vamos_esp}"; then run vamos_fetch; fi;
 +	if test "${vamos_loaded_esp}" = "${vamos_esp}" &&
 +	   dspboot ${dspfw_addr_r} ${vamos_adsp_size} 1 ${adsp_region} &&
 +	   dspboot ${cdspfw_addr_r} ${vamos_cdsp_size} 12 ${cdsp_region} &&
 +	   genifw ${qupfw_addr_r} ${vamos_qup_size} &&
-+	   sllaunch; then
++	   sllaunch defer; then
 +		fdt addr -q ${fdt_addr_r};
 +		fdt resize 1000;
 +		fdt memory 80000000 200000000;
@@ -1725,10 +1730,13 @@ index 00000000000..49f2efa3ba5
 +		fi;
 +		setenv bootargs ${bootargs_base} root=${vamos_root} vamos.slot=${vamos_slot} ${vamos_state_arg} ${vamos_usb_arg} ${vamos_diag_arg} vamos.pon=${vamos_pon} vamos.watchdog=1 watchdog.open_timeout=45;
 +		if vamosboot ${vamos_interface} ${vamos_device} kernel; then
++			sllaunch pon;
 +			echo Starting kernel ...;
 +			setenv silent 1;
 +			booti ${kernel_addr_r} - ${fdt_addr_r};
 +			setenv silent;
++		else
++			sllaunch pon;
 +		fi;
 +	fi
 +vamos_boot=
@@ -1742,17 +1750,17 @@ index 00000000000..49f2efa3ba5
 +	if test "${vamos_normal}" != "1"; then edl; fi
 +bootcmd=
 +	setenv silent;
++	edlprobe start;
 +	echo ${ver};
 +	setenv vamos_interface scsi;
 +	setenv vamos_device 0;
-+	edlprobe start;
 +	if run vamos_storage && vamosboot scsi 0 peek; then run vamos_fetch; fi;
 +	if edlprobe; then run vamos_host_edl; fi;
 +	run vamos_boot
-diff --git c/boot/Kconfig w/boot/Kconfig
+diff --git a/boot/Kconfig b/boot/Kconfig
 index c67dc0ba493..9c1908b949d 100644
---- c/boot/Kconfig
-+++ w/boot/Kconfig
+--- a/boot/Kconfig
++++ b/boot/Kconfig
 @@ -1612,6 +1612,16 @@ config BOOTDELAY
  
  	  See doc/README.autoboot for details.
@@ -1770,10 +1778,10 @@ index c67dc0ba493..9c1908b949d 100644
  config AUTOBOOT_KEYED
  	bool "Stop autobooting via specific input key / string"
  	help
-diff --git c/boot/image-fdt.c w/boot/image-fdt.c
+diff --git a/boot/image-fdt.c b/boot/image-fdt.c
 index 9e0e0f93edd..af472587371 100644
---- c/boot/image-fdt.c
-+++ w/boot/image-fdt.c
+--- a/boot/image-fdt.c
++++ b/boot/image-fdt.c
 @@ -226,12 +226,7 @@ int boot_relocate_fdt(char **of_flat_tree, ulong *of_size)
  			/* All ones means use fdt in place */
  			of_start = fdt_blob;
@@ -1788,10 +1796,10 @@ index 9e0e0f93edd..af472587371 100644
  			err = lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &addr,
  					    of_len, LMB_NONE);
  			if (err) {
-diff --git c/cmd/Kconfig w/cmd/Kconfig
+diff --git a/cmd/Kconfig b/cmd/Kconfig
 index ff90a87024c..6e4bf6c0e44 100644
---- c/cmd/Kconfig
-+++ w/cmd/Kconfig
+--- a/cmd/Kconfig
++++ b/cmd/Kconfig
 @@ -539,6 +539,28 @@ config CMD_ABOOTIMG
  
  	  See doc/android/boot-image.rst for details.
@@ -1821,10 +1829,10 @@ index ff90a87024c..6e4bf6c0e44 100644
  config CMD_CEDIT
  	bool "cedit - Configuration editor"
  	depends on CEDIT
-diff --git c/cmd/Makefile w/cmd/Makefile
+diff --git a/cmd/Makefile b/cmd/Makefile
 index ce772e5555b..7c34b19869f 100644
---- c/cmd/Makefile
-+++ w/cmd/Makefile
+--- a/cmd/Makefile
++++ b/cmd/Makefile
 @@ -200,6 +200,9 @@ obj-$(CONFIG_CMD_UNLZ4) += unlz4.o
  obj-$(CONFIG_CMD_UNZIP) += unzip.o
  obj-$(CONFIG_CMD_UPL) += upl.o
@@ -1835,12 +1843,12 @@ index ce772e5555b..7c34b19869f 100644
  obj-$(CONFIG_CMD_WDT) += wdt.o
  obj-$(CONFIG_CMD_LZMADEC) += lzmadec.o
  obj-$(CONFIG_CMD_UFS) += ufs.o
-diff --git c/cmd/edlprobe.c w/cmd/edlprobe.c
+diff --git a/cmd/edlprobe.c b/cmd/edlprobe.c
 new file mode 100644
-index 00000000000..a3b17ea647f
+index 00000000000..2c7ebb4d96e
 --- /dev/null
-+++ w/cmd/edlprobe.c
-@@ -0,0 +1,139 @@
++++ b/cmd/edlprobe.c
+@@ -0,0 +1,182 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/* Detect an upstream USB host without treating connector VBUS as EDL. */
 +
@@ -1854,18 +1862,44 @@ index 00000000000..a3b17ea647f
 +#include <linux/usb/gadget.h>
 +
 +static bool host_seen;
++static bool link_seen;
++static ulong link_ms;
 +/* A started probe listens while storage and the boot files load. */
 +static struct udevice *probe_udc;
++static struct usb_gadget *probe_gadget;
 +static ulong probe_start;
 +static struct cyclic_info probe_cyclic;
 +
 +static int edlprobe_bind(struct usb_gadget *gadget)
 +{
++	probe_gadget = gadget;
 +	return 0;
 +}
 +
 +static void edlprobe_disconnect(struct usb_gadget *gadget)
 +{
++}
++
++static void edlprobe_unbind(struct usb_gadget *gadget)
++{
++	probe_gadget = NULL;
++}
++
++static void edlprobe_note_link(void)
++{
++	if (!link_seen && probe_gadget &&
++	    probe_gadget->speed != USB_SPEED_UNKNOWN) {
++		link_seen = true;
++		link_ms = get_timer(probe_start);
++	}
++}
++
++static void edlprobe_reset(struct usb_gadget *gadget)
++{
++	if (!link_seen) {
++		link_seen = true;
++		link_ms = get_timer(probe_start);
++	}
 +}
 +
 +static int edlprobe_setup(struct usb_gadget *gadget,
@@ -1890,10 +1924,10 @@ index 00000000000..a3b17ea647f
 +	.function = "EDL host probe",
 +	.speed = USB_SPEED_HIGH,
 +	.bind = edlprobe_bind,
-+	.unbind = edlprobe_disconnect,
++	.unbind = edlprobe_unbind,
 +	.setup = edlprobe_setup,
 +	.disconnect = edlprobe_disconnect,
-+	.reset = edlprobe_disconnect,
++	.reset = edlprobe_reset,
 +	.suspend = edlprobe_disconnect,
 +	.resume = edlprobe_disconnect,
 +};
@@ -1906,8 +1940,10 @@ index 00000000000..a3b17ea647f
 + */
 +static void edlprobe_poll(struct cyclic_info *cyclic)
 +{
-+	if (probe_udc && !host_seen)
++	if (probe_udc && !host_seen) {
 +		dm_usb_gadget_handle_interrupts(probe_udc);
++		edlprobe_note_link();
++	}
 +}
 +
 +static int edlprobe_start(void)
@@ -1917,6 +1953,9 @@ index 00000000000..a3b17ea647f
 +	if (probe_udc)
 +		return 0;
 +	host_seen = false;
++	link_seen = false;
++	link_ms = 0;
++	probe_gadget = NULL;
 +	ret = udc_device_get_by_index(0, &probe_udc);
 +	if (ret) {
 +		probe_udc = NULL;
@@ -1939,7 +1978,8 @@ index 00000000000..a3b17ea647f
 +static int do_edlprobe(struct cmd_tbl *cmdtp, int flag, int argc,
 +		       char *const argv[])
 +{
-+	ulong timeout = 750, elapsed;
++	/* Wait 350 ms for USB link activity; once a host negotiates speed, allow 750 ms for GET_DESCRIPTOR. */
++	ulong idle_timeout = 350, active_timeout = 750, elapsed;
 +
 +	if (argc > 1 && !strcmp(argv[1], "start"))
 +		return edlprobe_start() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
@@ -1947,18 +1987,24 @@ index 00000000000..a3b17ea647f
 +		edlprobe_poll(NULL);
 +		return CMD_RET_SUCCESS;
 +	}
-+	if (argc > 1 && (strict_strtoul(argv[1], 10, &timeout) ||
-+			!timeout || timeout > 10000))
-+		return CMD_RET_USAGE;
++	if (argc > 1) {
++		if (strict_strtoul(argv[1], 10, &idle_timeout) ||
++		    !idle_timeout || idle_timeout > 10000)
++			return CMD_RET_USAGE;
++		active_timeout = idle_timeout;
++	}
 +
 +	/* The time counts from the start: a started probe has used a part of it. */
 +	if (edlprobe_start())
 +		return CMD_RET_FAILURE;
-+	while (!host_seen && get_timer(probe_start) < timeout) {
++	edlprobe_note_link();
++	while (!host_seen &&
++	       get_timer(probe_start) < (link_seen ? active_timeout : idle_timeout)) {
 +		if (ctrlc())
 +			break;
 +		if (dm_usb_gadget_handle_interrupts(probe_udc))
 +			break;
++		edlprobe_note_link();
 +		schedule();
 +		udelay(100);
 +	}
@@ -1967,9 +2013,14 @@ index 00000000000..a3b17ea647f
 +	usb_gadget_unregister_driver(&edlprobe_driver);
 +	udc_device_put(probe_udc);
 +	probe_udc = NULL;
++	probe_gadget = NULL;
 +	elapsed = get_timer(probe_start);
-+	printf("EDL: USB host %s (%lu ms)\n",
-+	       host_seen ? "detected" : "not detected", elapsed);
++	if (link_seen)
++		printf("EDL: USB host %s (%lu ms, link %lu ms)\n",
++		       host_seen ? "detected" : "not detected", elapsed, link_ms);
++	else
++		printf("EDL: USB host %s (%lu ms)\n",
++		       host_seen ? "detected" : "not detected", elapsed);
 +	return host_seen ? CMD_RET_SUCCESS : CMD_RET_FAILURE;
 +}
 +
@@ -1980,12 +2031,12 @@ index 00000000000..a3b17ea647f
 +	"edlprobe start - listen for a host while other commands run; edlprobe then waits for the rest of the time\n"
 +	"edlprobe poll - handle waiting USB events of a started probe"
 +);
-diff --git c/cmd/qcom_edl.c w/cmd/qcom_edl.c
+diff --git a/cmd/qcom_edl.c b/cmd/qcom_edl.c
 new file mode 100644
-index 00000000000..3b2a64f3b2b
+index 00000000000..1198d4bb3e4
 --- /dev/null
-+++ w/cmd/qcom_edl.c
-@@ -0,0 +1,295 @@
++++ b/cmd/qcom_edl.c
+@@ -0,0 +1,323 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/* Qualcomm software-only emergency download reset. */
 +
@@ -1996,6 +2047,7 @@ index 00000000000..3b2a64f3b2b
 +#include <linux/delay.h>
 +#include <linux/kernel.h>
 +#include <qcom_secure_launch.h>
++#include <time.h>
 +#include <vsprintf.h>
 +#include <wdt.h>
 +#include <dm/ofnode.h>
@@ -2119,8 +2171,6 @@ index 00000000000..3b2a64f3b2b
 +		ret = qcom_pon_secure_update(pmic, pbs, PON_S3_SRC, PON_S3_SRC_MASK, PON_S3_SRC_RESIN);
 +	if (!ret && (pmic_reg_read(pmic, pbs + PON_S3_SRC) & PON_S3_SRC_MASK) != PON_S3_SRC_RESIN)
 +		ret = -EACCES;
-+	/* A reset right after the last write still ends in a keypad S3 reset (measured). */
-+	mdelay(20);
 +	return ret;
 +}
 +
@@ -2137,8 +2187,11 @@ index 00000000000..3b2a64f3b2b
 +		/* SPMI writes directly after the takeover reset the board (measured). */
 +		mdelay(20);
 +	}
-+	if (!pon)
++	if (!pon) {
 +		pon = qcom_disable_kpdpwr_reset();
++		/* A reset right after the last write still ends in a keypad S3 reset (measured). */
++		mdelay(20);
++	}
 +	if (pon)
 +		printf("EDL: the power-key reset stays on (%d)\n", pon);
 +
@@ -2197,26 +2250,52 @@ index 00000000000..3b2a64f3b2b
 +	"- non-destructive TrustZone ABI availability test"
 +);
 +
++static ulong sl_done_ts;
++static bool sl_pon_pending;
++
++static int qcom_finish_kpdpwr_reset(void)
++{
++	ulong elapsed;
++
++	if (!sl_pon_pending)
++		return 0;
++	/* SPMI writes directly after the takeover reset the board (measured). */
++	elapsed = get_timer(sl_done_ts);
++	if (elapsed < 20)
++		mdelay(20 - elapsed);
++	sl_pon_pending = false;
++	if (qcom_disable_kpdpwr_reset()) {
++		printf("Dragon: the power-key reset stays on\n");
++		return -EIO;
++	}
++	return 0;
++}
++
 +static int do_qcom_sl_launch(struct cmd_tbl *cmdtp, int flag, int argc,
 +			     char *const argv[])
 +{
-+	int ret = qcom_secure_launch();
++	bool defer = argc > 1 && !strcmp(argv[1], "defer");
++	int ret;
 +
-+	/* Cover the rest of U-Boot before Linux takes over the PMIC setting.
-+	 * SPMI writes directly after the takeover reset the board (measured). */
++	if (argc > 1 && !strcmp(argv[1], "pon")) {
++		qcom_finish_kpdpwr_reset();
++		return CMD_RET_SUCCESS;
++	}
++	ret = qcom_secure_launch();
 +	if (!ret) {
-+		mdelay(20);
-+		if (qcom_disable_kpdpwr_reset())
-+			printf("Dragon: the power-key reset stays on\n");
++		sl_done_ts = get_timer(0);
++		sl_pon_pending = true;
++		if (!defer)
++			qcom_finish_kpdpwr_reset();
 +	}
 +	printf("Dragon: Secure Launch EL%u (%d)\n", current_el(), ret);
 +	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 +}
 +
 +U_BOOT_CMD(
-+	sllaunch, 1, 0, do_qcom_sl_launch,
++	sllaunch, 2, 0, do_qcom_sl_launch,
 +	"take over Gunyah and return U-Boot at EL2",
-+	"- authenticate the stock signed TCB and perform Secure Launch"
++	"[defer|pon] - authenticate the stock signed TCB and perform Secure Launch"
 +);
 +
 +static int do_qcom_pas_boot(struct cmd_tbl *cmdtp, int flag, int argc,
@@ -2281,11 +2360,11 @@ index 00000000000..3b2a64f3b2b
 +	"authenticate and start a Qualcomm PAS firmware image",
 +	"<firmware_addr> <firmware_size> <pas_id> <region_addr> <region_size>"
 +);
-diff --git c/cmd/vamosboot.c w/cmd/vamosboot.c
+diff --git a/cmd/vamosboot.c b/cmd/vamosboot.c
 new file mode 100644
 index 00000000000..9df49552d49
 --- /dev/null
-+++ w/cmd/vamosboot.c
++++ b/cmd/vamosboot.c
 @@ -0,0 +1,489 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/* Redundant vamOS A/B selector compatible with the existing GRUB records. */
@@ -2776,10 +2855,10 @@ index 00000000000..9df49552d49
 +	"<interface> <device> [fail|usb-check|kernel|status]\n"
 +	"    - read redundant EFI/vamos/grubenv records and export vamos_*"
 +);
-diff --git c/common/autoboot.c w/common/autoboot.c
+diff --git a/common/autoboot.c b/common/autoboot.c
 index 4b80ddb5b28..1a220a1a084 100644
---- c/common/autoboot.c
-+++ w/common/autoboot.c
+--- a/common/autoboot.c
++++ b/common/autoboot.c
 @@ -389,6 +389,23 @@ static int abortboot_single_key(int bootdelay)
  		abort = 1;	/* don't auto boot	*/
  	}
@@ -2804,10 +2883,10 @@ index 4b80ddb5b28..1a220a1a084 100644
  	while ((bootdelay > 0) && (!abort)) {
  		--bootdelay;
  		/* delay 1000 ms */
-diff --git c/drivers/clk/qcom/clock-sc7280.c w/drivers/clk/qcom/clock-sc7280.c
+diff --git a/drivers/clk/qcom/clock-sc7280.c b/drivers/clk/qcom/clock-sc7280.c
 index 91e3fcc27cb..dbe4d8edbb6 100644
---- c/drivers/clk/qcom/clock-sc7280.c
-+++ w/drivers/clk/qcom/clock-sc7280.c
+--- a/drivers/clk/qcom/clock-sc7280.c
++++ b/drivers/clk/qcom/clock-sc7280.c
 @@ -109,6 +109,26 @@ static ulong sc7280_set_rate(struct clk *clk, ulong rate)
  		clk_rcg_set_rate_mnd(priv->base, 0x17860,
  				     freq->pre_div, freq->m, freq->n, freq->src, 16);
@@ -2865,10 +2944,32 @@ index 91e3fcc27cb..dbe4d8edbb6 100644
  	}
  
  	return qcom_gate_clk_en(priv, clk->id);
-diff --git c/drivers/iommu/qcom-hyp-smmu.c w/drivers/iommu/qcom-hyp-smmu.c
+diff --git a/drivers/interconnect/interconnect-uclass.c b/drivers/interconnect/interconnect-uclass.c
+index c4faaa5ab09..41517aac883 100644
+--- a/drivers/interconnect/interconnect-uclass.c
++++ b/drivers/interconnect/interconnect-uclass.c
+@@ -81,7 +81,7 @@ struct icc_path *of_icc_get_by_index(struct udevice *dev, int index)
+ 
+ 	src_node = of_icc_get_from_provider(dev, &src_args);
+ 	if (IS_ERR(src_node)) {
+-		dev_err(dev, "error finding src node\n");
++		dev_dbg(dev, "error finding src node\n");
+ 		return ERR_CAST(src_node);
+ 	}
+ 
+@@ -409,7 +409,7 @@ static struct icc_node *of_icc_get_from_provider(struct udevice *dev,
+ 	ret = uclass_get_device_by_ofnode(UCLASS_INTERCONNECT, args->node,
+ 					  &icc_dev);
+ 	if (ret) {
+-		dev_err(dev, "uclass_get_device_by_ofnode failed: %d\n", ret);
++		dev_dbg(dev, "uclass_get_device_by_ofnode failed: %d\n", ret);
+ 		return ERR_PTR(ret);
+ 	}
+ 	ops = device_get_ops(icc_dev);
+diff --git a/drivers/iommu/qcom-hyp-smmu.c b/drivers/iommu/qcom-hyp-smmu.c
 index 5b37c21f66c..39d7e70e206 100644
---- c/drivers/iommu/qcom-hyp-smmu.c
-+++ w/drivers/iommu/qcom-hyp-smmu.c
+--- a/drivers/iommu/qcom-hyp-smmu.c
++++ b/drivers/iommu/qcom-hyp-smmu.c
 @@ -14,6 +14,7 @@
  #include <linux/bug.h>
  #include <linux/list.h>
@@ -3137,10 +3238,10 @@ index 5b37c21f66c..39d7e70e206 100644
  
  	dump_boot_mappings(priv);
  
-diff --git c/drivers/misc/qcom_geni.c w/drivers/misc/qcom_geni.c
+diff --git a/drivers/misc/qcom_geni.c b/drivers/misc/qcom_geni.c
 index a62ae6a2478..b77b29efb68 100644
---- c/drivers/misc/qcom_geni.c
-+++ w/drivers/misc/qcom_geni.c
+--- a/drivers/misc/qcom_geni.c
++++ b/drivers/misc/qcom_geni.c
 @@ -7,6 +7,8 @@
  #define pr_fmt(fmt) "GENI-SE: " fmt
  
@@ -3304,10 +3405,76 @@ index a62ae6a2478..b77b29efb68 100644
 +	.of_match = geni_fw_only_ids,
 +	.probe = geni_se_fw_only_probe,
 +};
-diff --git c/drivers/power/domain/qcom-rpmhpd.c w/drivers/power/domain/qcom-rpmhpd.c
+diff --git a/drivers/phy/qcom/phy-qcom-qmp-ufs.c b/drivers/phy/qcom/phy-qcom-qmp-ufs.c
+index 3df88189a90..30235a25add 100644
+--- a/drivers/phy/qcom/phy-qcom-qmp-ufs.c
++++ b/drivers/phy/qcom/phy-qcom-qmp-ufs.c
+@@ -402,6 +402,13 @@ static const struct qmp_ufs_init_tbl sm8150_ufsphy_pcs[] = {
+ 
+ static const struct qmp_ufs_init_tbl sm8150_ufsphy_hs_g4_pcs[] = {
+ 	QMP_PHY_INIT_CFG(QPHY_V4_PCS_UFS_TX_LARGE_AMP_DRV_LVL, 0x10),
++	QMP_PHY_INIT_CFG(QPHY_V4_PCS_UFS_PLL_CNTL, 0x0b),
++	QMP_PHY_INIT_CFG(QPHY_V4_PCS_UFS_TIMER_20US_CORECLK_STEPS_MSB, 0x2d),
++	QMP_PHY_INIT_CFG(QPHY_V4_PCS_UFS_TIMER_20US_CORECLK_STEPS_LSB, 0xb0),
++	QMP_PHY_INIT_CFG(QPHY_V4_PCS_UFS_TX_PWM_GEAR_BAND, 0xff),
++	QMP_PHY_INIT_CFG(QPHY_V4_PCS_UFS_TX_HS_GEAR_BAND, 0x1b),
++	QMP_PHY_INIT_CFG(QPHY_V4_PCS_UFS_TX_HSGEAR_CAPABILITY, 0x04),
++	QMP_PHY_INIT_CFG(QPHY_V4_PCS_UFS_RX_HSGEAR_CAPABILITY, 0x04),
+ 	QMP_PHY_INIT_CFG(QPHY_V4_PCS_UFS_BIST_FIXED_PAT_CTRL, 0x0a),
+ };
+ 
+@@ -1409,12 +1416,27 @@ static void qmp_ufs_pcs_init(struct qmp_ufs_priv *qmp, const struct qmp_ufs_cfg_
+ 
+ static void qmp_ufs_init_registers(struct qmp_ufs_priv *qmp, const struct qmp_ufs_cfg *cfg)
+ {
+-	/* We support 'PHY_MODE_UFS_HS_B' mode & 'UFS_HS_G3' submode for now. */
+ 	qmp_ufs_serdes_init(qmp, &cfg->tbls);
+-	qmp_ufs_serdes_init(qmp, &cfg->tbls_hs_b);
+-	qmp_ufs_serdes_init(qmp, &cfg->tbls_hs_g4);
+ 	qmp_ufs_lanes_init(qmp, &cfg->tbls);
+ 	qmp_ufs_pcs_init(qmp, &cfg->tbls);
++
++	if (qmp->submode >= 4) {
++		qmp_ufs_serdes_init(qmp, &cfg->tbls_hs_g4);
++		qmp_ufs_lanes_init(qmp, &cfg->tbls_hs_g4);
++		qmp_ufs_pcs_init(qmp, &cfg->tbls_hs_g4);
++	}
++
++	if (qmp->mode == PHY_MODE_UFS_HS_B)
++		qmp_ufs_serdes_init(qmp, &cfg->tbls_hs_b);
++}
++
++static int qmp_ufs_set_mode(struct phy *phy, enum phy_mode mode, int submode)
++{
++	struct qmp_ufs_priv *qmp = dev_get_priv(phy->dev);
++
++	qmp->mode = mode;
++	qmp->submode = submode;
++	return 0;
+ }
+ 
+ static int qmp_ufs_do_reset(struct qmp_ufs_priv *qmp)
+@@ -1696,6 +1718,8 @@ static int qmp_ufs_probe(struct udevice *dev)
+ 	}
+ 
+ 	qmp->dev = dev;
++	qmp->mode = PHY_MODE_UFS_HS_B;
++	qmp->submode = 3;
+ 
+ 	if (ofnode_get_child_count(dev_ofnode(dev))) {
+ 		ret = qmp_ufs_probe_dt_children(dev);
+@@ -1735,6 +1759,7 @@ static int qmp_ufs_probe(struct udevice *dev)
+ static struct phy_ops qmp_ufs_ops = {
+ 	.power_on = qmp_ufs_power_on,
+ 	.power_off = qmp_ufs_power_off,
++	.set_mode = qmp_ufs_set_mode,
+ };
+ 
+ static const struct udevice_id qmp_ufs_ids[] = {
+diff --git a/drivers/power/domain/qcom-rpmhpd.c b/drivers/power/domain/qcom-rpmhpd.c
 index f51bc9a4bbb..6101768cdcd 100644
---- c/drivers/power/domain/qcom-rpmhpd.c
-+++ w/drivers/power/domain/qcom-rpmhpd.c
+--- a/drivers/power/domain/qcom-rpmhpd.c
++++ b/drivers/power/domain/qcom-rpmhpd.c
 @@ -50,6 +50,42 @@ struct rpmhpd_desc {
  };
  
@@ -3385,10 +3552,10 @@ index f51bc9a4bbb..6101768cdcd 100644
  	{ .compatible = "qcom,sc8180x-rpmhpd", .data = (ulong)&stub_desc },
  	{ .compatible = "qcom,sc8280xp-rpmhpd", .data = (ulong)&stub_desc },
  	{ .compatible = "qcom,sdm670-rpmhpd", .data = (ulong)&stub_desc },
-diff --git c/drivers/serial/Kconfig w/drivers/serial/Kconfig
+diff --git a/drivers/serial/Kconfig b/drivers/serial/Kconfig
 index ffc58d663ff..9afd0cc4f3f 100644
---- c/drivers/serial/Kconfig
-+++ w/drivers/serial/Kconfig
+--- a/drivers/serial/Kconfig
++++ b/drivers/serial/Kconfig
 @@ -343,6 +343,13 @@ config DEBUG_UART_MSM_GENI
  	  will need to provide parameters to make this work. The driver will
  	  be available until the real driver-model serial is running.
@@ -3403,10 +3570,10 @@ index ffc58d663ff..9afd0cc4f3f 100644
  config DEBUG_UART_MESON
  	bool "Amlogic Meson"
  	depends on MESON_SERIAL
-diff --git c/drivers/serial/serial_msm_geni.c w/drivers/serial/serial_msm_geni.c
+diff --git a/drivers/serial/serial_msm_geni.c b/drivers/serial/serial_msm_geni.c
 index ff91e0018fa..687e615adda 100644
---- c/drivers/serial/serial_msm_geni.c
-+++ w/drivers/serial/serial_msm_geni.c
+--- a/drivers/serial/serial_msm_geni.c
++++ b/drivers/serial/serial_msm_geni.c
 @@ -609,9 +609,11 @@ static struct udevice init_dev = {
  
  #include <debug_uart.h>
@@ -3421,10 +3588,206 @@ index ff91e0018fa..687e615adda 100644
  #error Clocks cannot be set at early debug. Change CONFIG_BAUDRATE
  #endif
  
-diff --git c/drivers/usb/dwc3/core.c w/drivers/usb/dwc3/core.c
+diff --git a/drivers/ufs/ufs-qcom.c b/drivers/ufs/ufs-qcom.c
+index f5f5a6eb110..1d02fe05c76 100644
+--- a/drivers/ufs/ufs-qcom.c
++++ b/drivers/ufs/ufs-qcom.c
+@@ -176,18 +176,20 @@ static u32 ufs_qcom_get_hs_gear(struct ufs_hba *hba)
+ {
+ 	struct ufs_qcom_priv *priv = dev_get_priv(hba->dev);
+ 
+-	/*
+-	 * TOFIX: v4 controllers *should* be able to support HS Gear 4
+-	 * but so far pwr_mode switch is failing on v4 controllers and HS Gear 4.
+-	 * only enable HS Gear > 3 for Controlers major version 5 and later.
+-	 */
+-	if (priv->hw_ver.major > 0x4)
++	if (priv->hw_ver.major >= 0x4)
+ 		return UFS_QCOM_MAX_GEAR(ufshcd_readl(hba, REG_UFS_PARAM0));
+ 
+ 	/* Default is HS-G3 */
+ 	return UFS_HS_G3;
+ }
+ 
++static bool ufs_qcom_use_rate_a(struct ufs_hba *hba)
++{
++	const char *rate = dev_read_string(hba->dev, "limit-gear-rate");
++
++	return rate && !strcmp(rate, "rate-a");
++}
++
+ static int ufs_get_max_pwr_mode(struct ufs_hba *hba,
+ 				struct ufs_pwr_mode_info *max_pwr_info)
+ {
+@@ -197,6 +199,8 @@ static int ufs_get_max_pwr_mode(struct ufs_hba *hba,
+ 	max_pwr_info->info.gear_rx = min(max_pwr_info->info.gear_rx, max_gear);
+ 	/* Qualcomm UFS only support symmetric Gear */
+ 	max_pwr_info->info.gear_tx = max_pwr_info->info.gear_rx;
++	if (ufs_qcom_use_rate_a(hba))
++		max_pwr_info->info.hs_rate = PA_HS_MODE_A;
+ 
+ 	if (priv->hw_ver.major >= 0x4 && max_pwr_info->info.gear_rx > UFS_HS_G3)
+ 		ufshcd_dme_set(hba,
+@@ -212,6 +216,8 @@ static int ufs_qcom_power_up_sequence(struct ufs_hba *hba)
+ {
+ 	struct ufs_qcom_priv *priv = dev_get_priv(hba->dev);
+ 	struct phy phy;
++	enum phy_mode mode;
++	u32 max_gear;
+ 	int ret;
+ 
+ 	/* Reset UFS Host Controller and PHY */
+@@ -236,6 +242,10 @@ static int ufs_qcom_power_up_sequence(struct ufs_hba *hba)
+ 		return ret;
+ 	}
+ 
++	mode = ufs_qcom_use_rate_a(hba) ? PHY_MODE_UFS_HS_A : PHY_MODE_UFS_HS_B;
++	max_gear = ufs_qcom_get_hs_gear(hba);
++	generic_phy_set_mode(&phy, mode, max_gear);
++
+ 	/* power on phy */
+ 	ret = generic_phy_power_on(&phy);
+ 	if (ret) {
+@@ -301,8 +311,9 @@ static int ufs_qcom_hce_enable_notify(struct ufs_hba *hba,
+ 	return err;
+ }
+ 
+-/* Look for the maximum core_clk_unipro clock value */
+-static u32 ufs_qcom_get_core_clk_unipro_max_freq(struct ufs_hba *hba)
++/* Look for the maximum OPP frequency of a named UFS clock */
++static u32 ufs_qcom_get_clk_max_freq(struct ufs_hba *hba, const char *name,
++				     u32 fallback)
+ {
+ 	struct ufs_qcom_priv *priv = dev_get_priv(hba->dev);
+ 	ofnode node = dev_ofnode(priv->hba->dev);
+@@ -310,20 +321,19 @@ static u32 ufs_qcom_get_core_clk_unipro_max_freq(struct ufs_hba *hba)
+ 	int pos, ret;
+ 	u32 clk = 0;
+ 
+-	/* Get core_clk_unipro clock index */
+-	pos = ofnode_stringlist_search(node, "clock-names", "core_clk_unipro");
++	pos = ofnode_stringlist_search(node, "clock-names", name);
+ 	if (pos < 0)
+-		goto fallback;
++		return fallback;
+ 
+ 	/* Try parsing the opps */
+-	if (!ofnode_parse_phandle_with_args(node, "required-opps",
++	if (!ofnode_parse_phandle_with_args(node, "operating-points-v2",
+ 					    NULL, 0, 0, &opp_table) &&
+ 	    ofnode_device_is_compatible(opp_table.node, "operating-points-v2")) {
+ 		ofnode opp_node;
+ 
+ 		ofnode_for_each_subnode(opp_node, opp_table.node) {
+ 			u64 opp_clk;
+-			/* opp-hw contains the OPP frequency */
++			/* opp-hz contains the OPP frequency */
+ 			ret = ofnode_read_u64_index(opp_node, "opp-hz", pos, &opp_clk);
+ 			if (ret)
+ 				continue;
+@@ -347,9 +357,13 @@ static u32 ufs_qcom_get_core_clk_unipro_max_freq(struct ufs_hba *hba)
+ 	    clk > 0)
+ 		return clk;
+ 
+-fallback:
+-	/* default for backwards compatibility */
+-	return UNIPRO_CORE_CLK_FREQ_150_MHZ * 1000 * 1000;
++	return fallback;
++}
++
++static u32 ufs_qcom_get_core_clk_unipro_max_freq(struct ufs_hba *hba)
++{
++	return ufs_qcom_get_clk_max_freq(hba, "core_clk_unipro",
++					 UNIPRO_CORE_CLK_FREQ_150_MHZ * 1000 * 1000);
+ };
+ 
+ static int ufs_qcom_set_clk_40ns_cycles(struct ufs_hba *hba,
+@@ -571,6 +585,15 @@ static int ufs_qcom_init(struct ufs_hba *hba)
+ 			max_freq, rate);
+ 	}
+ 
++	/* Configure AXI core_clk to max OPP so DMA is not capped at CXO reset rate */
++	max_freq = ufs_qcom_get_clk_max_freq(hba, "core_clk", 0);
++	if (max_freq && !clk_get_by_name(dev, "core_clk", &clk)) {
++		rate = clk_set_rate(&clk, max_freq);
++		if (rate < 0)
++			dev_err(dev, "Failed to set core_clk rate to %u Hz: %ld\n",
++				max_freq, rate);
++	}
++
+ 	/* Get all clocks */
+ 	err = clk_get_bulk(dev, &priv->clks);
+ 	if (err) {
+@@ -586,19 +609,14 @@ static int ufs_qcom_init(struct ufs_hba *hba)
+ 		return err;
+ 	}
+ 
++	ufs_qcom_get_controller_revision(hba, &priv->hw_ver.major,
++					 &priv->hw_ver.minor,
++					 &priv->hw_ver.step);
++
+ 	/* setup clocks */
+ 	ufs_qcom_setup_clocks(hba, true, PRE_CHANGE);
+-
+-	if (priv->hw_ver.major >= 0x4)
+-		ufshcd_dme_set(hba,
+-			       UIC_ARG_MIB(PA_TXHSADAPTTYPE),
+-			       PA_NO_ADAPT);
+-
+ 	ufs_qcom_setup_clocks(hba, true, POST_CHANGE);
+ 
+-	ufs_qcom_get_controller_revision(hba, &priv->hw_ver.major,
+-					 &priv->hw_ver.minor,
+-					 &priv->hw_ver.step);
+ 	dev_info(hba->dev, "Qcom UFS HC version: %d.%d.%d\n",
+ 		 priv->hw_ver.major,
+ 		 priv->hw_ver.minor,
+diff --git a/drivers/ufs/ufs-uclass.c b/drivers/ufs/ufs-uclass.c
+index 6ef01f8e4aa..11c9f4beedf 100644
+--- a/drivers/ufs/ufs-uclass.c
++++ b/drivers/ufs/ufs-uclass.c
+@@ -120,7 +120,7 @@ static void ufshcd_print_pwr_info(struct ufs_hba *hba)
+ 		"INVALID MODE",
+ 	};
+ 
+-	dev_err(hba->dev, "[RX, TX]: gear=[%d, %d], lane[%d, %d], pwr[%s, %s], rate = %d\n",
++	dev_dbg(hba->dev, "[RX, TX]: gear=[%d, %d], lane[%d, %d], pwr[%s, %s], rate = %d\n",
+ 		hba->pwr_info.gear_rx, hba->pwr_info.gear_tx,
+ 		hba->pwr_info.lane_rx, hba->pwr_info.lane_tx,
+ 		names[hba->pwr_info.pwr_rx],
+@@ -1668,11 +1668,17 @@ static int ufs_scsi_exec(struct udevice *scsi_dev, struct scsi_cmd *pccb)
+ 	ufshcd_prepare_utp_scsi_cmd_upiu(hba, pccb, upiu_flags);
+ 	prepare_prdt_table(hba, pccb);
+ 
+-	ufshcd_cache_flush(pccb->pdata, pccb->datalen);
++	if (pccb->dma_dir == DMA_FROM_DEVICE &&
++	    !((uintptr_t)pccb->pdata & (ARCH_DMA_MINALIGN - 1)) &&
++	    !(pccb->datalen & (ARCH_DMA_MINALIGN - 1)))
++		ufshcd_cache_invalidate(pccb->pdata, pccb->datalen);
++	else
++		ufshcd_cache_flush(pccb->pdata, pccb->datalen);
+ 
+ 	ufshcd_send_command(hba, TASK_TAG);
+ 
+-	ufshcd_cache_invalidate(pccb->pdata, pccb->datalen);
++	if (pccb->dma_dir == DMA_FROM_DEVICE)
++		ufshcd_cache_invalidate(pccb->pdata, pccb->datalen);
+ 
+ 	ocs = ufshcd_get_tr_ocs(hba);
+ 	switch (ocs) {
+@@ -1892,7 +1898,7 @@ static int ufshcd_set_dev_ref_clk(struct ufs_hba *hba)
+ 
+ 	host_ref_clk_freq = ufshcd_parse_dev_ref_clk_freq(hba, ref_clk);
+ 	if (host_ref_clk_freq == REF_CLK_FREQ_INVAL)
+-		dev_err(hba->dev,
++		dev_dbg(hba->dev,
+ 			"invalid ref_clk setting = %ld\n", clk_get_rate(ref_clk));
+ 
+ 	if (host_ref_clk_freq == REF_CLK_FREQ_INVAL)
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
 index be198041f08..1023aa1e195 100644
---- c/drivers/usb/dwc3/core.c
-+++ w/drivers/usb/dwc3/core.c
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
 @@ -106,7 +106,7 @@ done:
  	if (DWC3_VER_IS_WITHIN(DWC31, ANY, 180A))
  		mdelay(50);
@@ -3461,10 +3824,10 @@ index be198041f08..1023aa1e195 100644
  }
  
  static void dwc3_core_stop(struct dwc3 *dwc)
-diff --git c/drivers/usb/dwc3/gadget.c w/drivers/usb/dwc3/gadget.c
+diff --git a/drivers/usb/dwc3/gadget.c b/drivers/usb/dwc3/gadget.c
 index 24ae0c232f6..ee01de1e017 100644
---- c/drivers/usb/dwc3/gadget.c
-+++ w/drivers/usb/dwc3/gadget.c
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
 @@ -1393,10 +1393,36 @@ static int dwc3_gadget_set_selfpowered(struct usb_gadget *g,
  	return 0;
  }
@@ -3533,11 +3896,11 @@ index 24ae0c232f6..ee01de1e017 100644
  	} while (1);
  
  	dev_vdbg(dwc->dev, "gadget %s data soft-%s\n",
-diff --git c/include/qcom_secure_launch.h w/include/qcom_secure_launch.h
+diff --git a/include/qcom_secure_launch.h b/include/qcom_secure_launch.h
 new file mode 100644
 index 00000000000..0045f7f7a30
 --- /dev/null
-+++ w/include/qcom_secure_launch.h
++++ b/include/qcom_secure_launch.h
 @@ -0,0 +1,15 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef __QCOM_SECURE_LAUNCH_H

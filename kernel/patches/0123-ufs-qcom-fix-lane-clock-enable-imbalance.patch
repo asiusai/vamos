@@ -1,0 +1,23 @@
+From: Asius <dev@asius.ai>
+Subject: [PATCH] scsi: ufs: qcom: guard ufs_qcom_enable_lane_clks against double enable
+
+ufs_qcom_setup_clocks() calls ufs_qcom_enable_lane_clks() when resuming from
+hibern8, and ufs_qcom_resume() calls it again. Without checking
+host->is_lane_clks_enabled, every runtime resume leaks one enable count on
+every UFS clock and prevents UFS clock gating when idle.
+
+---
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index 120ad7c3b0b3..c56104b3bcbb 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -356,6 +356,9 @@ static int ufs_qcom_enable_lane_clks(struct ufs_qcom_host *host)
+ {
+ 	int err;
+ 
++	if (host->is_lane_clks_enabled)
++		return 0;
++
+ 	err = clk_bulk_prepare_enable(host->num_clks, host->clks);
+ 	if (err)
+ 		return err;

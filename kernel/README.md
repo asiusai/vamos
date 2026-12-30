@@ -48,7 +48,7 @@ by subsystem. Original authors remain credited in patch headers and source.
 | 0057 | OS04C10 sensor, VFE170 PIX/NV12 capture and camera clocks |
 | 0058 | Root command-line fallback for stock EFI boot |
 | 0059 | Held power-key handling |
-| 0060 | Venus IDR period, realtime sessions, scaling and EL1 recovery (0060, 0061, 0064, 0085) |
+| 0060 | Venus IDR period, realtime sessions, scaling, default max-OPP active clock/bandwidth (`clock_scaling=0` debugfs toggle), and EL1 recovery (0060, 0061, 0064, 0085) |
 | 0062 | SOM identity and boot LED trigger |
 | 0063 | Privileged Adreno compute submissions |
 | 0065 | Remoteproc retry and boot-firmware handoff, from Xilin Wu and Stephan Gerhold (0023, 0065-0070) |
@@ -75,6 +75,8 @@ by subsystem. Original authors remain credited in patch headers and source.
 | 0120 | Keep a USB port with `asius,dual-role` dual-role when boot firmware wrote a fixed `dr_mode`. Older U-Boot builds write `host` or `peripheral` for the saved USB mode; the role must change at run time |
 | 0121 | Make the external USB port dual-role with the device role at start. `vamos-usb-role` selects the role from what is attached |
 | 0122 | Reload GENI UART firmware when boot firmware preloaded another protocol on the serial engine, and restore SE resources and pinctrl after firmware loading |
+| 0123 | Guard `ufs_qcom_enable_lane_clks()` with `host->is_lane_clks_enabled` so UFS runtime resumes do not leak clock enable counts and block idle clock gating |
+| 0124 | Release `macro` and `dcodec` Q6PRM clocks during `lpass-{rx,tx,va}-macro` runtime suspend so ADSP enters idle sleep while keeping Panda MI2S and AUX audio working |
 
 Patches 0103-0116 come from the pinned
 [Armbian QCS6490 series](https://github.com/armbian/build/tree/c17c62a7c4cf435de60e650831274a9291ced2c2/patch/kernel/archive/qcs6490-7.3).

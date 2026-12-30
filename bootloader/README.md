@@ -82,12 +82,12 @@ state format readable by both U-Boot and the old GRUB/UEFI path during rollout.
 U-Boot loads `adsp.mbn`, `cdsp.mbn` and `qupv3fw.elf` from the selected ESP's
 `EFI/vamos` directory. Initialize GENI firmware before the Secure Launch EL2 handoff.
 
-The USB host probe sets the pace: 750 ms from the start of the USB controller. The boot script starts the probe first.
-UFS start-up, the five boot files, and the copy of the DSP images into their regions (`dspload`) then run inside that time.
+The USB host probe waits 350 ms for USB link speed negotiation and extends to 750 ms once a host negotiates speed. The boot script starts the probe first.
+UFS runs at 300 MHz AXI/UniPro clocks in HS-G4 Rate A 2-lane mode; UFS start-up, the five boot files, and the copy of the DSP images into their regions (`dspload`) finish in about 110 ms inside that window.
 `vamosboot scsi 0 peek` names the ESP for this without a change of the boot records.
 Every step that changes state waits for the probe result: the boot records, the DSP start (`dspboot`), GENI, and Secure Launch.
 A host found by the probe therefore meets the same state as before at the EDL reset.
-`dspload` makes no TrustZone call. `dspboot` skips the copy for an image that `dspload` copied.
+`dspload` makes no TrustZone call and zeroes and flushes only the ELF span (`max_addr - min_addr`). `dspboot` skips the copy for an image that `dspload` copied.
 
 The DWC3 driver waits 1 ms where it waited 100 ms: three times at the controller start and once at the stop.
 On gadget stop (`dwc3_gadget_run_stop`), DWC3 acknowledges unread hardware events in `GEVNTCOUNT` without dispatching them to EP0 and polls `DEVCTRLHLT` every 100 us (50 ms max). Without discarding unread events after `edlprobe` stops polling, DWC3 refused to halt and stalled 4.0 s on every USB-host-connected boot.
@@ -104,8 +104,7 @@ The earlier stalls inside the launch call are probably the same event; that is n
 The console sends each character at line rate before U-Boot continues: 87 microseconds per character at 115200 baud.
 PAS, GENI, ACPI, and QSEE calls therefore print only when they fail, and the boot script scans UFS with `vamosscan`,
 which omits the unit list of `scsi scan`. This saved 0.25 s per boot. Keep new boot-path messages short.
-The environment starts with `silent=1`: U-Boot prints nothing before the boot script. The script ends the silence and
-prints the version. It sets the silence again for `booti`, after its own `Starting kernel ...` line.
+The environment starts with `silent=1`: U-Boot prints nothing before the boot script. The script ends the silence, starts `edlprobe`, prints the version, silences the `fatload` output during `vamos_fetch`, and sets the silence again for `booti`, after its own `Starting kernel ...` line.
 A stop at the UART rescue window ends the silence too. Failure messages after the start of the script stay visible.
 This saved another 0.15 s. The rescue window is 10 ms; `dragon.py` sends a byte each 5 ms.
 
@@ -146,7 +145,7 @@ U-Boot attempts to clear a pending one-shot EDL request on the selected storage
 variant. This avoids leaving the usual software request pending for the next
 normal boot. Missing storage or unreadable boot metadata does not prevent the
 EDL reset. Connector VBUS alone does not trigger recovery. The probe waits up
-to 750 ms after USB initialization, then releases the controller and continues
+to 350 ms after USB initialization for bus speed negotiation (extending to 750 ms once a host negotiates speed), then releases the controller and continues
 normal boot if no host is detected. The boot files load in that time. Its USB2-only configuration does not
 initialize the shared USB3/DisplayPort PHY or change the separate Linux device tree.
 
@@ -169,8 +168,7 @@ Linux removes KPDPWR from both (kernel patch 0059). U-Boot does the same in `sll
 which runs Secure Launch first. EDL then stays up for a full Firehose flash.
 Rules, all measured on `c75af62d`:
 - SPMI writes need EL2. At EL1 under the hypervisor a write never completes.
-- Without waits, the writes reset the board (in `sllaunch`) or the EDL reset ended in `keypad S3`. The code waits
-  20 ms after Secure Launch, 1 ms after each PON write, and 20 ms after the last one. Which wait is needed is not tested.
+- Without waits, the writes reset the board (in `sllaunch`) or the EDL reset ended in `keypad S3`. Normal boot uses `sllaunch defer` and runs `fdt` and `vamosboot kernel` during the 20 ms post-Secure-Launch window, then runs `sllaunch pon` before `booti` (without a trailing 20 ms delay because no reset follows). `edl` waits 20 ms after Secure Launch, 1 ms after each PON write, and 20 ms after the last one before resetting.
 - `S3_DBC_CTL` (0x875) keeps its other bits: read it before the unlock (a read after the unlock returns 0, and
   0x07 instead of 0x0f fires S3 at once). Each protected write takes its own unlock (0xa5 to 0x8d0).
 
