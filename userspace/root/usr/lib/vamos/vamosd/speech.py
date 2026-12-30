@@ -100,6 +100,6 @@ def run(stop: threading.Event) -> None:
         speech.update(time.monotonic())
       except Exception:
         log.exception("agent.speech.failed")
-      stop.wait(.1)
+      stop.wait(1.0 if program.speaks_pairing() else .1)
   finally:
     speech.stop()

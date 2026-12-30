@@ -90,6 +90,7 @@ A host found by the probe therefore meets the same state as before at the EDL re
 `dspload` makes no TrustZone call. `dspboot` skips the copy for an image that `dspload` copied.
 
 The DWC3 driver waits 1 ms where it waited 100 ms: three times at the controller start and once at the stop.
+On gadget stop (`dwc3_gadget_run_stop`), DWC3 acknowledges unread hardware events in `GEVNTCOUNT` without dispatching them to EP0 and polls `DEVCTRLHLT` every 100 us (50 ms max). Without discarding unread events after `edlprobe` stops polling, DWC3 refused to halt and stalled 4.0 s on every USB-host-connected boot.
 Linux uses no such waits on this controller. The 256 MiB heap is not cleared at start (90 ms).
 
 U-Boot must not map memory that TrustZone protects. An access to it stops the CPU in EL3 with no report.

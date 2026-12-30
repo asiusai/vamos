@@ -5,4 +5,4 @@ exec 2>&1
 install -d -o root -g root -m 0755 /run/vamos
 install -d -o vamosd -g vamos -m 2750 /run/vamos/vamosd
 install -d -o vamosd -g vamosd -m 0700 /var/lib/vamosd
-exec runuser -u vamosd -- /usr/bin/vamosd
+exec /usr/sbin/setpriv --reuid=vamosd --regid=vamosd --init-groups -- /usr/bin/vamosd

@@ -39,6 +39,7 @@ class RelayRoom:
     self.queued_bytes = 0
     self.lock = threading.RLock()
     self.wakeup = threading.Event()
+    self.subscribers_event = threading.Event()
     self.sequence = 0
     self.snapshot = None
     self.snapshot_revision = 0
@@ -60,6 +61,7 @@ class RelayRoom:
       self.snapshot = None
       self.status = None
       self.wakeup.set()
+      self.subscribers_event.set()
     if self.on_remove is not None:
       for connection in removed:
         self.on_remove(connection)
@@ -115,6 +117,7 @@ class RelayRoom:
           return
         self.members[connection] = Member(peer, SecureSession(self.identity, "web"), self.now() + 15, authorized, ssh_key=ssh_key)
         self._queue({"type": "admit", "connection": connection}, critical=True)
+        self.subscribers_event.set()
         return
       if kind == "leave":
         if self._remove_locked(connection):
@@ -151,6 +154,8 @@ class RelayRoom:
             # Bind a delayed response to this exact connection and authenticated session.
             sid = member.session.session_id(member.peer)
             peer = member.peer
+            if member.authorized:
+              self.subscribers_event.set()
           else:
             sid = None
         else:

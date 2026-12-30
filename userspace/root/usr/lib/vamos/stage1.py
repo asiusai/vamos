@@ -1,4 +1,4 @@
-#!/usr/local/venv/bin/python3 -I
+#!/usr/local/venv/bin/python3 -IS
 """Run the Python steps of runit stage 1 in one process.
 
 Six separate Python starts took 1.0 s of a 1.4 s stage 1. Stage 1 starts this
@@ -9,7 +9,6 @@ import importlib
 import os
 import select
 import sys
-import traceback
 
 sys.path.insert(0, "/usr/lib")
 
@@ -18,9 +17,13 @@ STEPS = {
   "watchdog": ("vamos.boot", ["early"]),
   "resources": ("vamos.resources", ["initialize"]),
   "clock": ("vamos.clock", ["restore"]),
-  "boot-state": ("vamos.boot", ["diagnose", "reconcile"]),
+  "boot-state": ("vamos.boot", ["stage1-state"]),
+  "data-dirs": ("vamos.boot_setup", ["data-dirs"]),
+  "password": ("vamos.boot_setup", ["password"]),
   "identity": ("vamos.identity", ["initialize"]),
   "login": ("vamos.physical_login", []),
+  "hostname": ("vamos.boot_setup", ["hostname"]),
+  "prepare-services": ("vamos.boot_setup", ["prepare-services"]),
 }
 
 
@@ -38,12 +41,13 @@ def run_step(name: str, steps=STEPS) -> int:
     print(f"vamos-stage1: {name}: {error.code}", file=sys.stderr)
     return 1
   except Exception:
+    import traceback
     traceback.print_exc()
     return 1
 
 
 def serve(commands: int, replies: int, steps=STEPS) -> None:
-  pending = [module for module, _ in steps.values()]
+  pending = list(dict.fromkeys(module for module, _ in steps.values()))
   buffer = b""
   while True:
     # Load the code of the next steps while no step waits.

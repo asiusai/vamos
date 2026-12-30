@@ -173,38 +173,43 @@ Connect the cable before the start.
 The three OS04C10 sensors probe asynchronously, so the UFS host does not wait for them.
 
 The four small cores run boot work about three times slower than the four big cores.
-Stage 1 runs on the big cores (`taskset`). Processes that stay after stage 1 get all CPUs again: `udevd` and the boot watchdog.
+`root-init` and stage 1 run on the big cores (`taskset`). Processes that stay after stage 1 get all CPUs again: `udevd`, the boot watchdog, and the async non-trial boot-state child.
 
 A Python start costs 0.07 s on Dragon, and an import of `vamos.update` 0.3 s more. Keep both out of the boot path:
 
-- One helper, `/usr/lib/vamos/stage1.py`, runs all Python steps of stage 1: watchdog takeover, resource groups, clock,
-  boot state, identity, and login policy. Six separate starts took 1.0 s of a 1.4 s stage 1; the helper takes 0.45 s.
+- One helper, `/usr/lib/vamos/stage1.py` (`python3 -IS`), runs all Python steps of stage 1: watchdog takeover, resource groups, clock,
+  boot state, `/data` layout and one-time legacy UID migration, password restore, identity, login policy, hostname, and stage 2 service preparation (`vamos.boot_setup`).
+  Stage 1 starts the helper before mounts and background launches so its interpreter cold-start overlaps shell work.
   Stage 1 writes a step name to the helper and reads `ok` or `fail`. The helper loads the next steps while stage 1 runs shell work.
   A new Python step in stage 1 belongs in `STEPS` of that file. Without the helper, a step runs its own command.
-- The helper forks the boot watchdog. It does not start a second interpreter.
+- The helper forks the boot watchdog and (on non-trial boots) the `stage1-state` boot-diagnostics step, so importing `vamos.update` and syncing ESP/userdata boot logs do not stall stage 1. `vamos-boot commit` waits for `stage1-state` before recording `healthy`.
 - Boot commands do not import the HTTP client. `tools.update.test_vamos_update` tests this.
 - Stage 1 skips `vamos-update expand` while `/data/vamos/.userdata-geometry` matches the disk and userdata sizes.
-- `03-hypervisor.sh` answers in shell when `/dev/kvm` exists.
-- Each service enters its resource group through a shell wrapper that `vamos-resources prepare` writes. Python handles failures only.
+- `vamos-identity` reads the persist partition via sysfs and verifies its ext4 superblock magic and label in Python before falling back to `blkid`, and skips the redundant `remount,ro` when `/persist` was never remounted read-write.
+- `vamos-clock restore` skips checkpointing `/data/vamos/clock/state.json` when it already matches the restored floor.
+- `03-hypervisor.sh` is skipped in shell when `/dev/kvm` exists.
+- Each service enters its resource group through a shell wrapper that `vamos-resources prepare` writes. Service `stack` uses the same shell check to enter `/sys/fs/cgroup/stack` directly on boot without `sudo`, `bash -l`, or a Python start (falling back to `vamos-resources stack` if an existing tmux server runs or policy checks fail). Python handles failures only.
 
 Other rules:
 
 - A subshell of the wrapper moves the service into its group. A process that moves itself keeps the cgroup lock while it changes CPUs.
 - Stage 1 mounts cgroup v2 with `favordynmods`. About 40 services move at the same time; without the option every exec waits for them.
-- Stage 2 copies all services with one `cp` call.
-- Stage 2 gives the service directory an old time. `runsvdir` sleeps one second when the directory changed in the current second.
+- Stage 1 pre-stages `/run/runit/service` and runs `vamos.resources.prepare()` inside `stage1.py`, then sets the directory mtime to `@1` (`runsvdir` sleeps one second when the directory changed in the current second) and touches `/run/vamos-services-prepared` so stage 2 execs `runsvdir` directly without starting Python. Stage 2 retains the full fallback when restarted standalone.
 - A one-shot service calls `sv down`. A `down` marker alone lets `runsv` restart it each second.
-- Stage 1 loads the radio modules in the background.
-- Stage 1 does not walk the data tree except for a one-time legacy UID 1010 migration on upgrades from VamOS 18.18-18.21.
+- Stage 1 loads the radio modules (`02-kmods.sh`) and remoteprocs in the background at the start of stage 1.
+- Stage 1 does not walk the data tree except for a one-time legacy UID 1010 migration on upgrades from VamOS 18.18-18.21 (guarded by `/data/vamos/.uid-migrated`).
 - The kernel has drivers for the Qualcomm family only. `kernel/configs/vamos.config` turns the other 50 SoC families off:
   the image is 10 MB smaller, loads 0.07 s faster in U-Boot, and init starts 0.17 s earlier.
 - Shutdown makes userdata read-only after the root overlay. The next boot then mounts it without a journal replay.
+- `vamos-clock serve` waits on a `threading.Event` so `SIGTERM` wakes it immediately at shutdown (avoiding PEP 475 `time.sleep` retries), and `shutdown.d/70-pkill.sh` polls `pgrep` every 50 ms instead of sleeping a fixed 1 s.
 
 Find the next cost with a command trace: add `exec 9>/dev/kmsg; BASH_XTRACEFD=9; PS4='+s1 '; set -x` to a stage script and set
 `/proc/sys/kernel/printk_devkmsg` to `on`. The kernel log then gives a time for each command.
 
 Measured on one board with cameras and a Panda, 2026-12-02, seconds after kernel start: root filesystem 1.37 to 0.75,
 runit stage 2 4.1 to 2.6.
+Measured on bench (`3344627245`), 2026-12-30, seconds after kernel start: root filesystem 0.56-0.59,
+runit stage 2 (`runsvdir`) 0.95-1.00, tmux stack 1.02-1.07 (2.51 s from SoC reset to `Starting kernel ...`, 3.64 s to stage 2).
 
 ## External USB role
 

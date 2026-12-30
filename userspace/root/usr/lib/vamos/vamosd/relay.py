@@ -234,13 +234,21 @@ def ws_send(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> No
 def live_state_handler(end_event: threading.Event) -> None:
   while not end_event.is_set():
     started = time.monotonic()
+    has_subs = False
     try:
       room = relay_room
-      if room is not None and room.has_subscribers():
-        room.publish(methods.live_snapshot())
+      if room is not None:
+        room.subscribers_event.clear()
+        has_subs = room.has_subscribers()
+        if has_subs:
+          room.publish(methods.live_snapshot())
+        else:
+          room.subscribers_event.wait(1.0)
+          continue
     except Exception:
       log.exception("relayd.live_state_handler.exception")
-    end_event.wait(max(0., methods.LIVE_STATE_INTERVAL_S - (time.monotonic() - started)))
+    wait_s = methods.LIVE_STATE_INTERVAL_S if has_subs else 1.0
+    end_event.wait(max(0., wait_s - (time.monotonic() - started)))
 
 
 def on_remove(connection: str) -> None:
@@ -269,13 +277,14 @@ def handle_long_poll(ws: WebSocket, relay_host: str, owner: str) -> None:
   for thread in threads:
     thread.start()
   try:
-    while not end_event.wait(0.25):
+    while not end_event.wait(1.0):
       agent_tools.commands.close_unauthorized(lambda peer: bool((app_permissions(peer) or {}).get("write")))
       if params.get("ApiHost", return_default=True) != relay_host:
         end_event.set()
   finally:
     end_event.set()
     relay_room.wakeup.set()
+    relay_room.subscribers_event.set()
     for thread in threads:
       thread.join()
     relay_room.clear()

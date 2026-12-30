@@ -9,6 +9,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -41,16 +42,19 @@ def read_json(path):
 def atomic_json(path, value):
   path.parent.mkdir(parents=True, exist_ok=True)
   temp = path.with_suffix('.tmp')
+  persist_sync = not str(path).startswith('/run/')
   with temp.open('w') as f:
     json.dump(value, f)
     f.flush()
-    os.fsync(f.fileno())
+    if persist_sync:
+      os.fsync(f.fileno())
   os.replace(temp, path)
-  fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-  try:
-    os.fsync(fd)
-  finally:
-    os.close(fd)
+  if persist_sync:
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+      os.fsync(fd)
+    finally:
+      os.close(fd)
 
 
 @contextlib.contextmanager
@@ -100,7 +104,10 @@ def checkpoint(source=None, authenticated_target=None):
   if effective_source == 'app' and now > base + MAX_APP_CHECKPOINT_JUMP:
     # Do not let an unverified app clock leap permanently advance the boot floor years ahead.
     return
-  atomic_json(STATE, {'unixTime': max(now, base)})
+  new_time = max(now, base)
+  if STATE.exists() and saved == new_time:
+    return
+  atomic_json(STATE, {'unixTime': new_time})
 
 
 def restore():
@@ -112,11 +119,13 @@ def restore():
   now = time.time()
   # No RTC is available for retention on Asius v0. Even a plausible hardware
   # date is untrusted; the checkpoint is the only saved clock across power loss.
-  target = boot_floor(build, read_json(STATE).get('unixTime'))
+  saved_raw = read_json(STATE).get('unixTime')
+  target = boot_floor(build, saved_raw)
   if target != now:
     time.clock_settime(time.CLOCK_REALTIME, target)
   atomic_json(RUNTIME, {'bootId': boot})
-  checkpoint()
+  if not STATE.exists() or saved_raw != target:
+    checkpoint()
   print(f'clock: restored {target:.3f}', flush=True)
 
 
@@ -180,16 +189,15 @@ def query_nts():
 
 
 def serve():
-  stopping = False
+  stop_event = threading.Event()
   def stop(*_):
-    nonlocal stopping
-    stopping = True
+    stop_event.set()
   signal.signal(signal.SIGTERM, stop)
   signal.signal(signal.SIGINT, stop)
   next_poll = next_save = 0.0
   failures = 0
   last_error = None
-  while not stopping:
+  while not stop_event.is_set():
     now = time.monotonic()
     if now >= next_poll:
       success = False
@@ -217,7 +225,7 @@ def serve():
       next_save = time.monotonic() + 30
     wait = min(next_poll, next_save) - time.monotonic()
     if wait > 0:
-      time.sleep(min(5.0, wait))
+      stop_event.wait(min(5.0, wait))
   with locked():
     checkpoint()
 

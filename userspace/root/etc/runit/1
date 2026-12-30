@@ -32,8 +32,9 @@ if [ -f /ASIUS ] && [ -w /sys/kernel/reboot/mode ]; then
     echo warm > /sys/kernel/reboot/mode || echo "WARN: cannot select the warm restart mode"
 fi
 
-# One Python process runs the Python steps of this stage. Six separate starts
-# took 1.0 s. A step runs its own command when the helper is not available.
+# One Python process runs the Python steps of this stage. Start it before the
+# remaining mounts and background launches so its interpreter cold-start runs
+# in parallel on another big core.
 if [ -f /ASIUS ] && [ -x /usr/lib/vamos/stage1.py ]; then
     coproc STAGE1 { exec /usr/lib/vamos/stage1.py; }
 fi
@@ -47,28 +48,21 @@ python_step() {
     fi
 }
 
-# Take ownership before filesystem checks, migrations, udev, or firmware work.
-# U-Boot's timer and watchdog.open_timeout cover failures before this point.
-if [ -f /ASIUS ] && [ -x /usr/bin/vamos-boot ]; then
-    if ! python_step watchdog /usr/bin/vamos-boot early; then
-        echo "ERROR: failed to take over the boot watchdog"
-        sync
-        reboot -f
-        while true; do sleep 60; done
-    fi
+# The radio modules take 0.3 s to load. Start them immediately in the background
+# so Wi-Fi/BT firmware download overlaps with stage 1 and stage 2.
+if [ -x /etc/runit/core-services/02-kmods.sh ]; then
+    { /etc/runit/core-services/02-kmods.sh || echo "WARN: kmod loading had issues"; } &
+fi
+
+# Start the audio/compute DSP firmware directly from the already-mounted root
+# while storage recovery and the rest of stage 1 continue.
+if [ -f /ASIUS ] && [ -x /usr/lib/vamos/init.qcom.sh ]; then
+    /usr/lib/vamos/init.qcom.sh --remoteprocs-only >/run/vamos-remoteproc-early.log 2>&1 &
 fi
 
 mountpoint -q /dev/pts || mount -t devpts devpts /dev/pts -o mode=0620,gid=5,nosuid,noexec
 mountpoint -q /dev/shm || mount -t tmpfs shm /dev/shm -o mode=1777,nosuid,nodev,nr_inodes=1M
 mount -o remount,nr_inodes=1M /dev/shm
-
-# Start the audio/compute DSP firmware directly from the already-mounted root
-# while storage recovery and the rest of stage 1 continue. The remoteproc
-# drivers first probe before their firmware is available, so otherwise this is
-# delayed until stage 2 and pushes sound/I2S readiness back by several seconds.
-if [ -f /ASIUS ] && [ -x /usr/lib/vamos/init.qcom.sh ]; then
-    /usr/lib/vamos/init.qcom.sh --remoteprocs-only >/run/vamos-remoteproc-early.log 2>&1 &
-fi
 
 # Mount /var, /tmp, /rwtmp as tmpfs early (from fstab, but we need it before services start)
 mountpoint -q /var || mount -t tmpfs tmpfs /var -o rw,nosuid,nodev,size=128M,mode=755
@@ -87,8 +81,6 @@ ln -sf /run/dbus /var/run/dbus
 # securityfs - optional, don't fail if kernel doesn't support
 if [ -d /sys/kernel/security ]; then
     mountpoint -q /sys/kernel/security || mount -t securityfs securityfs /sys/kernel/security -o nosuid,noexec,nodev 2>/dev/null || echo "WARN: securityfs not available"
-else
-    echo "WARN: /sys/kernel/security does not exist, skipping"
 fi
 
 # debugfs - mount with mode=0755 so non-root users can traverse (needed for msm_vidc)
@@ -96,49 +88,17 @@ mountpoint -q /sys/kernel/debug || mount -t debugfs debugfs /sys/kernel/debug -o
 
 # Native cgroup v2 policy. Recovery services still start after a setup error;
 # boot health refuses activation rather than silently accepting an unbounded OS.
-echo "=> Setting up cgroups..."
 mkdir -p /sys/fs/cgroup
 # favordynmods: about 40 services move into their groups at the same time in
 # stage 2. Without it, each move and each exec in the system wait for one lock.
-if mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup -o nosuid,noexec,nodev,favordynmods; then
-    echo "=> cgroup2 mounted successfully"
-else
-    echo "ERROR: cgroup v2 mount failed"
-fi
-python_step resources /usr/bin/vamos-resources initialize || echo "ERROR: resource isolation failed; boot health will reject this image"
+mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup -o nosuid,noexec,nodev,favordynmods || echo "ERROR: cgroup v2 mount failed"
 
-# The radio modules take 0.3 s to load. Nothing in stage 1 needs them, and udev
-# loads the modules of all other devices. Do not wait for them.
-echo "=> Loading kernel modules in the background..."
-if [ -x /etc/runit/core-services/02-kmods.sh ]; then
-    { /etc/runit/core-services/02-kmods.sh || echo "WARN: kmod loading had issues"; } &
-fi
-
-echo "=> Starting udev..."
-if [ -x /usr/bin/udevd ]; then
-    taskset -c "$all_cpus" /usr/bin/udevd --daemon 2>/dev/null || /usr/bin/udevd --daemon
-    echo "=> udevd started, triggering events..."
-    udevadm trigger --action=add --type=subsystems
-    # Platform drivers are built in and have already probed before init.
-    # Re-emitting every platform add event concurrently can race Qualcomm
-    # firmware-backed drivers after Secure Launch and cause a PSHOLD reset.
-    # Class/bus events still apply all device permissions and symlinks.
-    udevadm trigger --action=add --type=devices --subsystem-nomatch=platform
-    echo "=> Continuing while Dragon udev probes finish asynchronously"
-    # Batch LED permissions once instead of forking sh+chgrp+chmod per LED in udev.
-    if [ -e /sys/class/leds/asius:cam1:red:0/brightness ] || ls /sys/class/leds/asius:*/brightness >/dev/null 2>&1; then
-        chgrp gpio /sys/class/leds/asius:*/brightness /sys/class/leds/asius:*/trigger 2>/dev/null || true
-        chmod g+w /sys/class/leds/asius:*/brightness /sys/class/leds/asius:*/trigger 2>/dev/null || true
-    fi
-else
-    echo "WARN: udevd not found at /usr/bin/udevd"
-    ls -la /usr/bin/udev* 2>/dev/null || true
-    ls -la /sbin/udev* 2>/dev/null || true
-fi
+# Void's 05-misc.sh brings up loopback, but this stage skips it.
+ip link set dev lo up || echo "WARN: loopback up failed"
+sysctl -q -p /etc/sysctl.d/50-vamos-users.conf || echo "ERROR: user isolation sysctl settings failed"
 
 # The external DWC3 controller starts as a USB device. Bind NCM at once, so
-# recovery networking comes up in parallel with storage initialization and the
-# remaining device probes. The script then starts the first host probe.
+# recovery networking comes up in parallel with storage initialization.
 if [ -f /ASIUS ] && [ -x /usr/lib/vamos/set_ncm.sh ]; then
     /usr/lib/vamos/set_ncm.sh >/run/vamos-ncm.log 2>&1 &
 fi
@@ -152,9 +112,40 @@ if [ -f /ASIUS ]; then
     [ -e "$touch_path" ] || [ -L "$touch_path" ] || ln -s /dev/null "$touch_path"
 fi
 
-storage_root="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
-[ ! -f /run/vamos-root-device ] || storage_root="$(cat /run/vamos-root-device)"
-storage_disk_name="$(lsblk -n -o PKNAME "$storage_root" 2>/dev/null | head -n 1)"
+if [ -x /usr/bin/udevd ]; then
+    taskset -c "$all_cpus" /usr/bin/udevd --daemon 2>/dev/null || /usr/bin/udevd --daemon
+    # Run udev triggers asynchronously; platform drivers are built in and already probed.
+    {
+        udevadm trigger --action=add --type=subsystems
+        udevadm trigger --action=add --type=devices --subsystem-nomatch=platform
+        if [ -e /sys/class/leds/asius:cam1:red:0/brightness ] || ls /sys/class/leds/asius:*/brightness >/dev/null 2>&1; then
+            chgrp gpio /sys/class/leds/asius:*/brightness /sys/class/leds/asius:*/trigger 2>/dev/null || true
+            chmod g+w /sys/class/leds/asius:*/brightness /sys/class/leds/asius:*/trigger 2>/dev/null || true
+        fi
+    } >/dev/null 2>&1 &
+else
+    echo "WARN: udevd not found at /usr/bin/udevd"
+fi
+
+# Take ownership before filesystem checks, migrations, or firmware work.
+# U-Boot's timer and watchdog.open_timeout cover failures before this point.
+if [ -f /ASIUS ] && [ -x /usr/bin/vamos-boot ]; then
+    if ! python_step watchdog /usr/bin/vamos-boot early; then
+        echo "ERROR: failed to take over the boot watchdog"
+        sync
+        reboot -f
+        while true; do sleep 60; done
+    fi
+fi
+python_step resources /usr/bin/vamos-resources initialize || echo "ERROR: resource isolation failed; boot health will reject this image"
+
+if [ -f /run/vamos-root-device ]; then
+    read -r storage_root < /run/vamos-root-device
+else
+    storage_root="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
+fi
+storage_base="${storage_root#/dev/}"
+storage_disk_name="${storage_base%%[0-9]*}"
 if [ -z "$storage_disk_name" ] && [ -b /dev/sda ]; then
     storage_disk_name=sda
 fi
@@ -165,11 +156,7 @@ esac
 
 # A common factory image uses the smallest supported disk geometry. Grow its
 # userdata partition on larger UFS media before mounting it.
-# Legacy two-partition disks are expanded into A/B plus persistent userdata;
-# an interrupted migration is resumed on the next boot.
 ab_init_failed=0
-# The expansion check costs 0.3 s of Python. Skip it when the disk and the
-# userdata partition have the sizes that an earlier check left unchanged.
 userdata_geometry() {
     read -r disk_size < "/sys/class/block/$storage_disk_name/size" &&
         read -r userdata_start < "/sys/class/block/${storage_disk_name}5/start" &&
@@ -187,7 +174,6 @@ geometry_checked=""
 if [ -f /ASIUS ] && [ -x /usr/bin/vamos-update ] &&
    { [ -z "$geometry_before" ] || [ "$geometry_before" != "$geometry_checked" ]; }; then
     if /usr/bin/vamos-update expand; then
-        # Record only a check that changed nothing and left no resume marker.
         if mountpoint -q /data && [ -n "$geometry_before" ] &&
            [ "$geometry_before" = "$(userdata_geometry 2>/dev/null)" ] &&
            [ ! -e /run/vamos-partition-table-before-expand.sfdisk ]; then
@@ -198,7 +184,7 @@ if [ -f /ASIUS ] && [ -x /usr/bin/vamos-update ] &&
         echo "WARN: userdata could not be expanded to fill the physical storage"
     fi
 fi
-if [ -f /ASIUS ] && [ -x /usr/bin/vamos-update ]; then
+if [ -f /ASIUS ] && [ -x /usr/bin/vamos-update ] && ! mountpoint -q /data; then
     userdata_type="$(blkid -s TYPE -o value "$userdata_candidate" 2>/dev/null || true)"
     if [ ! -b "$userdata_candidate" ] || [ -z "$userdata_type" ]; then
         echo "=> Initializing rollback-safe A/B storage"
@@ -288,97 +274,32 @@ if [ -f /ASIUS ] && [ -d /usr/default/home/vamos ] && ! mountpoint -q /home; the
       /home || echo "ERROR: failed to mount /home overlay"
 fi
 
-# /data writable scaffolding. Root owns /data with group vamos and sticky bit.
-chown root:vamos /data && chmod 1775 /data || echo "ERROR: cannot set /data permissions"
-install -d -o vamos -g vamos -m 0700 /data/ssh || echo "ERROR: cannot prepare /data/ssh"
-# All VamOS OS and agent state lives under /data/vamos.
-install -d -o root -g vamosd /data/vamos && chmod 01775 /data/vamos || echo "ERROR: cannot prepare /data/vamos"
-for entry in root:root:root:0700 etc:root:root:0755 etc/NetworkManager/system-connections:root:root:0700 etc/ssh:root:root:0700 \
-        bluetooth:root:root:0700 chrony:chrony:chrony:0750 \
-        update:root:root:0755 boot:root:root:0755 boot-firmware:root:root:0700 \
-        clock:root:root:0755 hypervisor:root:root:0755 wifi:root:root:0700 \
-        settings:vamosd:vamos:2750; do
-    old_ifs=$IFS
-    IFS=:
-    set -- $entry
-    IFS=$old_ifs
-    install -d -o "$2" -g "$3" "/data/vamos/$1" && chmod "0$4" "/data/vamos/$1" || echo "ERROR: cannot prepare /data/vamos/$1"
-done
-chown -R vamosd:vamos /data/vamos/settings && chmod -R u+rwX,g+rX,g-w,o-rwx /data/vamos/settings ||
-    echo "ERROR: cannot set /data/vamos/settings permissions"
-if [ -f /data/vamos/authorized-apps.json ]; then
-    chown vamosd:vamos /data/vamos/authorized-apps.json && chmod 0644 /data/vamos/authorized-apps.json || true
-fi
-# Migrate legacy stack.json + copied /data/launch.sh to a relative symlink.
-if [ -f /data/launch.sh ] && [ ! -L /data/launch.sh ] && [ -f /data/vamos/stack.json ]; then
-    legacy_path=$(sed -n 's/.*"path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /data/vamos/stack.json | head -n 1)
-    legacy_name="${legacy_path#/data/}"
-    if [ -n "$legacy_name" ] && [ "$legacy_path" = "/data/$legacy_name" ] && [ -f "/data/$legacy_name/launch.sh" ]; then
-        chmod 0755 "/data/$legacy_name/launch.sh" 2>/dev/null || true
-        ln -sfn "$legacy_name/launch.sh" /data/launch.sh
-        chown -h vamos:vamos /data/launch.sh 2>/dev/null || true
-    fi
-fi
-rm -f /data/vamos/stack.json
-# Auto-link /data/launch.sh before stage 2 if absent and one stack folder has launch.sh.
-if [ ! -e /data/launch.sh ]; then
-    auto_found=""
-    auto_count=0
-    for candidate in /data/*/launch.sh; do
-        [ -f "$candidate" ] && [ ! -L "$candidate" ] || continue
-        dir="${candidate%/launch.sh}"
-        [ ! -L "$dir" ] || continue
-        name="${dir#/data/}"
-        case "$name" in
-            vamos|ssh|tmp|media|params|log|stats|gnss|persist|safe_staging|scons_cache|github-runner|lost+found) continue ;;
-        esac
-        auto_found="$name"
-        auto_count=$((auto_count + 1))
-    done
-    if [ "$auto_count" -eq 1 ]; then
-        chmod 0755 "/data/$auto_found/launch.sh" 2>/dev/null || true
-        ln -sfn -- "$auto_found/launch.sh" /data/launch.sh
-        chown -h vamos:vamos /data/launch.sh 2>/dev/null || true
-    fi
-fi
-# Migrate files left by the removed stack user (UID/GID 1010) on upgrades from VamOS 18.18-18.21.
-if mountpoint -q /data && find /data -xdev -maxdepth 2 \( -uid 1010 -o -gid 1010 \) -print -quit 2>/dev/null | grep -q .; then
-    echo "=> Migrating legacy UID 1010 files on /data to vamos"
-    find /data -xdev \( -uid 1010 -o -gid 1010 \) -exec chown -h vamos:vamos {} + 2>/dev/null || true
-fi
-# Restore only the user's password, retaining the new image's service accounts.
-/usr/lib/vamos/persist-password restore || exit 1
-# Keep physical recovery available when identity storage is damaged.
+# /data scaffolding, legacy migrations, password restore, identity, login policy,
+# hostname, and stage 2 service preparation all run in-process inside stage1.py.
+python_step data-dirs /usr/local/venv/bin/python3 -I -m vamos.boot_setup data-dirs || echo "ERROR: cannot prepare /data/vamos directories"
+python_step password /usr/lib/vamos/persist-password restore || exit 1
 python_step identity /usr/bin/vamos-identity initialize || echo "ERROR: identity unavailable; service stack will not start"
 python_step login /usr/bin/python3 /usr/lib/vamos/physical_login.py || echo "ERROR: physical password policy unavailable"
+python_step hostname /usr/lib/vamos/set-hostname.sh || echo "WARN: hostname setup failed"
+
+for f in /etc/runit/core-services/*.sh; do
+    [ -x "$f" ] || continue
+    case "$f" in
+        *00-pseudofs*|*01-static-devnodes*|*02-kmods*|*02-udev*)
+            continue
+            ;;
+        *03-hypervisor*)
+            [ ! -e /dev/kvm ] || continue
+            ;;
+    esac
+    "$f" || echo "WARN: $f failed"
+done
+
+python_step prepare-services /usr/local/venv/bin/python3 -I -m vamos.boot_setup prepare-services || echo "WARN: service pre-staging failed; stage 2 will run fallback"
 # The Python steps are complete. The helper stops when its input closes.
 if [ -n "${STAGE1_PID:-}" ]; then
     exec {STAGE1[1]}>&-
 fi
-echo "=> Setting hostname..."
-/usr/lib/vamos/set-hostname.sh
-
-# Void's 05-misc.sh brings up loopback, but this stage skips it. Without it, services that
-# start before NetworkManager cannot bind 127.0.0.1.
-ip link set dev lo up || echo "WARN: loopback up failed"
-
-# Several users share /data and /tmp (docs/runtime.md). The core-services loop below skips
-# Void's 08-sysctl.sh (not executable), so apply these settings here.
-sysctl -q -p /etc/sysctl.d/50-vamos-users.conf || echo "ERROR: user isolation sysctl settings failed"
-
-echo "=> Running core services..."
-for f in /etc/runit/core-services/*.sh; do
-    [ -x "$f" ] || continue
-    # Skip only the ones we already handled above
-    case "$f" in
-        *00-pseudofs*|*01-static-devnodes*|*02-kmods*|*02-udev*)
-            echo "=> Skipping $f (already done)"
-            continue
-            ;;
-    esac
-    echo "=> Running $f"
-    "$f" || echo "WARN: $f failed"
-done
 
 touch /run/vamos-stage1-ready
 echo "=> Stage 1 complete, entering stage 2"

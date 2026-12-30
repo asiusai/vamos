@@ -182,8 +182,9 @@ class Confirmation:
     try:
       while True:
         self.expire()
+        wait_s = .1 if (self.pending or self.approved) else 2.
         try:
-          payload = await asyncio.wait_for(asyncio.get_running_loop().sock_recv(sock, 512), .1)
+          payload = await asyncio.wait_for(asyncio.get_running_loop().sock_recv(sock, 512), wait_s)
           value = json.loads(payload)
           action, started = value['action'], float(value['started'])
           if action not in ('press', 'hold') or not math.isfinite(started):

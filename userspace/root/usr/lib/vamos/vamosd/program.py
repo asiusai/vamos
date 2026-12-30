@@ -134,13 +134,18 @@ class ProgramConnection:
     elif kind == "leds":
       colors = message.get("colors")
       if colors is None:
-        self.leds = None
+        new_leds = None
       elif (isinstance(colors, list) and len(colors) == 8 and
             all(isinstance(c, list) and len(c) == 3 and all(isinstance(v, (int, float)) for v in c) for c in colors)):
-        self.leds = [[max(0., min(255., float(v))) for v in color] for color in colors]
-        self.bridge.led_owner = self
+        new_leds = [[max(0., min(255., float(v))) for v in color] for color in colors]
       else:
         raise ValueError("colors must be 8 [r, g, b] lists or null")
+      changed = new_leds != self.leds or (new_leds is not None and self.bridge.led_owner is not self)
+      self.leds = new_leds
+      if new_leds is not None:
+        self.bridge.led_owner = self
+      if changed and self.bridge.on_leds_change is not None:
+        self.bridge.on_leds_change()
     elif kind == "subscribe":
       events = message.get("events") or []
       if isinstance(events, list):
@@ -202,6 +207,7 @@ class Program:
     self.ids = itertools.count(1)
     self.peer_sender: Callable[[str, dict], None] | None = None
     self.on_change: Callable[[], None] | None = None
+    self.on_leds_change: Callable[[], None] | None = None
     self.led_owner: ProgramConnection | None = None
 
   # Agent side
@@ -350,6 +356,8 @@ class Program:
           self.connections.remove(connection)
       log.event("agent.program.closed", name=connection.name)
       self.update_busy()
+      if self.on_leds_change is not None:
+        self.on_leds_change()
 
 
 program = Program()

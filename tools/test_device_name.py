@@ -1,4 +1,5 @@
 """Check boot hostname normalization without changing the test host's name."""
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -6,6 +7,10 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'userspace/root/usr/lib/vamos/set-hostname.sh'
+BOOT_SETUP = Path(__file__).resolve().parents[1] / 'userspace/root/usr/lib/vamos/boot_setup.py'
+_spec = importlib.util.spec_from_file_location('vamos_boot_setup', BOOT_SETUP)
+boot_setup = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(boot_setup)
 
 
 class DeviceNameTest(unittest.TestCase):
@@ -26,6 +31,7 @@ class DeviceNameTest(unittest.TestCase):
                  'TEST_DEVICE_NAME': name, 'TEST_HOSTNAME_OUTPUT': str(output)}
           subprocess.run(['sh', str(SCRIPT)], env=env, check=True, capture_output=True)
           self.assertEqual(output.read_text(), expected)
+          self.assertEqual(boot_setup.normalize_hostname(name), expected)
 
 
 if __name__ == '__main__':

@@ -8,6 +8,7 @@ from __future__ import annotations
 import fcntl
 import glob
 import os
+import select
 import stat
 import struct
 import threading
@@ -22,6 +23,8 @@ from vamos.vamosd.pairing_mode import pairing_mode_active
 from vamos.vamosd.program import program
 
 RUNTIME_HZ = 20.
+IDLE_POLL_SECONDS = .5
+LED_REFRESH_SECONDS = 30.
 CAM_LED_RETRY_INTERVAL = 5.
 CAM_LED_SYSFS_ROOT = Path("/sys/class/leds")
 CAM_LED_CHANNELS = tuple((color, package) for package in range(4) for color in ("red", "green", "blue"))
@@ -76,6 +79,7 @@ class CameraLedBoard:
   initialized: bool = False
   next_retry: float = 0.
   channel_maxima: tuple[int, ...] = ()
+  last_scaled: list[int] | None = None
 
   @property
   def channel_paths(self) -> list[Path]:
@@ -91,6 +95,7 @@ class CameraLedBoard:
       if trigger.exists():
         trigger.write_text("none")
     self.initialized = True
+    self.last_scaled = None
 
   def restore_boot_comet(self) -> None:
     for (color, package), path in zip(CAM_LED_CHANNELS, self.channel_paths, strict=True):
@@ -99,12 +104,18 @@ class CameraLedBoard:
         trigger.write_text(boot_trigger(self.camera_num, color, package))
     self.initialized = False
     self.next_retry = 0.
+    self.last_scaled = None
 
-  def set_channels(self, channels: list[float]) -> None:
+  def set_channels(self, channels: list[float], force: bool = False) -> None:
     if not self.initialized:
       self.init()
-    for path, value, maximum in zip(self.channel_paths, channels, self.channel_maxima, strict=True):
-      (path / "brightness").write_text(str(max(1, round(value * maximum / 255)) if value else 0))
+    scaled_values = [max(1, round(value * maximum / 255)) if value else 0
+                     for value, maximum in zip(channels, self.channel_maxima, strict=True)]
+    prev = None if force else self.last_scaled
+    for idx, (path, val) in enumerate(zip(self.channel_paths, scaled_values, strict=True)):
+      if prev is None or prev[idx] != val:
+        (path / "brightness").write_text(str(val))
+    self.last_scaled = scaled_values
 
 
 class CameraLeds:
@@ -127,8 +138,12 @@ class CameraLeds:
 
   def set_channels(self, channels: dict[int, list[float]], force: bool = False) -> None:
     now = time.monotonic()
-    if not force and channels == self.last and now - self.last_sent < 1.0:
-      return
+    has_lit = any(any(values) for values in channels.values())
+    if not force and channels == self.last:
+      # Keep AW21024 in hardware auto power-save when all LEDs are off instead of waking it over I2C.
+      if not has_lit or now - self.last_sent < LED_REFRESH_SECONDS:
+        return
+    refresh_all = force or (has_lit and channels == self.last)
     success = False
     for board in self.boards:
       values = channels.get(board.camera_num)
@@ -138,12 +153,13 @@ class CameraLeds:
         board.next_retry = now + CAM_LED_RETRY_INTERVAL
         continue
       try:
-        board.set_channels(values)
+        board.set_channels(values, force=refresh_all)
         board.next_retry = 0.
         success = True
       except OSError:
         board.next_retry = now + CAM_LED_RETRY_INTERVAL
         board.initialized = False
+        board.last_scaled = None
         log.exception("agent.leds.write_failed camera=%d", board.camera_num)
     if success:
       self.last, self.last_sent = channels, now
@@ -283,6 +299,17 @@ def run(stop: threading.Event) -> None:
   pairing, confirmation, installed = False, None, False
   next_state_read = 0.
   taken_over = False
+  wake_r, wake_w = os.pipe()
+  os.set_blocking(wake_r, False)
+  os.set_blocking(wake_w, False)
+
+  def _wake() -> None:
+    try:
+      os.write(wake_w, b"\x01")
+    except OSError:
+      pass
+
+  program.on_leds_change = _wake
   try:
     while not stop.is_set():
       now = time.monotonic()
@@ -295,7 +322,7 @@ def run(stop: threading.Event) -> None:
         pairing = pairing_mode_active()
         confirmation = read_confirmation() if pairing else None
         installed = stack.installed() is not None
-        next_state_read = now + .2
+        next_state_read = now + (.2 if pairing else IDLE_POLL_SECONDS)
       channels = system_channels(now, pairing, confirmation, program.leds(), installed)
       if channels is not None:
         leds.set_channels(channels)
@@ -303,6 +330,26 @@ def run(stop: threading.Event) -> None:
       elif taken_over:
         leds.restore_boot_comet()
         taken_over = False
-      stop.wait(max(0., 1. / RUNTIME_HZ - (time.monotonic() - now)))
+      holding = any(button.pressed_at is not None for button in buttons.buttons.values())
+      period = (1. / RUNTIME_HZ) if (pairing or holding) else IDLE_POLL_SECONDS
+      wait_s = max(0., period - (time.monotonic() - now))
+      if wait_s > 0 and not stop.is_set():
+        fds = [wake_r, *(button.fd for button in buttons.buttons.values() if button.fd is not None)]
+        try:
+          ready, _, _ = select.select(fds, [], [], wait_s)
+          if wake_r in ready:
+            try:
+              os.read(wake_r, 4096)
+            except OSError:
+              pass
+        except OSError:
+          stop.wait(min(wait_s, .05))
   finally:
+    if program.on_leds_change is _wake:
+      program.on_leds_change = None
+    for fd in (wake_r, wake_w):
+      try:
+        os.close(fd)
+      except OSError:
+        pass
     buttons.close()

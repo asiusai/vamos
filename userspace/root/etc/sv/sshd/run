@@ -9,6 +9,8 @@ mkdir -p /data/vamos/etc/ssh /var/chroot/ssh
 /usr/lib/vamos/set_ssh.sh
 
 # Wait for the kernel CSPRNG before OpenSSH creates any missing host keys.
-dd if=/dev/random of=/dev/null bs=32 count=1 status=none
-ssh-keygen -A -f /data/vamos
+if [ ! -s /data/vamos/etc/ssh/ssh_host_ed25519_key ] || [ ! -s /data/vamos/etc/ssh/ssh_host_rsa_key ] || [ ! -s /data/vamos/etc/ssh/ssh_host_ecdsa_key ]; then
+  dd if=/dev/random of=/dev/null bs=32 count=1 status=none
+  ssh-keygen -A -f /data/vamos
+fi
 exec /usr/bin/sshd -D

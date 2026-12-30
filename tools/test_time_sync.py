@@ -144,5 +144,20 @@ class ClockTest(unittest.TestCase):
     self.assertEqual(clock.read_json(clock.STATE)['unixTime'], BUILD + 500)
 
 
+  def test_restore_skips_redundant_checkpoint_when_state_matches_target(self):
+    clock.atomic_json(clock.STATE, {'unixTime': BUILD + 100})
+    with patch.object(clock.time, 'time', return_value=BUILD), patch.object(clock.time, 'clock_settime'), \
+         patch.object(clock, 'checkpoint') as cp:
+      clock.restore()
+    cp.assert_not_called()
+    # Missing STATE still checkpoints the restored floor.
+    clock.RUNTIME.unlink()
+    clock.STATE.unlink()
+    with patch.object(clock.time, 'time', return_value=BUILD), patch.object(clock.time, 'clock_settime'), \
+         patch.object(clock, 'checkpoint') as cp:
+      clock.restore()
+    cp.assert_called_once()
+
+
 if __name__ == '__main__':
   unittest.main()

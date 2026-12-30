@@ -1837,7 +1837,7 @@ index ce772e5555b..7c34b19869f 100644
  obj-$(CONFIG_CMD_UFS) += ufs.o
 diff --git c/cmd/edlprobe.c w/cmd/edlprobe.c
 new file mode 100644
-index 00000000000..ba198f9ecad
+index 00000000000..a3b17ea647f
 --- /dev/null
 +++ w/cmd/edlprobe.c
 @@ -0,0 +1,139 @@
@@ -1962,12 +1962,12 @@ index 00000000000..ba198f9ecad
 +		schedule();
 +		udelay(100);
 +	}
-+	elapsed = get_timer(probe_start);
 +	/* Stop the USB work before the slow console output. */
 +	cyclic_unregister(&probe_cyclic);
 +	usb_gadget_unregister_driver(&edlprobe_driver);
 +	udc_device_put(probe_udc);
 +	probe_udc = NULL;
++	elapsed = get_timer(probe_start);
 +	printf("EDL: USB host %s (%lu ms)\n",
 +	       host_seen ? "detected" : "not detected", elapsed);
 +	return host_seen ? CMD_RET_SUCCESS : CMD_RET_FAILURE;
@@ -3461,6 +3461,78 @@ index be198041f08..1023aa1e195 100644
  }
  
  static void dwc3_core_stop(struct dwc3 *dwc)
+diff --git c/drivers/usb/dwc3/gadget.c w/drivers/usb/dwc3/gadget.c
+index 24ae0c232f6..ee01de1e017 100644
+--- c/drivers/usb/dwc3/gadget.c
++++ w/drivers/usb/dwc3/gadget.c
+@@ -1393,10 +1393,36 @@ static int dwc3_gadget_set_selfpowered(struct usb_gadget *g,
+ 	return 0;
+ }
+ 
++static void dwc3_discard_events(struct dwc3 *dwc)
++{
++	int i;
++
++	if (!dwc->ev_buffs)
++		return;
++
++	for (i = 0; i < dwc->num_event_buffers; i++) {
++		struct dwc3_event_buffer *evt = dwc->ev_buffs[i];
++		u32 count;
++
++		if (!evt)
++			continue;
++
++		count = dwc3_readl(dwc->regs, DWC3_GEVNTCOUNT(i)) &
++			DWC3_GEVNTCOUNT_MASK;
++		if (count) {
++			dwc3_writel(dwc->regs, DWC3_GEVNTCOUNT(i), count);
++			evt->lpos = (evt->lpos + count) %
++				    DWC3_EVENT_BUFFERS_SIZE;
++			evt->count = 0;
++			evt->flags &= ~DWC3_EVENT_PENDING;
++		}
++	}
++}
++
+ static int dwc3_gadget_run_stop(struct dwc3 *dwc, int is_on, int suspend)
+ {
+ 	u32			reg;
+-	u32			timeout = 2000;
++	u32			timeout = 500;
+ 
+ 	reg = dwc3_readl(dwc->regs, DWC3_DCTL);
+ 	if (is_on) {
+@@ -1420,12 +1446,20 @@ static int dwc3_gadget_run_stop(struct dwc3 *dwc, int is_on, int suspend)
+ 			reg &= ~DWC3_DCTL_KEEP_CONNECT;
+ 
+ 		dwc->pullups_connected = false;
++
++		/*
++		 * DWC3 will not assert DSTS.DEVCTRLHLT while unread events sit
++		 * in GEVNTCOUNT. Acknowledge them without dispatching to EP0
++		 * so stopping an already-detected probe does not stall 4 s.
++		 */
++		dwc3_discard_events(dwc);
+ 	}
+ 
+ 	dwc3_gadget_dctl_write_safe(dwc, reg);
+ 
+ 	do {
+-		udelay(2000);
++		if (!is_on)
++			dwc3_discard_events(dwc);
+ 		reg = dwc3_readl(dwc->regs, DWC3_DSTS);
+ 		if (is_on) {
+ 			if (!(reg & DWC3_DSTS_DEVCTRLHLT))
+@@ -1437,6 +1471,7 @@ static int dwc3_gadget_run_stop(struct dwc3 *dwc, int is_on, int suspend)
+ 		timeout--;
+ 		if (!timeout)
+ 			return -ETIMEDOUT;
++		udelay(100);
+ 	} while (1);
+ 
+ 	dev_vdbg(dwc->dev, "gadget %s data soft-%s\n",
 diff --git c/include/qcom_secure_launch.h w/include/qcom_secure_launch.h
 new file mode 100644
 index 00000000000..0045f7f7a30

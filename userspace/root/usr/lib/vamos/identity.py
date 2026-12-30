@@ -133,8 +133,44 @@ def device_identity(seed):
   return RootIdentity(seed).identity()
 
 
+def _identity_device_sysfs():
+  """Verify the persist partition directly via sysfs to avoid spawning sfdisk on normal boots."""
+  override = os.environ.get("VAMOS_DISK")
+  if override:
+    disk_name = Path(override).name
+  else:
+    root_dev = ""
+    try:
+      root_dev = Path("/run/vamos-root-device").read_text().strip()
+    except OSError:
+      return None
+    if not root_dev.startswith("/dev/"):
+      return None
+    part_name = Path(root_dev).name
+    disk_name = part_name.rstrip("0123456789")
+  if not disk_name.startswith("sd") or not disk_name[2:].isalpha():
+    return None
+  part = f"{disk_name}6"
+  sys_part = Path("/sys/class/block") / part
+  try:
+    start = int((sys_part / "start").read_text().strip())
+    size = int((sys_part / "size").read_text().strip())
+    uevent = (sys_part / "uevent").read_text(errors="replace")
+  except (OSError, ValueError):
+    return None
+  if "PARTNAME=persist\n" not in uevent and not uevent.endswith("PARTNAME=persist"):
+    return None
+  if start * 512 != OFFSET or size * 512 != SIZE:
+    return None
+  device = Path("/dev") / part
+  return device if device.is_block_device() else None
+
+
 def identity_device():
   # Resolve on the running OS disk, never select an unrelated disk's label.
+  fast = _identity_device_sysfs()
+  if fast is not None:
+    return fast
   from vamos.update import DISK, disk_partition, _layout_json
   device = disk_partition(6)
   table = _layout_json()
@@ -148,6 +184,21 @@ def identity_device():
   return device
 
 
+def _ext4_identity_volume(device):
+  """Check ext4 superblock magic (0xEF53) and volume label without forking blkid."""
+  try:
+    with device.open("rb") as stream:
+      stream.seek(1024)
+      sb = stream.read(136)
+  except OSError:
+    return False
+  if len(sb) < 136:
+    return False
+  magic = int.from_bytes(sb[0x38:0x3A], "little")
+  label = sb[0x78:0x88].split(b"\x00", 1)[0]
+  return magic == 0xEF53 and label == b"VAMOS-IDENTITY"
+
+
 def mount_identity():
   device = identity_device()
   if os.path.ismount(PERSIST):
@@ -157,18 +208,19 @@ def mount_identity():
     command("mount", "-o", "remount,ro", str(PERSIST))
     return
   PERSIST.mkdir(exist_ok=True)
-  probe = subprocess.run(["blkid", "-p", "-o", "export", str(device)], text=True, capture_output=True)
-  fields = dict(line.split("=", 1) for line in probe.stdout.splitlines() if "=" in line)
-  if "TYPE" not in fields:
-    # Only an entirely erased range is eligible for first-boot formatting.
-    with device.open("rb", buffering=0) as stream:
-      for _ in range(SIZE // (1024 * 1024)):
-        data = stream.read(1024 * 1024)
-        if len(data) != 1024 * 1024 or any(data):
-          raise ValueError("Identity storage is not empty; refusing to format it")
-    command("mkfs.ext4", "-F", "-m", "0", "-L", "VAMOS-IDENTITY", str(device))
-  elif fields.get("TYPE") != "ext4" or fields.get("LABEL") != "VAMOS-IDENTITY":
-    raise ValueError("Unexpected identity filesystem; refusing to format it")
+  if not _ext4_identity_volume(device):
+    probe = subprocess.run(["blkid", "-p", "-o", "export", str(device)], text=True, capture_output=True)
+    fields = dict(line.split("=", 1) for line in probe.stdout.splitlines() if "=" in line)
+    if "TYPE" not in fields:
+      # Only an entirely erased range is eligible for first-boot formatting.
+      with device.open("rb", buffering=0) as stream:
+        for _ in range(SIZE // (1024 * 1024)):
+          data = stream.read(1024 * 1024)
+          if len(data) != 1024 * 1024 or any(data):
+            raise ValueError("Identity storage is not empty; refusing to format it")
+      command("mkfs.ext4", "-F", "-m", "0", "-L", "VAMOS-IDENTITY", str(device))
+    elif fields.get("TYPE") != "ext4" or fields.get("LABEL") != "VAMOS-IDENTITY":
+      raise ValueError("Unexpected identity filesystem; refusing to format it")
   # Journal recovery occurs here if the previous provisioning lost power.
   command("mount", "-t", "ext4", "-o", "ro,nosuid,nodev,noexec", str(device), str(PERSIST))
 
@@ -198,19 +250,23 @@ def main(argv=None):
     READY.unlink(missing_ok=True)
     replacement = (load_key(args.from_file) if args.from_file else secure_key()) if args.action == "replace" else None
     account = pwd.getpwnam(VAMOSD_USER)
+    remounted_rw = False
     try:
       # Normal boots only read the key. Remount only for first provisioning, an
       # explicit replacement, or wrong key access. The single private file is the source of truth.
       if replacement is not None or not KEY.exists() or not MARKER.exists():
         command("mount", "-o", "remount,rw", str(PERSIST))
+        remounted_rw = True
         provision(account.pw_uid, account.pw_gid, replacement)
       else:
         load_key(KEY)
         if not key_access_ok(account.pw_uid, account.pw_gid):
           command("mount", "-o", "remount,rw", str(PERSIST))
+          remounted_rw = True
           fix_key_access(account.pw_uid, account.pw_gid)
     finally:
-      command("mount", "-o", "remount,ro", str(PERSIST))
+      if remounted_rw:
+        command("mount", "-o", "remount,ro", str(PERSIST))
     if args.action == "replace":
       # Keep old user data intact.
       # Require reboot so every process reloads the identity. Pairing to a new identity is an explicit new enrollment.

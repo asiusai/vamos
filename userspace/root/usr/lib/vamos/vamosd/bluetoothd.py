@@ -248,6 +248,7 @@ class TxCharacteristic(GattCharacteristic):
     self.notifying = False
     self.value = b""
     self.send_lock = asyncio.Lock()
+    self.on_start: Callable[[], None] | None = None
     self.on_stop: Callable[[], None] | None = None
 
   @dbus_property(access=PropertyAccess.READ)
@@ -263,6 +264,8 @@ class TxCharacteristic(GattCharacteristic):
     if not self.notifying:
       self.notifying = True
       self.emit_properties_changed({"Notifying": True})
+      if self.on_start is not None:
+        self.on_start()
 
   @dbus_method()
   def StopNotify(self):
@@ -357,7 +360,9 @@ class PairingAgent(ServiceInterface):
 class BlePeerEngine:
   def __init__(self, tx: TxCharacteristic):
     self.tx = tx
+    self.tx.on_start = self._wake_live_state
     self.tx.on_stop = self.clear_active_peers
+    self._live_wake = asyncio.Event()
     self.assembler = FrameAssembler()
     self.incoming: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue(maxsize=64)
     self.sessions: dict[str, SecureSession] = {}
@@ -396,6 +401,9 @@ class BlePeerEngine:
         self.incoming.put_nowait((device, payload))
     except (FrameError, asyncio.QueueFull) as error:
       log.event("asius.bluetooth.invalid_frame", device=device, error=str(error))
+
+  def _wake_live_state(self) -> None:
+    self._live_wake.set()
 
   def clear_active_peers(self) -> None:
     self.active_peers.clear()
@@ -480,6 +488,7 @@ class BlePeerEngine:
       disable_pairing_mode(completed=True)
       log.event("asius.bluetooth.paired", sender=sender, request_id=request_id)
     self.active_peers[sender] = time.monotonic()
+    self._live_wake.set()
     await self.send_body(sender, {
       "type": "pair-response",
       "publicKey": self.dongle_id,
@@ -555,6 +564,7 @@ class BlePeerEngine:
       raise RpcError(NOT_AUTHORIZED, 'App is not authorized')
 
     self.active_peers[sender] = time.monotonic()
+    self._live_wake.set()
     message_type = body.get("type")
     if message_type == "ble-session":
       self.complete_confirmed_rebond(device)
@@ -571,16 +581,32 @@ class BlePeerEngine:
       else:
         log.event("asius.bluetooth.event", sender=sender, name=body.get("name"), payload=body.get("payload"))
 
+  async def _queue_get_or_stop(self, q: asyncio.Queue, stop: asyncio.Event):
+    get_task = asyncio.create_task(q.get())
+    stop_task = asyncio.create_task(stop.wait())
+    try:
+      done, _ = await asyncio.wait((get_task, stop_task), return_when=asyncio.FIRST_COMPLETED)
+      if get_task in done:
+        return get_task.result()
+      return None
+    finally:
+      for task in (get_task, stop_task):
+        if not task.done():
+          task.cancel()
+          with contextlib.suppress(asyncio.CancelledError):
+            await task
+
   async def send_terminal_output(self, stop: asyncio.Event) -> None:
     while not stop.is_set():
       try:
-        peer, body = await asyncio.wait_for(self.terminal_output.get(), timeout=0.5)
+        item = await self._queue_get_or_stop(self.terminal_output, stop)
+        if item is None:
+          break
+        peer, body = item
         if not (app_permissions(peer) or {}).get("write"):
           self.terminal_manager.close_peer(peer)
           continue
         await self.send_body(peer, body)
-      except TimeoutError:
-        pass
       except Exception:
         log.exception("asius.bluetooth.terminal_output_failed")
 
@@ -589,7 +615,10 @@ class BlePeerEngine:
     while not stop.is_set():
       payload = b""
       try:
-        device, payload = await asyncio.wait_for(self.incoming.get(), timeout=0.5)
+        item = await self._queue_get_or_stop(self.incoming, stop)
+        if item is None:
+          break
+        device, payload = item
         payload = decode_message(payload).encode()
         message = json.loads(payload)
         if isinstance(message, dict) and message.get("type") == "hello":
@@ -607,8 +636,6 @@ class BlePeerEngine:
             task = asyncio.create_task(process(payload, device))
             pending.add(task)
             task.add_done_callback(pending.discard)
-      except TimeoutError:
-        pass
       except Exception:
         log.exception("asius.bluetooth.message_failed")
 
@@ -618,6 +645,20 @@ class BlePeerEngine:
   async def live_state(self, stop: asyncio.Event) -> None:
     encoders = {}
     while not stop.is_set():
+      if not (self.tx.notifying and self.active_peers):
+        self._live_wake.clear()
+        if not (self.tx.notifying and self.active_peers):
+          wake_task = asyncio.create_task(self._live_wake.wait())
+          stop_task = asyncio.create_task(stop.wait())
+          try:
+            await asyncio.wait((wake_task, stop_task), return_when=asyncio.FIRST_COMPLETED)
+          finally:
+            for task in (wake_task, stop_task):
+              if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                  await task
+          continue
       started = time.monotonic()
       try:
         self.active_peers = {peer: seen for peer, seen in self.active_peers.items() if started - seen < ACTIVE_PEER_SECONDS}
@@ -762,7 +803,7 @@ async def keep_advertising(bus: MessageBus, adapter: str, stop: asyncio.Event, w
   name: str | None = None
   while not stop.is_set():
     wake.clear()
-    retry_seconds = 0.25 if pairing else 1.0
+    retry_seconds = 0.25 if pairing else 5.0
     try:
       current = await connected_device_count(bus, adapter)
       current_pairing = pairing_mode_active()
@@ -776,7 +817,7 @@ async def keep_advertising(bus: MessageBus, adapter: str, stop: asyncio.Event, w
         connected = current
         pairing = current_pairing
         name = current_name
-        retry_seconds = 0.25 if pairing else 1.0
+        retry_seconds = 0.25 if pairing else 5.0
         log.event("asius.bluetooth.advertisement_refreshed", connected=current, pairing=current_pairing)
     except Exception:
       # A failed refresh removes the old advertisement. Retry even if the

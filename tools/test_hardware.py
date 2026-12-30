@@ -201,6 +201,30 @@ class HardwarePolicyTest(unittest.TestCase):
     reset.assert_called_once_with(bootloader=False)
     sleep.assert_not_called()
 
+  def test_disable_idle_gnss_requests_low_output_and_ignores_busy(self):
+    chip = self.root / "sys/bus/platform/devices/f100000.pinctrl/gpiochip0"
+    chip.mkdir(parents=True)
+    captured = []
+
+    def fake_ioctl(fd, code, req):
+      captured.append((fd, code, req.lineoffsets[0], req.flags, req.default_values[0], req.lines))
+      req.fd = 42
+      return 0
+
+    with patch.object(hardware.os, "open", return_value=11) as mock_open, \
+         patch.object(hardware.fcntl, "ioctl", side_effect=fake_ioctl), \
+         patch.object(hardware.os, "close") as mock_close:
+      hardware.disable_idle_gnss()
+    mock_open.assert_called_once_with("/dev/gpiochip0", hardware.os.O_RDWR)
+    self.assertEqual(captured, [(11, hardware._GPIO_GET_LINEHANDLE_IOCTL, 56, hardware._GPIOHANDLE_REQUEST_OUTPUT, 0, 1)])
+    self.assertEqual([c.args for c in mock_close.call_args_list], [(42,), (11,)])
+
+    with patch.object(hardware.os, "open", return_value=11), \
+         patch.object(hardware.fcntl, "ioctl", side_effect=OSError(16, "Device or resource busy")), \
+         patch.object(hardware.os, "close") as mock_close:
+      hardware.disable_idle_gnss()
+    mock_close.assert_called_once_with(11)
+
 
 if __name__ == "__main__":
   unittest.main()

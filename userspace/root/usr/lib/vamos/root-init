@@ -8,8 +8,20 @@ if [ "$$" -ne 1 ] || [ "$#" -ne 0 ]; then
     exec /usr/bin/runit-init "$@"
 fi
 
+# Run early overlay setup on big cores (3x faster than small cores); restore all CPUs before exec.
+taskset -pc 4-7 $$ >/dev/null 2>&1 || true
+
 mountpoint -q /proc || mount -t proc proc /proc -o nosuid,noexec,nodev
-if [ "$(findmnt -n -o FSTYPE /)" != erofs ]; then
+root_device=""
+root_fstype=""
+while read -r m_dev m_mnt m_type _; do
+    if [ "$m_mnt" = "/" ]; then
+        root_device="$m_dev"
+        root_fstype="$m_type"
+    fi
+done < /proc/mounts
+if [ "$root_fstype" != erofs ]; then
+    taskset -pc 0-7 $$ >/dev/null 2>&1 || true
     exec /usr/bin/runit-init
 fi
 
@@ -19,8 +31,23 @@ mountpoint -q /dev || mount -t devtmpfs dev /dev -o mode=0755,nosuid
 mountpoint -q /sys || mount -t sysfs sys /sys -o nosuid,noexec,nodev
 mountpoint -q /run || mount -t tmpfs run /run -o mode=0755,nosuid,nodev
 
-root_device="$(findmnt -n -o SOURCE /)"
-disk="$(lsblk -n -o PKNAME "$root_device")"
+if [ "$root_device" = "/dev/root" ] && [ -r /proc/self/mountinfo ]; then
+    while read -r _ _ m_devno _ m_mnt _; do
+        if [ "$m_mnt" = "/" ]; then
+            if [ -L "/sys/dev/block/$m_devno" ]; then
+                m_target="$(readlink "/sys/dev/block/$m_devno")"
+                root_device="/dev/${m_target##*/}"
+            fi
+            break
+        fi
+    done < /proc/self/mountinfo
+fi
+case "$root_device" in
+    /dev/sd[a-z]*[0-9]) ;;
+    *) root_device="$(findmnt -n -o SOURCE /)" ;;
+esac
+root_base="${root_device#/dev/}"
+disk="${root_base%%[0-9]*}"
 case "$disk" in
     sd[a-z]*) userdata="/dev/${disk}5" ;;
     *) echo "ERROR: unsupported root storage: $root_device"; exit 1 ;;
@@ -60,4 +87,5 @@ mount --move /oldroot/mnt /run/vamos/lower
 umount -l /oldroot
 rmdir /oldroot
 trap - EXIT
+taskset -pc 0-7 $$ >/dev/null 2>&1 || true
 exec /usr/bin/runit-init

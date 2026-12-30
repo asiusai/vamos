@@ -6,19 +6,18 @@ exec 2>&1
 LAUNCH=/data/launch.sh
 GROUP=/sys/fs/cgroup/stack
 
-mkdir -p "$GROUP"
+[ -d "$GROUP" ] || mkdir -p "$GROUP"
 
 kill_stack() {
   procs=$(cat "$GROUP/cgroup.procs" 2>/dev/null || true)
-  if [ -n "$procs" ]; then
-    for pid in $procs; do
-      kill -TERM "$pid" 2>/dev/null || true
-    done
-    for _ in $(seq 1 30); do
-      [ -z "$(cat "$GROUP/cgroup.procs" 2>/dev/null)" ] && return 0
-      sleep 0.1
-    done
-  fi
+  [ -n "$procs" ] || return 0
+  for pid in $procs; do
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+  for _ in $(seq 1 30); do
+    [ -z "$(cat "$GROUP/cgroup.procs" 2>/dev/null)" ] && return 0
+    sleep 0.1
+  done
   echo 1 > "$GROUP/cgroup.kill"
 }
 
@@ -31,8 +30,10 @@ cleanup() {
 
 trap cleanup TERM INT HUP
 
-# Factory reset request, /data/tmp, and home links.
-if ! /usr/lib/vamos/stack-prepare; then
+# Factory reset request, /data/tmp, and home links (pre-run by stage1.py on first boot).
+if [ -f /run/vamos-stack-prepared ]; then
+  rm -f /run/vamos-stack-prepared
+elif ! /usr/lib/vamos/stack-prepare; then
   echo "stack: preparation failed"
   sleep 5
   exit 1
@@ -57,7 +58,7 @@ autolink_launch() {
   if [ "$count" -eq 1 ]; then
     chmod 0755 "/data/$found/launch.sh" 2>/dev/null || true
     [ ! -L "$LAUNCH" ] || rm -f "$LAUNCH"
-    sudo -u vamos ln -sfn -- "$found/launch.sh" "$LAUNCH" 2>/dev/null || true
+    /usr/sbin/setpriv --reuid=vamos --regid=vamos --init-groups -- ln -sfn -- "$found/launch.sh" "$LAUNCH" 2>/dev/null || true
   fi
 }
 
@@ -75,20 +76,49 @@ if [ ! -x "$LAUNCH" ] || [ -d "$LAUNCH" ]; then
   done
 fi
 
-# The tmux server and pane run as the owner (vamos) inside the stack cgroup:
-# `tmux a -t stack` attaches directly to the running stack shell.
-RUN_AS_OWNER="/usr/sbin/setpriv --reuid=vamos --regid=vamos --init-groups --reset-env --"
-PANE_CMD="sudo -n /usr/bin/vamos-resources stack $RUN_AS_OWNER /usr/bin/bash -l -c 'cd /data && $LAUNCH; exec /usr/bin/bash -l'"
+# Fast-path resource check matching vamos-resources (avoids 3 sudo forks,
+# a Python start, and login-shell profile sourcing on every boot).
+same() { value=; read -r value < "$1" || [ -n "$value" ] || return 1; [ "$value" = "$2" ]; }
+enabled() { case " $controllers " in *" $1 "*) return 0 ;; esac; return 1; }
+resources_ok() {
+  [ -e /run/vamos-resources-ready ] && [ ! -e /run/vamos-resources-error ] && [ -d "$GROUP" ] &&
+    read -r controllers < /sys/fs/cgroup/cgroup.subtree_control &&
+    enabled cpu && enabled cpuset && enabled memory && enabled pids &&
+    same /sys/fs/cgroup/background/cpuset.cpus 0-1 &&
+    same /sys/fs/cgroup/background/cpu.weight 6 &&
+    same /sys/fs/cgroup/background/memory.max 536870912 &&
+    same /sys/fs/cgroup/background/memory.swap.max 0 &&
+    same /sys/fs/cgroup/background/pids.max 512
+}
 
-if sudo -u vamos /usr/bin/tmux has-session -t stack 2>/dev/null; then
-  sudo -u vamos /usr/bin/tmux respawn-pane -k -t stack:0.0 "$PANE_CMD"
+STACK_PATH="/usr/local/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+STACK_ENV="PATH=$STACK_PATH HOME=/home/vamos USER=vamos LOGNAME=vamos SHELL=/usr/bin/bash LANG=en_US.UTF-8 LC_COLLATE=C EDITOR=vim UV_PYTHON_INSTALL_DIR=/usr/local/uv/python UV_PYTHON_PREFERENCE=only-system UV_LINK_MODE=copy VIRTUAL_ENV=/usr/local/venv VIRTUAL_ENV_PROMPT=venv"
+FAST_PANE_CMD="/usr/bin/env $STACK_ENV /usr/bin/bash -c 'cd /data && $LAUNCH; exec /usr/bin/bash -l'"
+
+if resources_ok && [ ! -e /tmp/tmux-1000/default ]; then
+  (
+    echo "$BASHPID" > "$GROUP/cgroup.procs" &&
+    ionice -c 2 -n 4 -p "$BASHPID" &&
+    echo -500 > "/proc/$BASHPID/oom_score_adj" &&
+    prlimit --rtprio=100:100 --nice=30:30 --pid "$BASHPID" &&
+    exec /usr/sbin/setpriv --reuid=vamos --regid=vamos --init-groups -- \
+      /usr/bin/env -i $STACK_ENV TERM=xterm-256color \
+      /usr/bin/tmux new-session -s stack -d "$FAST_PANE_CMD"
+  )
 else
-  sudo -u vamos /usr/bin/tmux new-session -s stack -d "$PANE_CMD"
+  # Hand existing-tmux restarts or resource policy failures to Python (which records /run/vamos-resources-error).
+  RUN_AS_OWNER="/usr/sbin/setpriv --reuid=vamos --regid=vamos --init-groups --reset-env --"
+  PANE_CMD="sudo -n /usr/bin/vamos-resources stack $RUN_AS_OWNER /usr/bin/bash -l -c 'cd /data && $LAUNCH; exec /usr/bin/bash -l'"
+  if sudo -u vamos /usr/bin/tmux has-session -t stack 2>/dev/null; then
+    sudo -u vamos /usr/bin/tmux respawn-pane -k -t stack:0.0 "$PANE_CMD"
+  else
+    sudo -u vamos /usr/bin/tmux new-session -s stack -d "$PANE_CMD"
+  fi
 fi
 
-for _ in $(seq 1 10); do
-  [ -n "$(cat "$GROUP/cgroup.procs" 2>/dev/null)" ] && break
-  sleep 0.2
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  read -r _ < "$GROUP/cgroup.procs" 2>/dev/null && break
+  sleep 0.05
 done
 
 # Keep the runit service alive as the control wrapper. The program can exit

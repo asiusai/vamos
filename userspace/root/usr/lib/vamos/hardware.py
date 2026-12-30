@@ -30,6 +30,44 @@ _SPI_RESP_HEADER = struct.Struct("<BIH")
 _SPI_CRC = struct.Struct("<I")
 _SPI_RESP_OVERHEAD = _SPI_RESP_HEADER.size + _SPI_CRC.size
 _PANDA_HEARTBEAT_CTRL = struct.pack("<BHHH", 0xF3, 0, 0, 0)
+_GNSS_PWR_EN_GPIO = 56
+_GPIOHANDLE_REQUEST_OUTPUT = 0x2
+_GPIO_GET_LINEHANDLE_IOCTL = 0xC16CB403
+
+
+class _GpioHandleRequest(ctypes.Structure):
+  _fields_ = [
+    ("lineoffsets", ctypes.c_uint32 * 64),
+    ("flags", ctypes.c_uint32),
+    ("default_values", ctypes.c_uint8 * 64),
+    ("consumer_label", ctypes.c_char * 32),
+    ("lines", ctypes.c_uint32),
+    ("fd", ctypes.c_int),
+  ]
+
+
+def disable_idle_gnss() -> None:
+  """Clear boot-firmware SPI14 high state on GPIO56 (GNSS_PWR_EN) when unclaimed."""
+  chips = sorted((SYS / "bus/platform/devices/f100000.pinctrl").glob("gpiochip*"))
+  if not chips:
+    return
+  req = _GpioHandleRequest()
+  req.lineoffsets[0] = _GNSS_PWR_EN_GPIO
+  req.flags = _GPIOHANDLE_REQUEST_OUTPUT
+  req.default_values[0] = 0
+  req.consumer_label = b"vamos-hardware"
+  req.lines = 1
+  try:
+    chip_fd = os.open(f"/dev/{chips[0].name}", os.O_RDWR)
+  except OSError:
+    return
+  try:
+    fcntl.ioctl(chip_fd, _GPIO_GET_LINEHANDLE_IOCTL, req)
+    os.close(int(req.fd))
+  except OSError:
+    pass
+  finally:
+    os.close(chip_fd)
 
 
 def reset_panda(bootloader: bool = False) -> None:
@@ -210,6 +248,7 @@ def initialize() -> None:
   (SYS / "devices/system/cpu/cpu6/power/pm_qos_resume_latency_us").write_text("100")
   set_gpu_clock()
   raise_thermal_limits()
+  disable_idle_gnss()
 
   # pgrep can return more than one SPI worker. Apply the policy to each PID.
   workers = subprocess.run(["pgrep", "-f", "spi0"], capture_output=True, text=True, check=False)
