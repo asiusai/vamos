@@ -24,9 +24,9 @@ Stacks invoke these VamOS helpers with `sudo -n`:
 
 | Command | Effect |
 | --- | --- |
-| `vamos-hardware initialize` | IRQ placement, kernel log write access, GPU clock, thermal limits. |
+| `vamos-hardware initialize` | IRQ placement, kernel log write access, GPU clock, thermal limits, external USB runtime PM. |
 | `vamos-hardware panda-reset [--bootloader]` | Reset the Panda (optionally into its ROM bootloader). |
-| `vamos-hardware power-save on\|off` | Offroad power save: CPUs 4-7, governors, idle latency, DSP and camera IRQs. |
+| `vamos-hardware power-save on\|off\|full` | Offroad power save (`on`), onroad performance (`off`, capped at 1.69 GHz), or uncapped build speed (`full`). |
 | `vamos-clock sync --source gps --unix-ms <ms> --sample-mono <s>` | GPS time. |
 | `vamos-update install /data/<path> --defer-activation`, `vamos-update activate` | Stage a signed VamOS image (18.18 or newer), then activate it. |
 | `vamos-local-video` | Local Wi-Fi hotspot lease (JSON on standard input). |

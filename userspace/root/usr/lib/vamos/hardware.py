@@ -225,6 +225,14 @@ def raise_thermal_limits() -> None:
         temp_path.write_text(str(trip_overrides[temp]))
 
 
+def enable_usb_runtime_pm() -> None:
+  """Let the idle external USB-C controller and PHYs runtime-suspend when unplugged."""
+  for device in ("a600000.usb", "88e3000.phy", "88e8000.phy"):
+    control = SYS / f"devices/platform/soc@0/{device}/power/control"
+    if control.exists():
+      _write(control, "auto")
+
+
 def initialize() -> None:
   kmsg = DEV / "kmsg"
   kmsg.chmod(kmsg.stat().st_mode | 0o222)
@@ -249,6 +257,7 @@ def initialize() -> None:
   set_gpu_clock()
   raise_thermal_limits()
   disable_idle_gnss()
+  enable_usb_runtime_pm()
 
   # pgrep can return more than one SPI worker. Apply the policy to each PID.
   workers = subprocess.run(["pgrep", "-f", "spi0"], capture_output=True, text=True, check=False)
@@ -264,19 +273,29 @@ def _write(path: Path, value: str) -> None:
     print(f"vamos-hardware: {path}: {error}", file=sys.stderr)
 
 
-def set_power_save(enabled: bool) -> None:
+def set_power_save(enabled: bool, *, full: bool = False) -> None:
   """Offroad power save of a program. On: CPUs 4-7 offline, ondemand governor on CPUs 0-3.
   Off: all CPUs online, performance governor capped at 1.69 GHz, shallow idle on CPU 0 (DSP reply
-  interrupt) and CPU 7 (models wait for the DSP), DSP and camera interrupts on their CPUs."""
+  interrupt) and CPU 7 (models wait for the DSP), DSP and camera interrupts on their CPUs.
+  Full: all CPUs online at hardware max frequency for offroad builds."""
   for cpu in range(4, 8):
     _write(SYS / f"devices/system/cpu/cpu{cpu}/online", "0" if enabled else "1")
   for policy in sorted((SYS / "devices/system/cpu/cpufreq").glob("policy*")):
     if enabled:
       if policy.name == "policy0":
         _write(policy / "scaling_governor", "ondemand")
+        _write(policy / "scaling_max_freq", "1689600")
     else:
       _write(policy / "scaling_governor", "performance")
-      _write(policy / "scaling_max_freq", "1689600")
+      max_freq = "1689600"
+      if full:
+        hw_max = policy / "cpuinfo_max_freq"
+        if hw_max.exists():
+          try:
+            max_freq = hw_max.read_text().strip()
+          except OSError:
+            pass
+      _write(policy / "scaling_max_freq", max_freq)
   # Deep idle states take 1.4-2.4 ms to exit and slow each model call. WFI exits within 100 us.
   for cpu in (0, 7):
     _write(SYS / f"devices/system/cpu/cpu{cpu}/power/pm_qos_resume_latency_us", "0" if enabled else "100")
@@ -295,7 +314,7 @@ def main() -> int:
   gpu = commands.add_parser("gpu-power-save")
   gpu.add_argument("state", choices=("on", "off"))
   power = commands.add_parser("power-save", help="offroad power save of a program")
-  power.add_argument("state", choices=("on", "off"))
+  power.add_argument("state", choices=("on", "off", "full"))
   args = parser.parse_args()
   if args.command == "initialize":
     initialize()
@@ -304,7 +323,7 @@ def main() -> int:
   elif args.command == "panda-wake":
     wake_panda()
   elif args.command == "power-save":
-    set_power_save(args.state == "on")
+    set_power_save(args.state == "on", full=args.state == "full")
   else:
     set_gpu_power_save(args.state == "on")
   return 0
