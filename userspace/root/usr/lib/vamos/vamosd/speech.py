@@ -5,11 +5,14 @@ itself (it owns the speaker while it runs); then the agent stays quiet. The spea
 """
 from __future__ import annotations
 
+import math
 import subprocess
 import threading
 import time
 import wave
 from pathlib import Path
+
+import numpy as np
 
 from vamos.vamosd.log import log
 from vamos.vamosd.pairing_confirmation import RUNTIME, read_announcement, read_confirmation
@@ -17,6 +20,31 @@ from vamos.vamosd.program import program
 
 SOUNDS = Path("/usr/share/vamos/sounds/pairing")
 OUTPUT = RUNTIME / "speech.wav"
+HPF_HZ = 800.0
+SPEECH_PEAK = 0.85
+
+
+def _highpass_pcm16(frames: bytes, sample_rate: int) -> bytes:
+  samples = np.frombuffer(frames, dtype="<i2").astype(np.float64) / 32768.0
+  n = len(samples)
+  if not n or sample_rate <= 0:
+    return frames
+  nfft = 1 << int(math.ceil(math.log2(n + 2048)))
+  w = 2.0 * np.pi * np.fft.rfftfreq(nfft)
+  z1 = np.exp(-1j * w)
+  z2 = z1 * z1
+  w0 = 2.0 * math.pi * HPF_HZ / sample_rate
+  cw, sw = math.cos(w0), math.sin(w0)
+  alpha = sw / math.sqrt(2.0)
+  a0 = 1.0 + alpha
+  b0, b1, b2 = (1.0 + cw) / (2.0 * a0), -(1.0 + cw) / a0, (1.0 + cw) / (2.0 * a0)
+  a1, a2 = -2.0 * cw / a0, (1.0 - alpha) / a0
+  h = (b0 + b1 * z1 + b2 * z2) / (1.0 + a1 * z1 + a2 * z2)
+  y = np.fft.irfft(np.fft.rfft(samples, n=nfft) * h, n=nfft)[:n]
+  peak = float(np.max(np.abs(y)))
+  if peak > SPEECH_PEAK:
+    y *= SPEECH_PEAK / peak
+  return np.clip(np.round(y * 32768.0), -32768, 32767).astype("<i2").tobytes()
 
 
 def clip_frames(name: str, root: Path = SOUNDS) -> tuple[bytes, tuple]:
@@ -30,10 +58,13 @@ def write_clip(names: list[str], path: Path = OUTPUT, root: Path = SOUNDS) -> No
     data, clip_params = clip_frames(name, root)
     frames.append(data)
     params = params or clip_params
+  combined = b"".join(frames)
+  if params and params.nchannels == 1 and params.sampwidth == 2:
+    combined = _highpass_pcm16(combined, params.framerate)
   temporary = path.with_suffix(".tmp")
   with wave.open(str(temporary), "wb") as output:
     output.setparams(params)
-    output.writeframes(b"".join(frames))
+    output.writeframes(combined)
   temporary.replace(path)
 
 
