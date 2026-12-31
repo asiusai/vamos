@@ -4,6 +4,7 @@
 exec 2>&1
 
 service_dir="$(dirname "$0")"
+trap 'kill $! 2>/dev/null; exit 0' TERM INT HUP
 
 # One-shot service. The marker controls the next runsv start only: runsv has
 # already selected the service as up, and restarts it each second after an
@@ -23,4 +24,4 @@ if [ -f /run/vamos-watchdog-ready ]; then
 else
   echo "vamos-boot-commit: boot health check failed"
 fi
-while true; do sleep 60; done
+while true; do sleep 60 & wait $!; done

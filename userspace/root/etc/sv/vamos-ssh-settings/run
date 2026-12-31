@@ -25,8 +25,10 @@ get_value > "$STATE_FILE"
 
 # Watch the directory, not the file: setting writes can replace or delete the
 # inode atomically, which would otherwise terminate the watcher.
+# Use pdeathsig so stopping this service tears down inotifywait and the reader
+# immediately instead of leaving orphan pipeline processes.
 WATCH_FILENAME=$(basename "$WATCH_FILE")
-exec inotifywait -m -e modify,create,delete,move "$WATCH_DIR" 2>/dev/null | while read -r dir event file; do
+setpriv --pdeathsig TERM inotifywait -m -e modify,create,delete,move "$WATCH_DIR" 2>/dev/null | while read -r dir event file; do
   if [ "$file" = "PhysicalPasswordLogin" ]; then
     /usr/bin/python3 /usr/lib/vamos/physical_login.py --reload
     continue

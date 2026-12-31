@@ -78,6 +78,7 @@ by subsystem. Original authors remain credited in patch headers and source.
 | 0123 | Guard `ufs_qcom_enable_lane_clks()` with `host->is_lane_clks_enabled` so UFS runtime resumes do not leak clock enable counts and block idle clock gating |
 | 0124 | Release `macro` and `dcodec` Q6PRM clocks during `lpass-{rx,tx,va}-macro` runtime suspend so ADSP enters idle sleep while keeping Panda MI2S and AUX audio working |
 | 0125 | Implement `qcom_pcie_remove()` and expose `qcom-pcie` bind/unbind so `vamos-ethernet` powers down the entire unused `pcie0` root complex, QMP PHY, clocks, GDSC, regulators, and RTL8111h (`PERST#`) when no Ethernet cable is attached |
+| 0126 | Lower CAMSS_7280 `vfe_bpl_align_pix` from 2048 to 128 (`1344 -> 1408` matching Venus NV12 stride) and add `VFE_SET_UV_OFFSET` ioctl on `camss-video` so VFE175 writes NV12 directly into VisionIPC buffers without per-frame CPU copy |
 
 Patches 0103-0116 come from the pinned
 [Armbian QCS6490 series](https://github.com/armbian/build/tree/c17c62a7c4cf435de60e650831274a9291ced2c2/patch/kernel/archive/qcs6490-7.3).

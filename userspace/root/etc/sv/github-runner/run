@@ -9,9 +9,12 @@ export LOGNAME=vamos
 # Match the limits granted to the login sessions of vamos in limits.conf.
 prlimit --rtprio=100:100 --nice=30:30 --pid $$
 
+trap 'kill $! 2>/dev/null; exit 0' TERM INT HUP
+
 while [ ! -x /data/github-runner/run.sh ] || [ ! -f /data/github-runner/.runner ]; do
   echo "github-runner: waiting for /data/github-runner configuration"
-  sleep 30
+  sleep 30 &
+  wait $!
 done
 
 cd /data/github-runner

@@ -1,0 +1,128 @@
+From: Asius <hello@asius.ai>
+Subject: [PATCH] media: camss: align CAMSS_7280 PIX stride to 128 bytes and allow custom NV12 UV offset
+
+CAMSS_7280 VFE175 PIX outputs NV12 frames consumed by the Qualcomm Venus
+encoder and VisionIPC. Venus requires 128-byte stride alignment
+(1408 for 1344x760, 2048 for 1928x1208) and a 32-row-aligned luma plane
+(768 scanlines for 760-row frames). Hardcoding 2048-byte stride alignment
+forced a full-frame CPU copy and separate DMA-BUF ring for 1344x760.
+
+Lower CAMSS_7280 PIX bytesperline alignment from 2048 to 128 bytes and
+add the optional VFE_SET_UV_OFFSET ioctl so userspace can place the UV
+plane at Venus's aligned offset for zero-copy VFE -> VisionIPC -> Venus
+capture while preserving default NV12 layout for existing callers.
+
+--- a/include/uapi/linux/qcom-camss-vfe.h
++++ b/include/uapi/linux/qcom-camss-vfe.h
+@@ -56,6 +56,7 @@
+ #define VFE_START		_IO(VFE_IOC_MAGIC, 7)
+ #define VFE_STOP		_IO(VFE_IOC_MAGIC, 8)
+ #define VFE_WAIT_SOF		_IO(VFE_IOC_MAGIC, 9)
++#define VFE_SET_UV_OFFSET	_IOW(VFE_IOC_MAGIC, 10, __u32)
+ 
+ /*
+  * Sensor register write interface used on sensor V4L2 subdev fds through
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -2102,8 +2102,8 @@ static int vfe_bpl_align_pix(struct vfe_device *vfe)
+ 
+ 	switch (vfe->camss->res->version) {
+ 	case CAMSS_7280:
+-		/* The VFE170 NV12 path shares buffers with Venus. */
+-		ret = 2048;
++		/* Match Venus NV12 128-byte stride alignment (1408 @ 1344px, 2048 @ 1928px). */
++		ret = 128;
+ 		break;
+ 	case CAMSS_2290:
+ 		/* The alignment/bpl depends solely on the pixel format and is
+--- a/drivers/media/platform/qcom/camss/camss-video.h
++++ b/drivers/media/platform/qcom/camss/camss-video.h
+@@ -48,6 +48,7 @@ struct camss_video {
+ 	unsigned int line_based;
+ 	const struct camss_format_info *formats;
+ 	unsigned int nformats;
++	u32 uv_offset;
+ };
+ 
+ int msm_video_register(struct camss_video *video, struct v4l2_device *v4l2_dev,
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -168,10 +168,20 @@ static int video_buf_init(struct vb2_buffer *vb)
+ 	if (format->pixelformat == V4L2_PIX_FMT_NV12 ||
+ 			format->pixelformat == V4L2_PIX_FMT_NV21 ||
+ 			format->pixelformat == V4L2_PIX_FMT_NV16 ||
+-			format->pixelformat == V4L2_PIX_FMT_NV61)
+-		buffer->addr[1] = buffer->addr[0] +
+-				format->plane_fmt[0].bytesperline *
+-				format->height;
++			format->pixelformat == V4L2_PIX_FMT_NV61) {
++		u32 stride = format->plane_fmt[0].bytesperline;
++		u32 min_off = stride * format->height;
++		u32 uv_off = video->uv_offset ? video->uv_offset : min_off;
++		u32 uv_height = (format->pixelformat == V4L2_PIX_FMT_NV12 ||
++				 format->pixelformat == V4L2_PIX_FMT_NV21) ?
++				format->height / 2 : format->height;
++
++		if (uv_off < min_off ||
++		    uv_off + stride * uv_height > vb2_plane_size(vb, 0))
++			return -EINVAL;
++
++		buffer->addr[1] = buffer->addr[0] + uv_off;
++	}
+ 
+ 	if (video->line_based &&
+ 	    (format->pixelformat == V4L2_PIX_FMT_NV12 ||
+@@ -574,6 +584,7 @@ static int video_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
+ 		return ret;
+ 
+ 	video->active_fmt = *f;
++	video->uv_offset = 0;
+ 
+ 	return 0;
+ }
+@@ -634,6 +645,19 @@ static long camss_video_vidioc_default(struct file *file, void *fh,
+ 		return ops->stop ? ops->stop(vfe, line) : -ENOTTY;
+ 	case VFE_WAIT_SOF:
+ 		return ops->wait_sof ? ops->wait_sof(vfe, line) : -ENOTTY;
++	case VFE_SET_UV_OFFSET: {
++		u32 offset = *(const u32 *)arg;
++		const struct v4l2_pix_format_mplane *pix =
++			&video->active_fmt.fmt.pix_mp;
++		u32 min_off = pix->plane_fmt[0].bytesperline * pix->height;
++
++		if (vb2_is_busy(&video->vb2_q))
++			return -EBUSY;
++		if (offset && (offset < min_off || !IS_ALIGNED(offset, 16)))
++			return -EINVAL;
++		video->uv_offset = offset;
++		return 0;
++	}
+ 	default:
+ 		return -ENOTTY;
+ 	}
+@@ -668,12 +691,24 @@ static const struct v4l2_ioctl_ops msm_vid_ioctl_ops = {
+ /* -----------------------------------------------------------------------------
+  * V4L2 file operations
+  */
++static int camss_video_release(struct file *file)
++{
++	struct camss_video *video = video_drvdata(file);
++	int ret = vb2_fop_release(file);
++
++	mutex_lock(&video->lock);
++	if (!vb2_is_busy(&video->vb2_q))
++		video->uv_offset = 0;
++	mutex_unlock(&video->lock);
++
++	return ret;
++}
+ 
+ static const struct v4l2_file_operations msm_vid_fops = {
+ 	.owner          = THIS_MODULE,
+ 	.unlocked_ioctl = video_ioctl2,
+ 	.open           = v4l2_fh_open,
+-	.release        = vb2_fop_release,
++	.release        = camss_video_release,
+ 	.poll           = vb2_fop_poll,
+ 	.mmap		= vb2_fop_mmap,
+ 	.read		= vb2_fop_read,

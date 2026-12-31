@@ -6,6 +6,7 @@ exec 2>&1
 service_dir="$(dirname "$0")"
 reboot_marker=/run/vamos-hypervisor-reboot-required
 firmware_lock=/run/lock/vamos-boot-firmware.lock
+trap 'kill $! 2>/dev/null; exit 0' TERM INT HUP
 
 # When EL2 is already active and no reboot was requested, finish as a one-shot
 # instead of keeping a permanent sleep loop running.
@@ -16,11 +17,13 @@ if [ ! -e "$reboot_marker" ] && [ -e /dev/kvm ]; then
 fi
 
 while [ ! -e "$reboot_marker" ]; do
-  sleep 60
+  sleep 60 &
+  wait $!
 done
 
 while [ -e /run/vamos-trial-boot ] || [ ! -e /run/vamos-stage1-ready ]; do
-  sleep 1
+  sleep 1 &
+  wait $!
 done
 
 mkdir -p "$(dirname "$firmware_lock")"
@@ -30,4 +33,4 @@ flock 9
 echo "vamos-hypervisor-reboot: rebooting to apply the EL2 override"
 sync
 reboot
-while true; do sleep 60; done
+while true; do sleep 60 & wait $!; done

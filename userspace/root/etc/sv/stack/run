@@ -23,7 +23,9 @@ kill_stack() {
 
 kill_stack
 
+sleep_pid=""
 cleanup() {
+  [ -n "$sleep_pid" ] && kill "$sleep_pid" 2>/dev/null || true
   kill_stack
   exit 0
 }
@@ -72,7 +74,9 @@ if [ ! -x "$LAUNCH" ] || [ -d "$LAUNCH" ]; then
     autolink_launch
     [ -x "$LAUNCH" ] && [ ! -d "$LAUNCH" ] && break
     sleep 2 &
-    wait $!
+    sleep_pid=$!
+    wait "$sleep_pid"
+    sleep_pid=""
   done
 fi
 
@@ -126,5 +130,7 @@ done
 # kill the tmux command that it just started.
 while true; do
   sleep 3600 &
-  wait $!
+  sleep_pid=$!
+  wait "$sleep_pid"
+  sleep_pid=""
 done

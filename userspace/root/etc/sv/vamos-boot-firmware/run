@@ -4,6 +4,8 @@
 # the busy lock (/run/vamos/vamosd/busy).
 exec 2>&1
 
+trap 'kill $! 2>/dev/null; exit 0' TERM INT HUP
+
 service_dir="$(dirname "$0")"
 reboot_marker=/run/vamos-hypervisor-reboot-required
 
@@ -20,7 +22,8 @@ finished() {
 # A trial boot commits first. The firmware serves both OS slots.
 while [ ! -e /run/vamos-boot-healthy ]; do
   [ ! -e "$reboot_marker" ] || finished
-  sleep 5
+  sleep 5 &
+  wait $!
 done
 
 # Steady-state fast path: skip starting Python + cryptography when this exact
@@ -56,12 +59,14 @@ while true; do
           ;;
       esac
       [ ! -e "$reboot_marker" ] || finished
-      sleep 60
+      sleep 60 &
+      wait $!
       ;;
     *)
       attempt=$((attempt + 1))
       [ "$attempt" -lt 3 ] || finished
-      sleep 600
+      sleep 600 &
+      wait $!
       ;;
   esac
 done

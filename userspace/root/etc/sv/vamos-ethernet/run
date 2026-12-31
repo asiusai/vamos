@@ -6,8 +6,10 @@
 exec 2>&1
 
 service_dir="$(dirname "$0")"
+trap 'kill $! 2>/dev/null; exit 0' TERM INT HUP
 
-sleep 30
+sleep 30 &
+wait $!
 for net in /sys/class/net/*; do
   [ "$(basename "$(readlink "$net/device/driver" 2>/dev/null)")" = r8169 ] || continue
   if [ "$(cat "$net/carrier" 2>/dev/null)" = 1 ]; then
