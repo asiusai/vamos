@@ -77,6 +77,7 @@ by subsystem. Original authors remain credited in patch headers and source.
 | 0122 | Reload GENI UART firmware when boot firmware preloaded another protocol on the serial engine, and restore SE resources and pinctrl after firmware loading |
 | 0123 | Guard `ufs_qcom_enable_lane_clks()` with `host->is_lane_clks_enabled` so UFS runtime resumes do not leak clock enable counts and block idle clock gating |
 | 0124 | Release `macro` and `dcodec` Q6PRM clocks during `lpass-{rx,tx,va}-macro` runtime suspend so ADSP enters idle sleep while keeping Panda MI2S and AUX audio working |
+| 0125 | Implement `qcom_pcie_remove()` and expose `qcom-pcie` bind/unbind so `vamos-ethernet` powers down the entire unused `pcie0` root complex, QMP PHY, clocks, GDSC, regulators, and RTL8111h (`PERST#`) when no Ethernet cable is attached |
 
 Patches 0103-0116 come from the pinned
 [Armbian QCS6490 series](https://github.com/armbian/build/tree/c17c62a7c4cf435de60e650831274a9291ced2c2/patch/kernel/archive/qcs6490-7.3).

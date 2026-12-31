@@ -1,0 +1,66 @@
+From: Asius <dev@asius.ai>
+Subject: [PATCH] PCI: qcom: implement remove() to allow unbinding unused root complexes
+
+On Asius v0 (Radxa Dragon Q6A), Ethernet sits behind pcie0 (1c00000.pcie)
+and is only used on bench units. Removing the r8169 PCI endpoint leaves
+the root complex, QMP PHY (vreg_l6b_1p2 and vreg_l10c_0p88), 16 PCIe
+clocks, gcc_pcie_0_gdsc, and PERST# powered on continuously.
+
+Implement qcom_pcie_remove() and expose bind/unbind so userspace can
+cleanly tear down pcie0, assert PERST#, power off the PHY and regulators,
+gate all clocks, and release gcc_pcie_0_gdsc when no Ethernet cable is
+connected.
+
+---
+diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+index d62cf302de2b..7ab36819a03c 100644
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -2193,6 +2193,36 @@ static int qcom_pcie_probe(struct platform_device *pdev)
+ 	return ret;
+ }
+ 
++static void qcom_pcie_remove(struct platform_device *pdev)
++{
++	struct qcom_pcie_perst *perst, *tmp_perst;
++	struct qcom_pcie_port *port, *tmp_port;
++	struct device *dev = &pdev->dev;
++	struct qcom_pcie *pcie = platform_get_drvdata(pdev);
++
++	if (!pcie)
++		return;
++
++	debugfs_remove_recursive(pcie->debugfs);
++	dw_pcie_host_deinit(&pcie->pci->pp);
++	pci_pwrctrl_destroy_devices(dev);
++
++	list_for_each_entry_safe(port, tmp_port, &pcie->ports, list) {
++		list_for_each_entry_safe(perst, tmp_perst, &port->perst, list)
++			list_del(&perst->list);
++		phy_exit(port->phy);
++		list_del(&port->list);
++	}
++
++	icc_disable(pcie->icc_mem);
++	icc_disable(pcie->icc_cpu);
++	if (pcie->use_pm_opp)
++		dev_pm_opp_set_opp(dev, NULL);
++
++	pm_runtime_put_sync(dev);
++	pm_runtime_disable(dev);
++}
++
+ static int qcom_pcie_suspend_noirq(struct device *dev)
+ {
+ 	struct qcom_pcie *pcie;
+@@ -2367,9 +2397,9 @@ static const struct dev_pm_ops qcom_pcie_pm_ops = {
+ 
+ static struct platform_driver qcom_pcie_driver = {
+ 	.probe = qcom_pcie_probe,
++	.remove = qcom_pcie_remove,
+ 	.driver = {
+ 		.name = "qcom-pcie",
+-		.suppress_bind_attrs = true,
+ 		.of_match_table = qcom_pcie_match,
+ 		.pm = &qcom_pcie_pm_ops,
+ 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,

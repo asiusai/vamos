@@ -1,19 +1,24 @@
 #!/bin/sh
-# Ethernet takes about 0.1 W, and only bench devices use it. Turn it off when no
-# cable is connected 30 s after the start. It returns at the next start.
-# Remove the device: PCI runtime suspend (power/control auto) freezes the Dragon.
+# Ethernet is only used on bench devices. Turn off the entire PCIe0 root
+# complex, QMP PHY, clocks, GDSC, and Ethernet chip (PERST#) when no cable is
+# connected 30 s after start. It returns at the next start.
+# Do not use PCI runtime suspend (power/control auto): it freezes the Dragon.
 exec 2>&1
 
 service_dir="$(dirname "$0")"
 
 sleep 30
 for net in /sys/class/net/*; do
-  [ "$(basename "$(readlink "$net/device/driver")")" = r8169 ] || continue
+  [ "$(basename "$(readlink "$net/device/driver" 2>/dev/null)")" = r8169 ] || continue
   if [ "$(cat "$net/carrier" 2>/dev/null)" = 1 ]; then
     echo "vamos-ethernet: cable connected on ${net##*/}"
   else
-    echo "vamos-ethernet: no cable on ${net##*/}, turning it off"
-    echo 1 > "$net/device/remove"
+    echo "vamos-ethernet: no cable on ${net##*/}, turning off pcie0"
+    if [ -e /sys/bus/platform/drivers/qcom-pcie/1c00000.pcie ]; then
+      echo 1c00000.pcie > /sys/bus/platform/drivers/qcom-pcie/unbind
+    else
+      echo 1 > "$net/device/remove"
+    fi
   fi
 done
 
