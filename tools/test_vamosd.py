@@ -1712,20 +1712,46 @@ class VamOSDOptimizationsAndModulesTest(unittest.TestCase):
   def test_network_state_single_device_status_detects_ethernet(self):
     from vamos.vamosd import network
     status_calls = 0
+    active_calls = 0
 
     def nmcli(args, sensitive=False, input_text=None):
-      nonlocal status_calls
+      nonlocal status_calls, active_calls
       if args[-2:] == ["device", "status"]:
         status_calls += 1
         return "wlan0:wifi:disconnected:--\neth0:ethernet:connected:Wired connection 1\n"
+      if args[-3:] == ["connection", "show", "--active"]:
+        active_calls += 1
       return ""
 
     with mock.patch.object(network, "_nmcli", nmcli), \
          mock.patch.object(network, "_local_ips", return_value=[{"interface": "eth0", "address": "192.168.88.82"}]):
       state = network.getNetworkState()
     self.assertEqual(status_calls, 1)
+    self.assertEqual(active_calls, 0)
     self.assertEqual(state["networkType"], "ethernet")
     self.assertEqual(state["localIp"], "192.168.88.82")
+
+  def test_netlink_watcher_wakes_only_while_waiting_for_network(self):
+    s_watch, s_send = socket.socketpair()
+    relayd._wake_event.clear()
+    relayd._waiting_for_network.clear()
+    watcher = threading.Thread(target=relayd._watch_network_routes, args=(s_watch, 0.02), daemon=True)
+    watcher.start()
+    try:
+      # While connected (_waiting_for_network clear), route events must not wake backoff.
+      s_send.send(b"route1")
+      time.sleep(0.06)
+      self.assertFalse(relayd._wake_event.is_set())
+      # While sleeping in offline backoff, burst route events coalesce and wake _wake_event promptly.
+      relayd._waiting_for_network.set()
+      s_send.send(b"addr")
+      s_send.send(b"route")
+      self.assertTrue(relayd._wake_event.wait(0.5))
+    finally:
+      relayd._waiting_for_network.clear()
+      relayd._wake_event.clear()
+      s_send.close()
+      watcher.join(1.0)
 
   def test_bluetooth_wire_and_status_stream_roundtrip(self):
     from vamos.vamosd import bluetooth_wire

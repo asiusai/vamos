@@ -202,7 +202,14 @@ def _start_network_operation(action: str, ssid: str, callback: Callable[[], None
   threading.Thread(target=worker, daemon=True, name=f"network-{action}").start()
 
 
-def _active_wifi_connection() -> str:
+def _active_wifi_connection(status_output: str | None = None) -> str:
+  if status_output is not None:
+    for line in status_output.splitlines():
+      fields = _nmcli_fields(line)
+      if len(fields) >= 4 and fields[0] == "wlan0" and fields[1] == "wifi" and fields[2].startswith("connected"):
+        conn = fields[3]
+        return "" if conn.lower() in ("", "--", "none") else conn
+    return ""
   output = _nmcli(["-t", "--escape", "yes", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active"])
   for line in output.splitlines():
     fields = _nmcli_fields(line)
@@ -267,12 +274,12 @@ def _nmcli_wifi_state(networks: list[dict[str, str | int | bool]], status_output
 METERED = {"default": "unknown", "metered": "yes", "unmetered": "no"}
 
 
-def _connection_metered() -> str:
+def _connection_metered(connection: str | None = None) -> str:
   """The metered setting of the active Wi-Fi connection: "metered", "unmetered", or "default" (NetworkManager decides)."""
-  connection = _active_wifi_connection()
-  if not connection:
+  active = _active_wifi_connection() if connection is None else connection
+  if not active:
     return "default"
-  value = _nmcli(["-t", "--escape", "yes", "-g", "connection.metered", "connection", "show", connection]).strip().lower()
+  value = _nmcli(["-t", "--escape", "yes", "-g", "connection.metered", "connection", "show", active]).strip().lower()
   return {"yes": "metered", "no": "unmetered"}.get(value, "default")
 
 
@@ -303,7 +310,7 @@ def getNetworkState(scan: bool = False) -> dict:
   _last_network_type = network_type
   return {
     "networkType": network_type,
-    "metered": _connection_metered(),
+    "metered": _connection_metered(_active_wifi_connection(device_status)) if network_type == "wifi" else "default",
     "wifi": wifi_state,
     "networks": networks,
     "operation": _network_operation_snapshot(),

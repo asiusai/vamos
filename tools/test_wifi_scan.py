@@ -56,10 +56,21 @@ class StepTest(unittest.TestCase):
 
   def test_boot_scans_known_channels_first_then_alternates(self):
     scanner, supplicant, _ = self.scanner(known=[5745, 2437, 5260])  # radar channel dropped
-    # known channels every 2 s, everything every 8 s
-    self.assertEqual(self.scans(scanner, supplicant, [0, 0.5, 1, 2, 3, 4, 5, 6, 8.5, 9]),
-                     ['known', 'full', None, None, 'known', None, 'known', None, 'full', None])
+    # At boot, scan the most recent known channel first, then remaining known channels, then full.
+    # Afterward: known channels every 2 s, everything every 8 s.
+    called = []
+    for now in [0, 0.1, 0.5, 1, 2, 3, 4, 5, 6, 8.5, 9]:
+      supplicant.scan.reset_mock()
+      scanner.step(True, False, now)
+      called.append(None if not supplicant.scan.called else supplicant.scan.call_args.args[0])
+    self.assertEqual(called, [[5745], [2437], scan.CHANNELS, None, None, [5745, 2437], None, [5745, 2437], None, scan.CHANNELS, None])
     self.assertEqual(scanner.known, [5745, 2437])
+
+  def test_fresh_interface_scans_without_state_or_flush_roundtrips(self):
+    scanner, supplicant, _ = self.scanner(known=[2462, 5805])
+    self.assertEqual(scanner.step(True, False, 0, fresh_interface=True), 0.0)
+    supplicant.flush.assert_not_called()
+    supplicant.scan.assert_called_once_with([2462])
 
   def test_stale_networks_are_dropped_before_each_scan(self):
     scanner, supplicant, _ = self.scanner(known=[2462])

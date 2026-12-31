@@ -21,6 +21,7 @@ class StatusStream:
   def __init__(self, owner, now=time.monotonic):
     self.owner, self.now = owner, now
     self.key = secrets.token_bytes(32)
+    self._cipher = AESGCM(self.key)
     self.epoch = b64(secrets.token_bytes(16))
     self.created = now()
     self.counter = self.bytes_used = 0
@@ -46,4 +47,4 @@ class StatusStream:
     self.bytes_used += len(body)
     self.revision = revision
     header = {'v': STATUS_PROTOCOL, 'type': 'status', 'from': self.owner, 'epoch': self.epoch, 'n': self.counter}
-    return {**header, 'ciphertext': b64(AESGCM(self.key).encrypt(message_nonce(self.counter), body, canonical(header)))}
+    return {**header, 'ciphertext': b64(self._cipher.encrypt(message_nonce(self.counter), body, canonical(header)))}

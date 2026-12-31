@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import json
 import os
 import random
+import select
 import socket
 import ssl
 import sys
@@ -65,6 +66,14 @@ def _stored_permissions(app: dict) -> dict[str, bool]:
 
 
 _wake_event = threading.Event()
+_waiting_for_network = threading.Event()
+_netlink_started = False
+_netlink_lock = threading.Lock()
+_RTMGRP_IPV4_IFADDR = 0x10
+_RTMGRP_IPV4_ROUTE = 0x40
+_RTMGRP_IPV6_ROUTE = 0x400
+_NETLINK_ROUTE_GROUPS = _RTMGRP_IPV4_IFADDR | _RTMGRP_IPV4_ROUTE | _RTMGRP_IPV6_ROUTE
+NETLINK_DEBOUNCE_S = 0.25
 
 
 def wake() -> None:
@@ -73,6 +82,44 @@ def wake() -> None:
   relay = sys.modules.get("vamos.vamosd.relay")
   if relay is not None:
     relay.notify_host_change()
+
+
+def _watch_network_routes(sock: socket.socket, debounce_s: float = NETLINK_DEBOUNCE_S) -> None:
+  """Wake relay backoff sleep as soon as the kernel adds an IP address or route (zero CPU while idle)."""
+  try:
+    while True:
+      data = sock.recv(4096)
+      if not data:
+        break
+      # Drain burst messages from DHCP/NetworkManager and give resolvconf a moment to flush /etc/resolv.conf.
+      while select.select([sock], [], [], debounce_s)[0]:
+        if not sock.recv(4096):
+          return
+      if _waiting_for_network.is_set():
+        _wake_event.set()
+  except OSError:
+    pass
+  finally:
+    try:
+      sock.close()
+    except OSError:
+      pass
+
+
+def _start_netlink_watcher() -> None:
+  global _netlink_started
+  if not (hasattr(socket, "AF_NETLINK") and hasattr(socket, "NETLINK_ROUTE")):
+    return
+  with _netlink_lock:
+    if _netlink_started:
+      return
+    try:
+      sock = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
+      sock.bind((0, _NETLINK_ROUTE_GROUPS))
+    except OSError:
+      return
+    _netlink_started = True
+  threading.Thread(target=_watch_network_routes, args=(sock,), daemon=True, name="relay-netlink").start()
 
 
 def backoff(retries: int, *, long: bool = False) -> float:
@@ -353,6 +400,7 @@ def verify_pair_token(token: str | None, recipient: str) -> tuple[dict[str, bool
 def run() -> None:
   from vamos.vamosd import relay
 
+  _start_netlink_watcher()
   params = Settings()
   dongle_id = get_device_identity()
   tls = ssl.create_default_context()
@@ -401,5 +449,10 @@ def run() -> None:
       if ws is not None:
         ws.close()
 
-    if _wake_event.wait(backoff(conn_retries, long=unregistered)):
-      conn_retries = 0
+    if not unregistered:
+      _waiting_for_network.set()
+    try:
+      if _wake_event.wait(backoff(conn_retries, long=unregistered)):
+        conn_retries = 0
+    finally:
+      _waiting_for_network.clear()

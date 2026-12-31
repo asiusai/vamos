@@ -123,11 +123,30 @@ class Supplicant:
   """wpa_supplicant's D-Bus interface for wlan0."""
 
   def __init__(self):
-    from jeepney import DBusAddress
+    from jeepney import DBusAddress, MatchRule
     from jeepney.io.blocking import open_dbus_connection
     self.bus = open_dbus_connection(bus='SYSTEM')
     self.root = DBusAddress('/fi/w1/wpa_supplicant1', bus_name='fi.w1.wpa_supplicant1', interface='fi.w1.wpa_supplicant1')
     self.path = None
+    rule = MatchRule(type='signal', interface='fi.w1.wpa_supplicant1', member='InterfaceAdded')
+    self.bus.bus_proxy.AddMatch(rule)
+    self._iface_filter = self.bus.filter(rule, bufsize=8)
+    self._iface_queue = self._iface_filter.queue
+
+  def wait_interface(self, timeout: float) -> bool:
+    """Wait on D-Bus InterfaceAdded so boot scanning starts before NetworkManager's full scan."""
+    deadline = time.monotonic() + timeout
+    while True:
+      remaining = deadline - time.monotonic()
+      if remaining <= 0:
+        return False
+      try:
+        msg = self.bus.recv_until_filtered(self._iface_queue, timeout=remaining)
+      except TimeoutError:
+        return False
+      if len(msg.body) >= 2 and isinstance(msg.body[1], dict) and msg.body[1].get('Ifname') == ('s', INTERFACE):
+        self.path = msg.body[0]
+        return True
 
   def call(self, msg):
     from jeepney import MessageType
@@ -171,6 +190,8 @@ class Scanner:
     self.bss = None
     self.attention_until = now + ATTENTION
     self.last_known = self.last_full = -1e9
+    self.boot_split = len(self.known) > 1
+    self.boot_rest = False
     self.phone, self.phone_checked = False, -1e9
 
   def fast(self, now: float) -> bool:
@@ -179,43 +200,55 @@ class Scanner:
     return now < self.attention_until or self.phone
 
   def channels(self, now: float):
-    """The channels to scan now, or None. The known channels go first, also at boot."""
+    """The channels to scan now, or None. The most recent known channel goes first at boot."""
     if not self.fast(now):
       return self.known if self.known and now - self.last_known >= SLOW_KNOWN else None
+    if self.boot_split:
+      return self.known[:1]
+    if self.boot_rest:
+      return self.known[1:]
     known_due = bool(self.known) and now - self.last_known >= FAST_KNOWN
     full_due = now - self.last_full >= FAST_FULL
     if known_due and (not full_due or self.last_known <= self.last_full):
       return self.known
     return CHANNELS if full_due else None
 
-  def step(self, profile: bool, hotspot: bool, now: float) -> float:
+  def step(self, profile: bool, hotspot: bool, now: float, *, fresh_interface: bool = False) -> float:
     """Scan once if needed. Returns the seconds to wait before the next step."""
     supplicant = self.supplicant
-    link = self.link()
+    link = '0' if fresh_interface else self.link()
     if link is None:
       return WAIT_INTERFACE if now < self.started + BOOT_WAIT else CHECK  # wlan0 appears about 5 s after boot
     try:
       if link == '1':
+        self.boot_split = self.boot_rest = False
         if self.bss is None and supplicant.get('State') == 'completed':  # once per connection
           self.bss = supplicant.get('CurrentBSS')
           self.known = remember(self.known, supplicant.frequency(self.bss), self.known_path)
         return CONNECTED_CHECK
       if self.bss is not None:
         self.bss, self.attention_until = None, now + ATTENTION  # the station lost its network
-      state = supplicant.get('State') if profile and not hotspot else ''
+      state = 'disconnected' if fresh_interface else (supplicant.get('State') if profile and not hotspot else '')
       if not should_scan(state, profile, hotspot):
         return CHECK if state in IDLE_STATES or hotspot else CONNECTED_CHECK
       channels = self.channels(now)
       if channels is None:
         return CHECK
-      supplicant.flush(STALE)
+      if not fresh_interface:
+        supplicant.flush(STALE)
       supplicant.scan(channels)
-      if channels is CHANNELS:
-        self.last_full = now
-      self.last_known = now  # a full scan covers the known channels too
+      if self.boot_split:
+        self.boot_split = False
+        self.boot_rest = True
+      else:
+        if self.boot_rest:
+          self.boot_rest = False
+        if channels is CHANNELS:
+          self.last_full = now
+        self.last_known = now  # a full scan covers the known channels too
       deadline = time.monotonic() + SCAN_TIMEOUT
       while supplicant.get('Scanning') and time.monotonic() < deadline:
-        time.sleep(0.1)
+        time.sleep(0.05)
       return 0.0
     except Exception as error:  # noqa: BLE001 - wpa_supplicant restarts, or rejects a scan while it connects
       supplicant.path = None
@@ -225,13 +258,20 @@ class Scanner:
 
 
 def run():
-  scanner = Scanner(Supplicant(), now=time.monotonic())
-  profile, checked = False, -PROFILE_CHECK
+  supplicant = Supplicant()
+  scanner = Scanner(supplicant, now=time.monotonic())
+  profile, checked = saved_wifi_profile(), time.monotonic()
+  fresh_interface = False
   while True:
     now = time.monotonic()
-    if carrier() != '1' and now - checked >= PROFILE_CHECK:
+    if not fresh_interface and carrier() != '1' and now - checked >= PROFILE_CHECK:
       profile, checked = saved_wifi_profile(), now
-    time.sleep(scanner.step(profile, os.path.exists(f'/sys/class/net/{AP_INTERFACE}'), now))
+    wait = scanner.step(profile, os.path.exists(f'/sys/class/net/{AP_INTERFACE}'), now, fresh_interface=fresh_interface)
+    fresh_interface = False
+    if wait == WAIT_INTERFACE and supplicant.path is None:
+      fresh_interface = supplicant.wait_interface(1.0)
+    elif wait > 0:
+      time.sleep(wait)
 
 
 if __name__ == '__main__':

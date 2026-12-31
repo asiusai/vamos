@@ -71,36 +71,76 @@ _permissions_param = dict_of(one_of(*PERMISSION_KEYS), boolean)
 clock_challenges = ClockChallenges()
 
 
-def os_version() -> str:
+_os_version_cache: tuple[str, tuple[int, int, int], str] | None = None
+_boot_id_cache: tuple[str, str] | None = None
+_os_update_cache: tuple[str, tuple[int, int, int], dict[str, Any] | None] | None = None
+
+
+def _file_version(path: Path) -> tuple[int, int, int] | None:
   try:
-    return OS_VERSION_FILE.read_text().strip()
+    st = path.stat()
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+  except OSError:
+    return None
+
+
+def os_version() -> str:
+  global _os_version_cache
+  key = str(OS_VERSION_FILE)
+  ver = _file_version(OS_VERSION_FILE)
+  if ver is None:
+    return ""
+  if _os_version_cache is not None and _os_version_cache[0] == key and _os_version_cache[1] == ver:
+    return _os_version_cache[2]
+  try:
+    val = OS_VERSION_FILE.read_text().strip()
   except OSError:
     return ""
+  _os_version_cache = (key, ver, val)
+  return val
 
 
 def boot_id() -> str:
+  global _boot_id_cache
+  key = str(BOOT_ID_FILE)
+  if _boot_id_cache is not None and _boot_id_cache[0] == key:
+    return _boot_id_cache[1]
   try:
-    return BOOT_ID_FILE.read_text().strip()
+    val = BOOT_ID_FILE.read_text().strip()
   except OSError:
     return ""
+  if val:
+    _boot_id_cache = (key, val)
+  return val
 
 
 def os_update_state() -> dict[str, Any] | None:
   """The vamos-update install state: {state, phase, progress, version, error}, or None before the first install."""
+  global _os_update_cache
+  key = str(OS_UPDATE_STATE_FILE)
+  ver = _file_version(OS_UPDATE_STATE_FILE)
+  if ver is None:
+    return None
+  if _os_update_cache is not None and _os_update_cache[0] == key and _os_update_cache[1] == ver:
+    cached = _os_update_cache[2]
+    return dict(cached) if cached is not None else None
   try:
     value = json.loads(OS_UPDATE_STATE_FILE.read_text(encoding="utf-8"))
   except (OSError, ValueError):
     return None
   if not isinstance(value, dict) or not isinstance(value.get("state"), str):
+    _os_update_cache = (key, ver, None)
     return None
   progress = value.get("progress")
-  return {
+  parsed = {
     "state": value["state"],
     "phase": str(value["phase"]) if isinstance(value.get("phase"), str) else None,
     "progress": progress if isinstance(progress, (int, float)) and not isinstance(progress, bool) else None,
     "version": str(value["version"]) if isinstance(value.get("version"), str) else None,
     "error": str(value["error"])[-4096:] if value.get("error") else None,
   }
+  _os_update_cache = (key, ver, parsed)
+  return dict(parsed)
 
 
 # Agent methods

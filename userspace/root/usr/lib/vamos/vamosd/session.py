@@ -5,7 +5,7 @@ import json
 import secrets
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from cryptography.hazmat.primitives import hashes
 from vamos.vamosd import xwing
@@ -58,6 +58,12 @@ class Channel:
   rx: int = 0
   started: float = -1
   bytes_used: int = 0
+  send_cipher: AESGCM = field(init=False, repr=False)
+  receive_cipher: AESGCM = field(init=False, repr=False)
+
+  def __post_init__(self):
+    self.send_cipher = AESGCM(self.send)
+    self.receive_cipher = AESGCM(self.receive)
 
 
 class SecureSession:
@@ -147,14 +153,15 @@ class SecureSession:
         raise ValueError('Session is not ready')
       if expected_sid is not None and channel.sid != expected_sid:
         raise ValueError('Session changed before delivery')
-      size = len(text.encode())
+      payload = text.encode()
+      size = len(payload)
       if not self.usable(channel, size):
         raise ValueError('Session key usage limit reached')
       channel.bytes_used += size
       channel.created = self.now()
       channel.tx += 1
       header = {'v': SESSION_PROTOCOL, 'type': 'data', 'from': self.public_key, 'to': peer, 'transport': self.transport, 'sid': channel.sid, 'n': channel.tx}
-      return {**header, 'ciphertext': b64(AESGCM(channel.send).encrypt(message_nonce(channel.tx), text.encode(), canonical(header)))}
+      return {**header, 'ciphertext': b64(channel.send_cipher.encrypt(message_nonce(channel.tx), payload, canonical(header)))}
 
   def receive(self, message):
     with self.lock:
@@ -174,10 +181,11 @@ class SecureSession:
         if channel is None or channel.peer != peer or counter <= channel.rx or not self.usable(channel):
           raise ValueError('Replayed or unknown session')
         header = {key: message[key] for key in ('v', 'type', 'from', 'to', 'transport', 'sid', 'n')}
-        text = AESGCM(channel.receive).decrypt(message_nonce(counter), unb64(message['ciphertext']), canonical(header)).decode()
-        if not self.usable(channel, len(text.encode())):
+        raw = channel.receive_cipher.decrypt(message_nonce(counter), unb64(message['ciphertext']), canonical(header))
+        text = raw.decode()
+        if not self.usable(channel, len(raw)):
           raise ValueError('Session key usage limit reached')
-        channel.bytes_used += len(text.encode())
+        channel.bytes_used += len(raw)
         channel.rx = counter
         self.activate(channel)
         self.candidates = {sid: candidate for sid, candidate in self.candidates.items() if candidate.peer != peer}

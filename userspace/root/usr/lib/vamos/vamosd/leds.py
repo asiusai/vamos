@@ -80,17 +80,29 @@ class CameraLedBoard:
   next_retry: float = 0.
   channel_maxima: tuple[int, ...] = ()
   last_scaled: list[int] | None = None
+  _paths_root: Path | None = field(default=None, init=False, repr=False)
+  _channel_paths: tuple[Path, ...] = field(default=(), init=False, repr=False)
+  _brightness_paths: tuple[Path, ...] = field(default=(), init=False, repr=False)
+
+  def _ensure_paths(self) -> None:
+    if self._paths_root != CAM_LED_SYSFS_ROOT:
+      self._paths_root = CAM_LED_SYSFS_ROOT
+      self._channel_paths = tuple(CAM_LED_SYSFS_ROOT / f"asius:cam{self.camera_num}:{color}:{package}" for color, package in CAM_LED_CHANNELS)
+      self._brightness_paths = tuple(path / "brightness" for path in self._channel_paths)
 
   @property
-  def channel_paths(self) -> list[Path]:
-    return [CAM_LED_SYSFS_ROOT / f"asius:cam{self.camera_num}:{color}:{package}" for color, package in CAM_LED_CHANNELS]
+  def channel_paths(self) -> tuple[Path, ...]:
+    self._ensure_paths()
+    return self._channel_paths
 
   def available(self) -> bool:
-    return all((path / "brightness").exists() for path in self.channel_paths)
+    self._ensure_paths()
+    return all(path.exists() for path in self._brightness_paths)
 
   def init(self) -> None:
-    self.channel_maxima = tuple(int((path / "max_brightness").read_text()) for path in self.channel_paths)
-    for path in self.channel_paths:
+    paths = self.channel_paths
+    self.channel_maxima = tuple(int((path / "max_brightness").read_text()) for path in paths)
+    for path in paths:
       trigger = path / "trigger"
       if trigger.exists():
         trigger.write_text("none")
@@ -109,12 +121,13 @@ class CameraLedBoard:
   def set_channels(self, channels: list[float], force: bool = False) -> None:
     if not self.initialized:
       self.init()
+    self._ensure_paths()
     scaled_values = [max(1, round(value * maximum / 255)) if value else 0
                      for value, maximum in zip(channels, self.channel_maxima, strict=True)]
     prev = None if force else self.last_scaled
-    for idx, (path, val) in enumerate(zip(self.channel_paths, scaled_values, strict=True)):
+    for idx, (path, val) in enumerate(zip(self._brightness_paths, scaled_values, strict=True)):
       if prev is None or prev[idx] != val:
-        (path / "brightness").write_text(str(val))
+        path.write_text(str(val))
     self.last_scaled = scaled_values
 
 

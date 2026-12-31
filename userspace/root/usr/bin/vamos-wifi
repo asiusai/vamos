@@ -82,10 +82,12 @@ connect_network() {
   forget_ssid "$ssid"
 
   # The AIC8800 scan cache can age out between opening the app and submitting
-  # a password. Refresh the selected SSID here so connect does not depend on a
-  # previous UI scan still being present.
-  nmcli device wifi rescan ifname wlan0 ssid "$ssid" >/dev/null 2>&1 || true
-  nmcli device wifi list ifname wlan0 --rescan yes >/dev/null
+  # a password. Check the current scan cache first; only run a full rescan if
+  # the target SSID is missing (or hidden).
+  if [ "$hidden" = "yes" ] || ! nmcli -t --escape no -f SSID device wifi list ifname wlan0 --rescan no 2>/dev/null | grep -Fqx -- "$ssid"; then
+    nmcli device wifi rescan ifname wlan0 ssid "$ssid" >/dev/null 2>&1 || true
+    nmcli device wifi list ifname wlan0 --rescan yes >/dev/null
+  fi
 
   connect_args=(--wait 35 device wifi connect "$ssid" ifname wlan0 name "$profile_name")
   if [ "$hidden" = "yes" ]; then

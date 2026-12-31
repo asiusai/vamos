@@ -203,7 +203,7 @@ def ws_recv(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> No
               end_event.set()
             break
         if opcode == ABNF.OPCODE_TEXT:
-          message = json.loads(data.decode("utf-8"))
+          message = json.loads(data)
           if relay_room is not None:
             try:
               relay_room.receive(message)
