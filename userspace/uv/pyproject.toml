@@ -31,6 +31,7 @@ dependencies = [
   "pycapnp==2.1.0",
   "numpy==2.5.3",
   "comma-deps-capnproto==1.0.1.post103",
+  "comma-deps-fastcapnp==0.1.0.post124",
   "comma-deps-acados==0.2.2.post103",
   "Cython==3.3.1",
   "comma-deps-ffmpeg==7.1.0.post103",

@@ -99,6 +99,15 @@ wheels = [
 ]
 
 [[package]]
+name = "comma-deps-fastcapnp"
+version = "0.1.0.post124"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f3/55/fcfc676240fbf7d6e25720d0f6bc664a76bb65587f30e63b6722b2bdf0a1/comma_deps_fastcapnp-0.1.0.post124-cp312.cp313.cp314.cp315-cp312.cp313.cp314.cp315-manylinux_2_28_aarch64.whl", hash = "sha256:07af88561c0984adcf90ab49fa4bfb5c772fba984784ffb72f7838082148e04a", size = 769785, upload-time = "2026-12-29T23:07:29.567Z" },
+    { url = "https://files.pythonhosted.org/packages/41/a6/6d85faa0412617af99f3bd758e89c20ea5b2d351eec3156456c2a58cfbfd/comma_deps_fastcapnp-0.1.0.post124-cp312.cp313.cp314.cp315-cp312.cp313.cp314.cp315-manylinux_2_28_x86_64.whl", hash = "sha256:f2f52eea6d845ecf8114fdfa3f28b30b8f111f48058212405e25214c5173dc82", size = 798735, upload-time = "2026-12-29T23:07:33.214Z" },
+]
+
+[[package]]
 name = "comma-deps-ffmpeg"
 version = "7.1.0.post103"
 source = { registry = "https://pypi.org/simple" }
@@ -492,6 +501,7 @@ dependencies = [
     { name = "comma-deps-acados" },
     { name = "comma-deps-capnproto" },
     { name = "comma-deps-eigen" },
+    { name = "comma-deps-fastcapnp" },
     { name = "comma-deps-ffmpeg" },
     { name = "comma-deps-gcc-arm-none-eabi" },
     { name = "comma-deps-json11" },
@@ -529,6 +539,7 @@ requires-dist = [
     { name = "comma-deps-acados", specifier = "==0.2.2.post103" },
     { name = "comma-deps-capnproto", specifier = "==1.0.1.post103" },
     { name = "comma-deps-eigen", specifier = "==3.4.0.post103" },
+    { name = "comma-deps-fastcapnp", specifier = "==0.1.0.post124" },
     { name = "comma-deps-ffmpeg", specifier = "==7.1.0.post103" },
     { name = "comma-deps-gcc-arm-none-eabi", specifier = "==13.2.1.post103" },
     { name = "comma-deps-json11", specifier = "==20170411.0.post103" },

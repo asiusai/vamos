@@ -1023,8 +1023,8 @@ class JournalctlShimTest(unittest.TestCase):
     with tempfile.TemporaryDirectory() as tmp:
       log_file = Path(tmp) / "messages"
       log_file.write_bytes(
-        b"2026-12-17T07:11:07.000000+00:00 four wpa_supplicant[574]: bad ssid \xff\xfe ok\n"
-        b"2026-12-17T07:11:08.000000+00:00 four vamosd: clean line\n"
+        b"2026-12-17T07:11:07.000000+00:00 4 wpa_supplicant[574]: bad ssid \xff\xfe ok\n"
+        b"2026-12-17T07:11:08.000000+00:00 6 vamosd: clean line\n"
       )
       out = io.StringIO()
       with mock.patch.object(mod, "LOG_FILE", str(log_file)), mock.patch.object(sys, "argv", ["journalctl", "-o", "json"]), \
@@ -1032,7 +1032,9 @@ class JournalctlShimTest(unittest.TestCase):
         mod.main()
       lines = [json.loads(line) for line in out.getvalue().splitlines()]
       self.assertEqual(len(lines), 2)
+      self.assertEqual(lines[0]["PRIORITY"], "4")
       self.assertIn("\ufffd", lines[0]["MESSAGE"])
+      self.assertEqual(lines[1]["PRIORITY"], "6")
       self.assertEqual(lines[1]["MESSAGE"], "clean line")
 
 

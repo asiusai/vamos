@@ -1,0 +1,3 @@
+#!/bin/sh
+# rsyslog runs this when /var/log/messages reaches rotation.sizeLimit.
+mv -f /var/log/messages /var/log/messages.1

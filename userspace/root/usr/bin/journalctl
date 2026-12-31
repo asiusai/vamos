@@ -15,8 +15,9 @@ import time
 from collections import deque
 
 LOG_FILE = '/var/log/messages'
-# rsyslog format: "2026-02-02T21:37:49.681865+00:00 hostname tag[pid]: message"
-SYSLOG_RE = re.compile(r'(\S+)\s+(\S+)\s+([^\[:]+)(?:\[(\d+)\])?:\s*(.*)')
+# rsyslog format (matching AGNOS 21 / openpilot journald.py):
+# "2026-12-31T10:35:10.841115+00:00 6 tag[pid]: message"
+SYSLOG_RE = re.compile(r'(\S+) (\d) (\S*?)(?:\[(\d{1,7})\])?:? (.*)')
 
 
 def parse_line(line):
@@ -25,7 +26,7 @@ def parse_line(line):
     return None
   return {
     'timestamp': m.group(1),
-    'hostname': m.group(2),
+    'priority': m.group(2),
     'tag': m.group(3).strip(),
     'pid': m.group(4),  # may be None
     'message': m.group(5),
@@ -37,8 +38,7 @@ def format_json(parsed):
     '__REALTIME_TIMESTAMP': str(int(time.time() * 1_000_000)),
     'MESSAGE': parsed['message'],
     'SYSLOG_IDENTIFIER': parsed['tag'],
-    '_HOSTNAME': parsed['hostname'],
-    'PRIORITY': '6',
+    'PRIORITY': parsed['priority'],
   }
   if parsed['pid']:
     entry['_PID'] = parsed['pid']
@@ -46,9 +46,8 @@ def format_json(parsed):
 
 
 def format_short_monotonic(parsed):
-  # Real journalctl format: "[    5.432109] hostname tag[pid]: message"
-  # We don't have monotonic timestamps, use wall clock time instead
-  return f"{parsed['timestamp']} {parsed['hostname']} {parsed['tag']}[{parsed['pid'] or ''}]: {parsed['message']}"
+  pid = f"[{parsed['pid']}]" if parsed['pid'] else ''
+  return f"{parsed['timestamp']} {parsed['priority']} {parsed['tag']}{pid}: {parsed['message']}"
 
 
 def format_cat(parsed):

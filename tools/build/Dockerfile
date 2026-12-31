@@ -69,7 +69,7 @@ COPY ./userspace/uv /tmp/vamos/uv
 RUN cd /tmp/vamos/uv && \
     MAKEFLAGS="-j$(nproc)" UV_CONCURRENT_BUILDS=4 UV_NO_CACHE=1 UV_PROJECT_ENVIRONMENT=$XDG_DATA_HOME/venv \
     uv sync --frozen --inexact && \
-    python -c 'import acados, capnproto, certifi, dbus_fast, ffmpeg, json11, libdatachannel, ncurses, PIL, pip, zstd' && \
+    python -c 'import acados, capnproto, certifi, dbus_fast, fastcapnp, ffmpeg, json11, libdatachannel, ncurses, PIL, pip, zstd' && \
     python -c 'import setuptools, eigen, libusb_package, nanobind, sympy, usb1; from Crypto.Cipher import AES'
 
 # Install AIC8800 USB WiFi/BT firmware.
@@ -123,11 +123,8 @@ RUN for svc in \
 # Remove udevd service - we start udevd in runit stage 1, no need for service
 RUN rm -f /etc/runit/runsvdir/default/udevd
 
-# Make logs readable by user vamos (for journalctl shim)
-RUN sed -i 's/FileCreateMode 0640/FileCreateMode 0644/' /etc/rsyslog.conf
-
 # Set executable permissions
-RUN chmod +x /usr/lib/vamos/stack-prepare /usr/lib/vamos/stack-remove /usr/lib/vamos/factory-reset /etc/sv/stack/run /usr/lib/vamos/get-serial.sh /usr/lib/vamos/set_ssh.sh /usr/lib/vamos/set_ncm.sh /usr/bin/journalctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /usr/bin/vamos-stack-overlay /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware
+RUN chmod +x /usr/lib/vamos/stack-prepare /usr/lib/vamos/stack-remove /usr/lib/vamos/factory-reset /usr/lib/vamos/rotate-log /etc/sv/stack/run /usr/lib/vamos/get-serial.sh /usr/lib/vamos/set_ssh.sh /usr/lib/vamos/set_ncm.sh /usr/bin/journalctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /usr/bin/vamos-stack-overlay /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware
 RUN chmod +x /etc/runit/1 /etc/runit/2 /etc/runit/3
 RUN chmod +x /usr/lib/vamos/root-init && \
     ln -sfn /usr/lib/vamos/root-init /usr/bin/init
@@ -140,10 +137,6 @@ RUN chmod +x /usr/local/sbin/poweroff && \
 
 # MOTD - profile.d runs update-motd.d scripts into /run/motd, pam_motd displays it
 RUN sed -i 's|motd=/etc/motd|motd=/run/motd|' /etc/pam.d/system-login
-
-# Hourly logrotate cron job
-RUN chmod 644 /etc/logrotate.conf /etc/logrotate.d/rsyslog && \
-    chmod 755 /etc/cron.hourly/logrotate
 
 # Prefer ipv4 over ipv6
 RUN echo "precedence ::ffff:0:0/96 100" >> /etc/gai.conf
@@ -181,6 +174,7 @@ RUN find /usr/share/locale -maxdepth 1 -mindepth 1 ! -name en_US ! -name en -exe
            /usr/local/uv/python/*/lib/tk* \
            /usr/local/uv/python/*/share/terminfo && \
     find /usr/local/venv -type d -name CMakeFiles -exec rm -rf {} + && \
+    rm -rf /usr/local/venv/lib/python*/site-packages/SCons/Tool/docbook/docbook-xsl-* && \
     rm -rf /var/cache/xbps /root/.cache /tmp/vamos
 
 # ################# #

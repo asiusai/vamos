@@ -96,6 +96,7 @@ mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup -o nosui
 # Void's 05-misc.sh brings up loopback, but this stage skips it.
 ip link set dev lo up || echo "WARN: loopback up failed"
 sysctl -q -p /etc/sysctl.d/50-vamos-users.conf || echo "ERROR: user isolation sysctl settings failed"
+sysctl -q -p /etc/sysctl.d/60-vamos-runtime.conf || echo "WARN: runtime sysctl settings failed"
 
 # The external DWC3 controller starts as a USB device. Bind NCM at once, so
 # recovery networking comes up in parallel with storage initialization.
