@@ -142,18 +142,23 @@ class StepTest(unittest.TestCase):
 
   def test_wait_scan_done_ignores_other_interfaces_and_returns_on_match(self):
     from queue import Queue
-    from jeepney import HeaderFields
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    fake_jeepney = SimpleNamespace(HeaderFields=SimpleNamespace(path='path'))
     sup = object.__new__(scan.Supplicant)
     sup.path = '/fi/w1/wpa_supplicant1/Interfaces/1'
     sup._scan_queue = Queue()
     sup.get = Mock(return_value=True)
     other = Mock()
-    other.header.fields = {HeaderFields.path: '/fi/w1/wpa_supplicant1/Interfaces/2'}
+    other.header.fields = {fake_jeepney.HeaderFields.path: '/fi/w1/wpa_supplicant1/Interfaces/2'}
     match = Mock()
-    match.header.fields = {HeaderFields.path: sup.path}
+    match.header.fields = {fake_jeepney.HeaderFields.path: sup.path}
     sup.bus = Mock()
     sup.bus.recv_until_filtered.side_effect = [other, match]
-    sup.wait_scan_done(1.0)
+    with patch.dict(sys.modules, {'jeepney': fake_jeepney}):
+      sup.wait_scan_done(1.0)
     self.assertEqual(sup.bus.recv_until_filtered.call_count, 2)
 
 
