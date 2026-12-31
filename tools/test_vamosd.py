@@ -861,6 +861,25 @@ class SpeechTest(unittest.TestCase):
       player.update(2.)
     self.assertEqual(played[-1], ["compare", "1", "2", "3", "4", "5", "6", "confirm_button"])
 
+  def test_stop_waits_after_killing_timed_out_player(self):
+    player = mock.Mock()
+    player.poll.return_value = None
+    player.stderr = None
+    player.wait.side_effect = [subprocess.TimeoutExpired("aplay", 1), 0]
+    instance = speech.Speech(self.SOUNDS)
+    instance.player = player
+
+    instance.stop()
+
+    self.assertEqual(player.method_calls, [
+      mock.call.poll(),
+      mock.call.terminate(),
+      mock.call.wait(1),
+      mock.call.kill(),
+      mock.call.wait(timeout=1),
+    ])
+    self.assertIsNone(instance.player)
+
 
 class RegistrationTest(unittest.TestCase):
   def test_request_names_only_asius_terms(self):
@@ -1074,6 +1093,48 @@ class JournalctlShimTest(unittest.TestCase):
 
 
 class RelayRoomAllowlistTest(unittest.TestCase):
+  def test_critical_queue_overflow_drops_relay_and_stays_bounded(self):
+    from vamos.vamosd import relay
+    from vamos.vamosd.pqc import RootIdentity
+    from vamos.vamosd.relay_room import RelayRoom
+
+    room = RelayRoom(RootIdentity.generate(), lambda: {}, lambda _admission: False, lambda *_args: None)
+    messages = [
+      {"type": "peer", "delivery": delivery, "connection": "unknown"}
+      for delivery in (1, 1, 2, 3)
+    ]
+
+    class FakeWebSocket:
+      def ping(self):
+        pass
+
+      def recv_data(self, control_frame=True):
+        return relay.ABNF.OPCODE_TEXT, json.dumps(messages.pop(0)).encode()
+
+    end_event = threading.Event()
+    with mock.patch("vamos.vamosd.relay_room.MAX_CRITICAL_MESSAGES", 2), \
+         mock.patch("vamos.vamosd.relay_room.MAX_CRITICAL_BYTES", 1024), \
+         mock.patch.object(relay, "relay_room", room), \
+         mock.patch.object(relay, "readable", return_value=True):
+      relay.ws_recv(FakeWebSocket(), end_event, threading.Lock())
+
+    self.assertTrue(end_event.is_set())
+    self.assertEqual(messages, [])
+    self.assertEqual(room.queued_critical_messages, 2)
+    self.assertLessEqual(room.queued_critical_messages, 2)
+    self.assertLessEqual(room.queued_critical_bytes, 1024)
+    self.assertEqual([item[0]["delivery"] for item in room.queue], [1, 2])
+    room.clear()
+
+    byte_limited = RelayRoom(RootIdentity.generate(), lambda: {}, lambda _admission: False, lambda *_args: None)
+    with mock.patch("vamos.vamosd.relay_room.MAX_CRITICAL_MESSAGES", 10), \
+         mock.patch("vamos.vamosd.relay_room.MAX_CRITICAL_BYTES", 32):
+      with self.assertRaises(BufferError):
+        byte_limited._queue({"type": "large", "payload": "x" * 64}, critical=True)
+    self.assertEqual(byte_limited.queued_critical_messages, 0)
+    self.assertEqual(byte_limited.queued_critical_bytes, 0)
+    byte_limited.clear()
+
   def test_allowlist_push_storage_pair_response_and_clear(self):
     from vamos.vamosd.pqc import RootIdentity
     from vamos.vamosd.relay_room import RelayRoom

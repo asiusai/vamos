@@ -11,6 +11,9 @@ from cryptography.exceptions import InvalidSignature, InvalidTag
 from vamos.vamosd.session import SecureSession, canonical
 from vamos.vamosd.status_stream import StatusStream, status_payload, status_tag_from_payload
 
+MAX_CRITICAL_MESSAGES = 512
+MAX_CRITICAL_BYTES = 8 * 1024 * 1024
+
 @dataclass
 class Member:
   peer: str
@@ -37,6 +40,9 @@ class RelayRoom:
     self.members: dict[str, Member] = {}
     self.queue = deque()
     self.queued_bytes = 0
+    self.queued_critical_messages = 0
+    self.queued_critical_bytes = 0
+    self.queued_dedupe_keys = set()
     self.lock = threading.RLock()
     self.wakeup = threading.Event()
     self.subscribers_event = threading.Event()
@@ -58,6 +64,9 @@ class RelayRoom:
       self.members.clear()
       self.queue.clear()
       self.queued_bytes = 0
+      self.queued_critical_messages = 0
+      self.queued_critical_bytes = 0
+      self.queued_dedupe_keys.clear()
       self.snapshot = None
       self.status = None
       self.wakeup.set()
@@ -71,20 +80,41 @@ class RelayRoom:
       return
     kept = deque()
     queued_bytes = 0
+    queued_critical_messages = 0
+    queued_critical_bytes = 0
+    dedupe_keys = set()
     for item in self.queue:
       if item[1] == connection:
         continue
       kept.append(item)
       queued_bytes += item[3]
+      if item[5]:
+        queued_critical_messages += 1
+        queued_critical_bytes += item[3]
+      if item[6] is not None:
+        dedupe_keys.add(item[6])
     self.queue = kept
     self.queued_bytes = queued_bytes
+    self.queued_critical_messages = queued_critical_messages
+    self.queued_critical_bytes = queued_critical_bytes
+    self.queued_dedupe_keys = dedupe_keys
 
-  def _queue(self, message, connection=None, sid=None, *, critical=False, pairing=False):
+  def _queue(self, message, connection=None, sid=None, *, critical=False, pairing=False, dedupe_key=None):
+    if dedupe_key is not None and dedupe_key in self.queued_dedupe_keys:
+      return
     size = len(canonical(message))
     if not critical and (len(self.queue) >= 128 or self.queued_bytes + size > 2 * 1024 * 1024):
       raise BufferError("Relay output queue is full")
-    self.queue.append((message, connection, sid, size, pairing))
+    if critical and (self.queued_critical_messages >= MAX_CRITICAL_MESSAGES
+                     or self.queued_critical_bytes + size > MAX_CRITICAL_BYTES):
+      raise BufferError("Relay critical output queue is full")
+    self.queue.append((message, connection, sid, size, pairing, critical, dedupe_key))
     self.queued_bytes += size
+    if critical:
+      self.queued_critical_messages += 1
+      self.queued_critical_bytes += size
+    if dedupe_key is not None:
+      self.queued_dedupe_keys.add(dedupe_key)
     self.wakeup.set()
 
   def _remove_locked(self, connection):
@@ -125,7 +155,8 @@ class RelayRoom:
       elif kind == "peer":
         # Acknowledge even invalid ciphertext. Bad traffic cannot fill the server queue.
         if type(message.get("delivery")) is int:
-          self._queue({"type": "ack", "delivery": message["delivery"]}, critical=True)
+          delivery = message["delivery"]
+          self._queue({"type": "ack", "delivery": delivery}, critical=True, dedupe_key=("ack", delivery))
         member = self.members.get(connection)
         if not member or message.get("from") != member.peer or message.get("to") != self.owner:
           return
@@ -274,8 +305,13 @@ class RelayRoom:
         return None
       authorized, removed = self._refresh_locked()
       while self.queue:
-        message, connection, sid, size, pairing = self.queue.popleft()
+        message, connection, sid, size, pairing, critical, dedupe_key = self.queue.popleft()
         self.queued_bytes -= size
+        if critical:
+          self.queued_critical_messages -= 1
+          self.queued_critical_bytes -= size
+        if dedupe_key is not None:
+          self.queued_dedupe_keys.discard(dedupe_key)
         member = self.members.get(connection) if connection else None
         if connection and member is None:
           continue

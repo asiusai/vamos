@@ -207,6 +207,10 @@ def ws_recv(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> No
           if relay_room is not None:
             try:
               relay_room.receive(message)
+            except BufferError as error:
+              log.event("relayd.ws_recv.queue_full", error=str(error))
+              end_event.set()
+              break
             except (ValueError, KeyError, TypeError):
               log.warning("Rejected invalid encrypted relay message")
         elif opcode in (ABNF.OPCODE_PING, ABNF.OPCODE_PONG):

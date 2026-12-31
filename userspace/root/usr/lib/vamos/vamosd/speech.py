@@ -132,7 +132,14 @@ class Speech:
       try:
         self.player.wait(1)
       except subprocess.TimeoutExpired:
-        self.player.kill()
+        try:
+          self.player.kill()
+        except OSError as error:
+          log.event("agent.speech.aplay_kill_failed", error=str(error))
+        try:
+          self.player.wait(timeout=1)
+        except (subprocess.TimeoutExpired, OSError) as error:
+          log.event("agent.speech.aplay_reap_failed", error=str(error))
     if self.player is not None and self.player.stderr is not None:
       try:
         self.player.stderr.close()
