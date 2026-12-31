@@ -216,7 +216,10 @@ re-enumerated as the Wi-Fi device 0.8 s after its firmware restart instead of 0.
 calibration (1.3 s, `MM_SET_RF_CALIB`), which stays. Patch 0002 guards `rwnx_close()` and
 `rwnx_cfg80211_disconnect()` against `BUS_DOWN_ST` so reboot/USB disconnect does not spin
 4.1 s and trigger `WARN_ON(1)` after `aicwf_bus_deinit()` stops the USB bus, and removes an
-unconditional 500 ms busy-wait in `aicwf_usb_exit()`.
+unconditional 500 ms busy-wait in `aicwf_usb_exit()`. Patch 0003 replaces a 100 ms `msleep(100)`
+wait for the RX/TX kthreads in `aicwf_bus_init()` with `usleep_range(500, 1000)` and drops the
+unused `NL80211_IFTYPE_P2P_DEVICE` interface mode so NetworkManager does not spend ~110 ms
+creating `p2p-dev-wlan0`.
 
 `vamos-wifi-scan` remembers the channels of joined networks in `/data/vamos/wifi`. Its first scan after
 boot covers only those (0.06 s) and starts before NetworkManager's full 1.5 s scan, so the station

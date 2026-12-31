@@ -73,7 +73,7 @@ _RTMGRP_IPV4_IFADDR = 0x10
 _RTMGRP_IPV4_ROUTE = 0x40
 _RTMGRP_IPV6_ROUTE = 0x400
 _NETLINK_ROUTE_GROUPS = _RTMGRP_IPV4_IFADDR | _RTMGRP_IPV4_ROUTE | _RTMGRP_IPV6_ROUTE
-NETLINK_DEBOUNCE_S = 0.25
+NETLINK_DEBOUNCE_S = 0.10
 
 
 def wake() -> None:
@@ -91,7 +91,7 @@ def _watch_network_routes(sock: socket.socket, debounce_s: float = NETLINK_DEBOU
       data = sock.recv(4096)
       if not data:
         break
-      # Drain burst messages from DHCP/NetworkManager and give resolvconf a moment to flush /etc/resolv.conf.
+      # Drain burst messages from DHCP/NetworkManager before reconnecting.
       while select.select([sock], [], [], debounce_s)[0]:
         if not sock.recv(4096):
           return

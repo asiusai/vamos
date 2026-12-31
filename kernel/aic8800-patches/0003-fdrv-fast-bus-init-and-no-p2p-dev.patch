@@ -1,0 +1,50 @@
+From: Asius <dev@asius.ai>
+Subject: [PATCH] aic8800_fdrv: fast bus init wait and drop unused P2P_DEVICE mode
+
+1. aicwf_bus_init() slept msleep(100) waiting for busrx_thread/bustx_thread to
+   enter TASK_INTERRUPTIBLE; those threads settle in ~91 us. Use
+   usleep_range(500, 1000) to save ~100 ms on every boot.
+2. Drop NL80211_IFTYPE_P2P_DEVICE from rwnx_limits[] and wiphy->interface_modes
+   so NetworkManager and wpa_supplicant do not spend ~110 ms creating the
+   unused p2p-dev-wlan0 virtual device. Station and AP (asiusap0 local video)
+   modes stay intact.
+
+--- a/src/USB/driver_fw/drivers/aic8800/aic8800_fdrv/aicwf_txrxif.c
++++ b/src/USB/driver_fw/drivers/aic8800/aic8800_fdrv/aicwf_txrxif.c
+@@ -132,7 +132,7 @@
+ #endif
+ 	{
+ 		AICWFDBG(LOGINFO, "%s waiting for rx/tx thread init finish \r\n", __func__);
+-		msleep(100);
++		usleep_range(500, 1000);
+ 	}
+ 	//waiting for rx/tx thread Initialization finish
+ #endif
+--- a/src/USB/driver_fw/drivers/aic8800/aic8800_fdrv/rwnx_main.c
++++ b/src/USB/driver_fw/drivers/aic8800/aic8800_fdrv/rwnx_main.c
+@@ -390,13 +390,6 @@
+     { .max = 1,
+ #endif
+       .types = BIT(NL80211_IFTYPE_P2P_CLIENT) | BIT(NL80211_IFTYPE_P2P_GO)},
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 7, 0)
+-#ifndef CONFIG_USE_P2P0
+-    { .max = 1,
+-      .types = BIT(NL80211_IFTYPE_P2P_DEVICE),
+-    }
+-#endif
+-#endif
+ };
+ 
+ static struct ieee80211_iface_limit rwnx_limits_dfs[] = {
+@@ -9206,11 +9199,6 @@
+     BIT(NL80211_IFTYPE_AP_VLAN)     |
+     BIT(NL80211_IFTYPE_P2P_CLIENT)  |
+     BIT(NL80211_IFTYPE_P2P_GO)      |
+-    #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 7, 0)
+-    #ifndef CONFIG_USE_P2P0
+-    BIT(NL80211_IFTYPE_P2P_DEVICE)  |
+-    #endif
+-    #endif
+     BIT(NL80211_IFTYPE_MONITOR);
+ 
+ #if defined CONFIG_GPIO_WAKEUP || defined CONFIG_WOWLAN
