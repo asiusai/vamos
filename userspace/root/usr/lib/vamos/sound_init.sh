@@ -2,7 +2,7 @@
 
 echo "waiting for Dragon sound card to come online"
 while [ ! -e /dev/snd/controlC0 ]; do
-  sleep 0.01
+  sleep 0.05
 done
 echo "Dragon sound card online"
 

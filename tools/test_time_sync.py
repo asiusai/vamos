@@ -17,7 +17,8 @@ class ClockTest(unittest.TestCase):
     self.temp = tempfile.TemporaryDirectory()
     self.addCleanup(self.temp.cleanup)
     root = Path(self.temp.name)
-    for name, filename in [('STATE', 'state.json'), ('RUNTIME', 'runtime.json'), ('SYNCED', 'synced'), ('BUILD', 'build'), ('BOOT_ID', 'boot')]:
+    for name, filename in [('STATE', 'state.json'), ('RUNTIME', 'runtime.json'), ('SYNCED', 'synced'),
+                           ('CHECKPOINTED', 'checkpointed'), ('BUILD', 'build'), ('BOOT_ID', 'boot')]:
       p = patch.object(clock, name, root / filename)
       p.start()
       self.addCleanup(p.stop)
@@ -157,6 +158,31 @@ class ClockTest(unittest.TestCase):
          patch.object(clock, 'checkpoint') as cp:
       clock.restore()
     cp.assert_called_once()
+
+  def test_serve_writes_checkpointed_marker_on_stop(self):
+    clock.CHECKPOINTED.touch()
+    original_event = clock.threading.Event
+
+    class ImmediateStopEvent:
+      def __init__(self):
+        self._ev = original_event()
+        self._ev.set()
+
+      def is_set(self):
+        return self._ev.is_set()
+
+      def set(self):
+        self._ev.set()
+
+      def wait(self, timeout=None):
+        return True
+
+    with patch.object(clock.threading, 'Event', ImmediateStopEvent), \
+         patch.object(clock, 'locked', return_value=clock.contextlib.nullcontext()), \
+         patch.object(clock.time, 'time', return_value=BUILD + 50):
+      clock.serve()
+    self.assertTrue(clock.CHECKPOINTED.exists())
+    self.assertEqual(clock.read_json(clock.STATE)['unixTime'], BUILD + 50)
 
 
 if __name__ == '__main__':

@@ -29,10 +29,15 @@ wait
 # Trigger shutdown in a new session (survives sshd-session death)
 setsid /usr/bin/"$cmd" "$@" &
 
+trap 'kill $! 2>/dev/null; exit 0' TERM INT HUP
+
 # Close SSH sessions gracefully (SIGTERM lets sshd send TCP FIN for clean close)
-sleep 0.5
+sleep 0.5 &
+wait $!
 pkill -TERM sshd-session 2>/dev/null
-sleep 0.5
+sleep 0.5 &
+wait $!
 pkill -KILL sshd-session 2>/dev/null
 
-sleep infinity
+sleep infinity &
+wait $!

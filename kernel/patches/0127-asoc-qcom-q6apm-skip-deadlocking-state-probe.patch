@@ -1,0 +1,27 @@
+From: Asius <dev@asius.ai>
+Subject: [PATCH] ASoC: qcom: q6apm: skip deadlocking state probe in apm_probe
+
+In apr_device_probe(), adev->svc.callback is only assigned after
+adrv->probe() returns, and rpmsg_dev_probe() only calls announce_create()
+after apr_probe() returns. Calling q6apm_get_apm_state() inside
+apm_probe() therefore never receives its APM_CMD_RSP_GET_SPF_STATE reply,
+blocks audio registration for 5 seconds on every boot, logs
+"CMD timeout for [1001021] opcode", and discards the return value.
+
+q6prm_probe() calls q6apm_is_adsp_ready() after apm_probe() returns and
+svc.callback is installed, so remove the unused probe-time query.
+
+---
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+index 111111111111..222222222222 100644
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -883,8 +883,6 @@ static int apm_probe(gpr_device_t *gdev)
+ 
+ 	g_apm = apm;
+ 
+-	q6apm_get_apm_state(apm);
+-
+ 	ret = snd_soc_register_component(dev, &q6apm_audio_component, NULL, 0);
+ 	if (ret < 0) {
+ 		dev_err(dev, "failed to register q6apm: %d\n", ret);

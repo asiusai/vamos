@@ -3,13 +3,14 @@ from contextlib import contextmanager
 import json
 import os
 import random
+import socket
 import ssl
 import sys
 import threading
 import time
 
 from vamos.vamosd.pqc import verify_signature
-from websocket import create_connection
+from websocket import WebSocketAddressException, create_connection
 
 from vamos.vamosd.settings import Settings
 from vamos.vamosd import pairing_invitation, xwing
@@ -354,6 +355,7 @@ def run() -> None:
 
   params = Settings()
   dongle_id = get_device_identity()
+  tls = ssl.create_default_context()
   conn_start = None
   conn_retries = 0
   while True:
@@ -370,7 +372,6 @@ def run() -> None:
 
       ws_uri = relay_url(relay_host) + "/v1/devices/" + dongle_id + "/relay/" + dongle_id
       log.event("relayd.main.connecting_ws", ws_uri=ws_uri, retries=conn_retries)
-      tls = ssl.create_default_context()
       ws = create_connection(ws_uri, enable_multithread=True, timeout=30.0, sslopt={"context": tls})
       challenge = json.loads(ws.recv())
       if challenge.get("type") != "challenge" or not isinstance(challenge.get("challenge"), str):
@@ -391,6 +392,8 @@ def run() -> None:
         unregistered = True
         # Expected until the owner enables Asius services in the app. The backoff keeps the retries rare.
         log.event("relayd.main.not_registered", retries=conn_retries)
+      elif isinstance(error, (WebSocketAddressException, socket.gaierror, ConnectionRefusedError, TimeoutError)):
+        log.event("relayd.main.offline", error=str(error), retries=conn_retries)
       else:
         log.exception("relayd.main.exception")
       conn_retries += 1

@@ -8,7 +8,12 @@ PATH=/usr/bin:/usr/sbin
 detect_container
 [ -r /etc/rc.conf ] && . /etc/rc.conf
 
-/usr/bin/vamos-clock checkpoint || echo "WARN: failed to save clock at shutdown"
+# Wake runtime-suspended USB-C PHYs and controller before device_shutdown() so
+# dwc3_qcom_remove() does not stall 5 s halting a suspended gadget controller.
+for dev in 88e3000.phy 88e8000.phy a600000.usb; do
+  [ -w "/sys/devices/platform/soc@0/$dev/power/control" ] && \
+    echo on > "/sys/devices/platform/soc@0/$dev/power/control" 2>/dev/null || true
+done
 
 for f in /etc/runit/shutdown.d/*.sh; do
   [ -r "$f" ] && . "$f"

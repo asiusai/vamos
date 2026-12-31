@@ -16,6 +16,7 @@ from pathlib import Path
 STATE = Path('/data/vamos/clock/state.json')
 RUNTIME = Path('/run/vamos-clock.json')
 SYNCED = Path('/run/vamos-time-synced')
+CHECKPOINTED = Path('/run/vamos-clock-checkpointed')
 BUILD = Path('/etc/vamos-build-time')
 BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
 TEN_YEARS = 315576000
@@ -189,6 +190,7 @@ def query_nts():
 
 
 def serve():
+  CHECKPOINTED.unlink(missing_ok=True)
   stop_event = threading.Event()
   def stop(*_):
     stop_event.set()
@@ -228,6 +230,7 @@ def serve():
       stop_event.wait(wait)
   with locked():
     checkpoint()
+    CHECKPOINTED.touch()
 
 
 def main(argv=None):
