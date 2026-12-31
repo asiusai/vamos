@@ -255,6 +255,30 @@ if mountpoint -q /data; then
     rmdir /data/.vamos-quarantine 2>/dev/null || true
 fi
 
+# NetworkManager requires a persistent machine-id. Generate one before services
+# start, after /data is mounted and the legacy OS state has been migrated.
+if mountpoint -q /data; then
+    mkdir -p /data/vamos/etc
+    machine_id=/data/vamos/etc/machine-id
+    machine_id_value=
+    if [ -f "$machine_id" ] && [ ! -L "$machine_id" ]; then
+        machine_id_value=$(cat "$machine_id" 2>/dev/null || true)
+    fi
+    machine_id_invalid=0
+    case "$machine_id_value" in
+        ""|*[!0-9a-fA-F]*) machine_id_invalid=1 ;;
+    esac
+    [ "${#machine_id_value}" -eq 32 ] || machine_id_invalid=1
+    if [ "$machine_id_invalid" -eq 1 ]; then
+        machine_id_value=$(tr -d '-' < /proc/sys/kernel/random/uuid)
+        printf '%s\n' "$machine_id_value" > "$machine_id.tmp"
+        chmod 0644 "$machine_id.tmp"
+        mv -f "$machine_id.tmp" "$machine_id"
+    else
+        chmod 0644 "$machine_id"
+    fi
+fi
+
 # Restore time after mounting persistent storage and before starting workloads.
 python_step clock /usr/bin/vamos-clock restore || echo "WARN: failed to restore persistent clock"
 

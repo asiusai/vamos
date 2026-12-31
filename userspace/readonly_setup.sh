@@ -7,6 +7,8 @@ set -e
 rm -rf /etc/timezone /etc/localtime
 ln -s /data/vamos/etc/timezone /etc/timezone
 ln -s /data/vamos/etc/localtime /etc/localtime
+rm -f /etc/machine-id
+ln -s /data/vamos/etc/machine-id /etc/machine-id
 
 rm -f /etc/ssh/ssh_host*
 

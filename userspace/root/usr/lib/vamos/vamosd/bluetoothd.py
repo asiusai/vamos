@@ -18,6 +18,7 @@ from dbus_fast.service import ServiceInterface, dbus_method, dbus_property
 
 from vamos.vamosd.log import log
 from vamos.vamosd import methods
+from vamos.vamosd.bluez_startup import wait_for_owned_adapter
 from vamos.vamosd.device_name import get_device_name
 from vamos.vamosd.program import program
 from vamos.vamosd.identity import get_device_identity, is_identity, get_device_private_key
@@ -740,23 +741,21 @@ async def wait_for_adapter(bus: MessageBus, stop: asyncio.Event) -> str | None:
       with contextlib.suppress(Exception):
         await checked_call(bus, Message(destination="org.freedesktop.DBus", path="/org/freedesktop/DBus",
                                         interface="org.freedesktop.DBus", member="AddMatch", signature="s", body=[rule]))
-    while not stop.is_set():
-      changed.clear()
-      try:
-        return await find_adapter(bus)
-      except (DBusError, RuntimeError):
-        pass
-      stop_task = asyncio.create_task(stop.wait())
-      changed_task = asyncio.create_task(changed.wait())
-      try:
-        await asyncio.wait((stop_task, changed_task), timeout=STARTUP_RETRY_SECONDS, return_when=asyncio.FIRST_COMPLETED)
-      finally:
-        for task in (stop_task, changed_task):
-          if not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-              await task
-    return None
+
+    async def has_bluez_owner() -> bool:
+      reply = await checked_call(bus, Message(destination="org.freedesktop.DBus", path="/org/freedesktop/DBus",
+                                              interface="org.freedesktop.DBus", member="NameHasOwner",
+                                              signature="s", body=[BLUEZ_SERVICE]))
+      return bool(reply.body[0])
+
+    return await wait_for_owned_adapter(
+      has_bluez_owner,
+      lambda: find_adapter(bus),
+      changed,
+      stop,
+      STARTUP_RETRY_SECONDS,
+      (DBusError, RuntimeError),
+    )
   finally:
     bus.remove_message_handler(on_signal)
 

@@ -1,4 +1,5 @@
 """vamosd: program socket, busy lock, method routing, live state, and stack install. Runs on the host."""
+import asyncio
 import json
 import os
 import socket
@@ -17,6 +18,7 @@ os.environ["VAMOSD_RUN"] = str(ROOT / "run")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "userspace/root/usr/lib"))
 
 from vamos.vamosd import agent_tools, leds, methods, pairing_invitation, relayd, speech, stack  # noqa: E402
+from vamos.vamosd.bluez_startup import wait_for_owned_adapter  # noqa: E402
 from vamos.vamosd.program import Program  # noqa: E402
 from vamos.vamosd.pqc import RootIdentity  # noqa: E402
 from vamos.vamosd.session import b64  # noqa: E402
@@ -69,6 +71,39 @@ def wait_for(condition, timeout: float = 2.) -> None:
     if time.monotonic() > end:
       raise AssertionError("condition not reached")
     time.sleep(.01)
+
+
+class BluezStartupTest(unittest.TestCase):
+  def test_waits_for_dbus_owner_before_querying_adapter(self):
+    async def scenario():
+      owner = False
+      changed = asyncio.Event()
+      stop = asyncio.Event()
+      calls = []
+
+      async def has_owner():
+        calls.append("NameHasOwner")
+        return owner
+
+      async def find_adapter():
+        calls.append("GetManagedObjects")
+        return "/org/bluez/hci0"
+
+      async def start_bluez():
+        nonlocal owner
+        await asyncio.sleep(0)
+        owner = True
+        changed.set()
+
+      starter = asyncio.create_task(start_bluez())
+      adapter = await wait_for_owned_adapter(
+        has_owner, find_adapter, changed, stop, 1., (RuntimeError,)
+      )
+      await starter
+      self.assertEqual(adapter, "/org/bluez/hci0")
+      self.assertEqual(calls, ["NameHasOwner", "NameHasOwner", "GetManagedObjects"])
+
+    asyncio.run(scenario())
 
 
 class ProgramSocketTest(unittest.TestCase):

@@ -220,6 +220,7 @@ unconditional 500 ms busy-wait in `aicwf_usb_exit()`. Patch 0003 replaces a 100 
 wait for the RX/TX kthreads in `aicwf_bus_init()` with `usleep_range(500, 1000)` and drops the
 unused `NL80211_IFTYPE_P2P_DEVICE` interface mode so NetworkManager does not spend ~110 ms
 creating `p2p-dev-wlan0`.
+Patch 0004 removes an unconditional `app_cmp` kernel log from the USB receive submit path.
 
 `vamos-wifi-scan` remembers the channels of joined networks in `/data/vamos/wifi`. Its first scan after
 boot covers only those (0.06 s) and starts before NetworkManager's full 1.5 s scan, so the station

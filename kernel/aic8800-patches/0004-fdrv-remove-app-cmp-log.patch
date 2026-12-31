@@ -1,0 +1,17 @@
+From: Asius <dev@asius.ai>
+Subject: [PATCH] aic8800_fdrv: remove app_cmp kernel log spam
+
+The receive submit path runs repeatedly after firmware loading. The unconditional
+printk adds no diagnostic value because app_cmp already gates the return path.
+
+diff --git a/src/USB/driver_fw/drivers/aic8800/aic_load_fw/aicwf_usb.c b/src/USB/driver_fw/drivers/aic8800/aic_load_fw/aicwf_usb.c
+--- a/src/USB/driver_fw/drivers/aic8800/aic_load_fw/aicwf_usb.c
++++ b/src/USB/driver_fw/drivers/aic8800/aic_load_fw/aicwf_usb.c
+@@ -234,7 +234,6 @@ static void aicwf_usb_rx_submit_all_urb(struct aic_usb_dev *usb_dev)
+         return;
+     }
+     if (usb_dev->app_cmp) {
+-        printk("app_cmp\r\n");
+         return;
+ }
+ 
