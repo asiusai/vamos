@@ -36,6 +36,18 @@ Subject: [PATCH] aic8800_fdrv: fast bus init wait and drop unused P2P_DEVICE mod
  };
  
  static struct ieee80211_iface_limit rwnx_limits_dfs[] = {
+@@ -412,7 +405,11 @@
+ #else
+ 		.num_different_channels = 1,
+ #endif
++#ifdef CONFIG_USE_P2P0
+         .max_interfaces         = NX_VIRT_DEV_MAX,
++#else
++        .max_interfaces         = NX_VIRT_DEV_MAX - 1,
++#endif
+     },
+     /* Keep this combination as the last one */
+     {
 @@ -9206,11 +9199,6 @@
      BIT(NL80211_IFTYPE_AP_VLAN)     |
      BIT(NL80211_IFTYPE_P2P_CLIENT)  |
