@@ -375,7 +375,7 @@ index 0000000000000000000000000000000000000000..9d9bb30d9cf23c3958c888db72165e64
 +{
 +	unsigned long flags;
 +
-+	led_set_brightness_nosleep(led_cdev, 0);
++	led_set_brightness(led_cdev, 0);
 +	spin_lock_irqsave(&asius_boot_lock, flags);
 +	if (asius_boot_active++ == 0)
 +		mod_timer(&asius_boot_timer, jiffies);
