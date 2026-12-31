@@ -13,7 +13,7 @@ vamos_has_user_procs() {
     for _p in /proc/[0-9]*; do
         _pid=${_p#/proc/}
         [ "$_pid" = "1" ] && continue
-        read -r _tail < "$_p/stat" 2>/dev/null || continue
+        { read -r _tail < "$_p/stat"; } 2>/dev/null || continue
         _tail=${_tail##*) }
         set -- $_tail
         # $1=state $4=session (SID 0 = kernel thread)

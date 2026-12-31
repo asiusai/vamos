@@ -212,7 +212,10 @@ The source checkout stays clean. Firmware remains under
 500 ms busy-wait from the firmware loader's disconnect: it held the USB hub, so the chip
 re-enumerated as the Wi-Fi device 0.8 s after its firmware restart instead of 0.3 s.
 `wlan0` now appears at 5.2-5.5 s kernel time (was 5.8-6.1 s). The rest is the chip's RF
-calibration (1.3 s, `MM_SET_RF_CALIB`), which stays.
+calibration (1.3 s, `MM_SET_RF_CALIB`), which stays. Patch 0002 guards `rwnx_close()` and
+`rwnx_cfg80211_disconnect()` against `BUS_DOWN_ST` so reboot/USB disconnect does not spin
+4.1 s and trigger `WARN_ON(1)` after `aicwf_bus_deinit()` stops the USB bus, and removes an
+unconditional 500 ms busy-wait in `aicwf_usb_exit()`.
 
 `vamos-wifi-scan` remembers the channels of joined networks in `/data/vamos/wifi`. Its first scan after
 boot covers only those (0.06 s) and starts before NetworkManager's full 1.5 s scan, so the station
