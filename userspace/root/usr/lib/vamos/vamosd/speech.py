@@ -49,6 +49,26 @@ class Speech:
     self.player: subprocess.Popen | None = None
     self.request_id: str | None = None
     self.announcement_id: str | None = None
+    self.panda_ready = False
+
+  def _ensure_panda(self) -> None:
+    if self.panda_ready or program.speaks_pairing():
+      return
+    try:
+      result = subprocess.run(
+        ["sudo", "-n", "/usr/bin/vamos-hardware", "panda-wake"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=20,
+        check=False,
+      )
+      if result.returncode == 0:
+        self.panda_ready = True
+      else:
+        log.event("agent.speech.panda_wake_failed", code=result.returncode, stderr=result.stderr.strip()[:200])
+    except (OSError, subprocess.SubprocessError):
+      log.exception("agent.speech.panda_wake_failed")
 
   def stop(self) -> None:
     if self.player is not None and self.player.poll() is None:
@@ -57,20 +77,37 @@ class Speech:
         self.player.wait(1)
       except subprocess.TimeoutExpired:
         self.player.kill()
+    if self.player is not None and self.player.stderr is not None:
+      try:
+        self.player.stderr.close()
+      except OSError:
+        pass
     self.player = None
 
   def play(self, names: list[str]) -> None:
     self.stop()
+    self._ensure_panda()
     try:
       write_clip(names, OUTPUT, self.root)
-      self.player = subprocess.Popen(["aplay", "-q", str(OUTPUT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+      self.player = subprocess.Popen(["aplay", "-q", str(OUTPUT)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     except (OSError, wave.Error, EOFError):
       log.exception("agent.speech.play_failed")
 
   def update(self, now: float) -> None:
     if self.player is not None and self.player.poll() is not None:
+      rc = self.player.returncode
+      err = ""
+      if self.player.stderr is not None:
+        try:
+          err = self.player.stderr.read().strip()[:200]
+          self.player.stderr.close()
+        except OSError:
+          pass
+      if rc not in (0, -15):
+        log.event("agent.speech.aplay_failed", code=rc, stderr=err)
       self.player = None
     if program.speaks_pairing():
+      self.panda_ready = False
       self.stop()
       return
     status = read_confirmation(now=now)

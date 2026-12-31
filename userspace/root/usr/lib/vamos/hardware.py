@@ -15,12 +15,15 @@ SYS = Path("/sys")
 PROC = Path("/proc")
 DEV = Path("/dev")
 PANDA_RESET_LOCK = Path("/run/lock/vamos-panda-reset.lock")
+PANDA_FW_DIR = Path("/usr/share/vamos/panda")
+PANDA_BOOTKICK_CLEARED = Path("/run/vamos/panda-bootkick-cleared")
 
 _SPI_IOC_RD_BITS_PER_WORD = 0x80016B03
 _SPI_IOC_WR_MAX_SPEED_HZ = 0x40046B04
 _SPI_IOC_MESSAGE_1 = 0x40206B00
 _SPI_IOC_TRANSFER = struct.Struct("=QQIIHBBBBBB")
 _SPI_SPEED_HZ = 50_000_000
+_SPI_ROM_SPEED_HZ = 1_000_000
 _SPI_SLAVE_READY = 0x3C
 _SPI_ACK = 0xC3
 _SPI_NACK = 0x5A
@@ -29,7 +32,19 @@ _SPI_REQ_HEADER = struct.Struct("<BIHH")
 _SPI_RESP_HEADER = struct.Struct("<BIH")
 _SPI_CRC = struct.Struct("<I")
 _SPI_RESP_OVERHEAD = _SPI_RESP_HEADER.size + _SPI_CRC.size
+_PANDA_INFO_ENDPOINT = 0xF0
+_PANDA_PID_APP = 0xCC
+_PANDA_PID_BOOTSTUB = 0xEE
 _PANDA_HEARTBEAT_CTRL = struct.pack("<BHHH", 0xF3, 0, 0, 0)
+_PANDA_FLASH_MAGIC = b"\xde\xad\xd0\x0d"
+_PANDA_FLASH_FILL = b"\xff\xde"
+_PANDA_H7_IDCODE = 0x483
+_PANDA_H7_BOOTSTUB_ADDR = 0x08000000
+_PANDA_H7_SECTOR_SIZE = 0x20000
+_PANDA_H7_MAX_APP_SECTORS = 6
+_ST_SYNC = 0x5A
+_ST_ACK = 0x79
+_ST_NACK = 0x1F
 _GNSS_PWR_EN_GPIO = 56
 _GPIOHANDLE_REQUEST_OUTPUT = 0x2
 _GPIO_GET_LINEHANDLE_IOCTL = 0xC16CB403
@@ -117,53 +132,265 @@ def _spi_xfer(fd: int, data: bytes, bits: int, speed: int = _SPI_SPEED_HZ) -> by
   return bytes(buf)
 
 
-def _send_panda_heartbeat(timeout: float = 0.5) -> bool:
+def _panda_spi_transfer(
+  fd: int,
+  bits: int,
+  endpoint: int,
+  data: bytes,
+  *,
+  max_rx_len: int = 0,
+  timeout: float = 0.5,
+  expect_disconnect: bool = False,
+) -> bytes | None:
+  req_id = int.from_bytes(os.urandom(4), "little")
+  packet = _build_spi_request(endpoint, req_id, data, max_rx_len=max_rx_len)
+  poll = bytes((_SPI_POLL,)) * (max_rx_len + _SPI_RESP_OVERHEAD)
+  deadline = time.monotonic() + timeout
+  while time.monotonic() < deadline:
+    if _spi_xfer(fd, packet, bits)[0] == _SPI_SLAVE_READY:
+      if expect_disconnect:
+        return b""
+      while time.monotonic() < deadline:
+        dat = _spi_xfer(fd, poll, bits)
+        if dat[0] == _SPI_SLAVE_READY:
+          break
+        status, resp_id, resp_len = _SPI_RESP_HEADER.unpack_from(dat)
+        end = _SPI_RESP_HEADER.size + resp_len
+        if status in (_SPI_ACK, _SPI_NACK) and resp_len <= max_rx_len and \
+           _SPI_CRC.unpack_from(dat, end)[0] == binascii.crc32(dat[:end]):
+          if resp_id == req_id:
+            return dat[_SPI_RESP_HEADER.size:end] if status == _SPI_ACK else None
+          break
+        time.sleep(0.002)
+    else:
+      time.sleep(0.002)
+  return None
+
+
+def _open_panda_spi(speed: int = _SPI_SPEED_HZ):
   spidev = DEV / "spidev0.0"
   if not spidev.exists():
-    return False
-  req_id = int.from_bytes(os.urandom(4), "little")
-  packet = _build_spi_request(0, req_id, _PANDA_HEARTBEAT_CTRL, max_rx_len=0)
-  poll = bytes((_SPI_POLL,)) * _SPI_RESP_OVERHEAD
-  deadline = time.monotonic() + timeout
-  with spidev.open("r+b", buffering=0) as handle:
+    return None
+  handle = spidev.open("r+b", buffering=0)
+  try:
     fd = handle.fileno()
-    fcntl.ioctl(fd, _SPI_IOC_WR_MAX_SPEED_HZ, struct.pack("=I", _SPI_SPEED_HZ))
+    fcntl.ioctl(fd, _SPI_IOC_WR_MAX_SPEED_HZ, struct.pack("=I", speed))
     bits = fcntl.ioctl(fd, _SPI_IOC_RD_BITS_PER_WORD, b"\x00")[0]
     fcntl.flock(fd, fcntl.LOCK_EX)
+  except BaseException:
+    handle.close()
+    raise
+  return handle, fd, bits
+
+
+def _get_panda_info(timeout: float = 0.15) -> tuple[bytes, int, int] | None:
+  opened = _open_panda_spi()
+  if opened is None:
+    return None
+  handle, fd, bits = opened
+  try:
+    dat = _panda_spi_transfer(fd, bits, _PANDA_INFO_ENDPOINT, b"", max_rx_len=14, timeout=timeout)
+    if dat is None or len(dat) < 14:
+      return None
+    return dat[:12], dat[12], dat[13]
+  finally:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    handle.close()
+
+
+def _send_panda_heartbeat(timeout: float = 0.5) -> bool:
+  opened = _open_panda_spi()
+  if opened is None:
+    return False
+  handle, fd, bits = opened
+  try:
+    return _panda_spi_transfer(fd, bits, 0, _PANDA_HEARTBEAT_CTRL, max_rx_len=0, timeout=timeout) is not None
+  finally:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    handle.close()
+
+
+def _st_checksum(data: bytes) -> bytes:
+  if len(data) == 1:
+    return bytes((data[0] ^ 0xFF,))
+  checksum = 0
+  for byte in data:
+    checksum ^= byte
+  return bytes((checksum,))
+
+
+def _st_get_ack(fd: int, bits: int, timeout: float = 1.0) -> None:
+  data = 0x00
+  deadline = time.monotonic() + timeout
+  while data not in (_ST_ACK, _ST_NACK) and time.monotonic() < deadline:
+    data = _spi_xfer(fd, b"\x00", bits, speed=_SPI_ROM_SPEED_HZ)[0]
+  _spi_xfer(fd, bytes((_ST_ACK,)), bits, speed=_SPI_ROM_SPEED_HZ)
+  if data != _ST_ACK:
+    raise OSError(f"STM32 ROM bootloader ACK failed (0x{data:02x})")
+
+
+def _st_rom_cmd(
+  fd: int,
+  bits: int,
+  cmd: int,
+  *,
+  data: list[bytes] | None = None,
+  read_bytes: int = 0,
+  predata: bytes | None = None,
+) -> bytes:
+  last_error: OSError | None = None
+  for _ in range(5):
     try:
-      while time.monotonic() < deadline:
-        if _spi_xfer(fd, packet, bits)[0] == _SPI_SLAVE_READY:
-          while time.monotonic() < deadline:
-            dat = _spi_xfer(fd, poll, bits)
-            if dat[0] == _SPI_SLAVE_READY:
-              break
-            status, resp_id, resp_len = _SPI_RESP_HEADER.unpack_from(dat)
-            end = _SPI_RESP_HEADER.size + resp_len
-            if status in (_SPI_ACK, _SPI_NACK) and resp_len == 0 and \
-               _SPI_CRC.unpack_from(dat, end)[0] == binascii.crc32(dat[:end]):
-              if resp_id == req_id:
-                return status == _SPI_ACK
-              break
-            time.sleep(0.002)
-        else:
-          time.sleep(0.002)
+      _spi_xfer(fd, bytes((_ST_SYNC,)), bits, speed=_SPI_ROM_SPEED_HZ)
+      _spi_xfer(fd, bytes((cmd, cmd ^ 0xFF)), bits, speed=_SPI_ROM_SPEED_HZ)
+      _st_get_ack(fd, bits, timeout=0.1)
+      if predata is not None:
+        _spi_xfer(fd, predata, bits, speed=_SPI_ROM_SPEED_HZ)
+        _st_get_ack(fd, bits, timeout=1.0)
+      if data is not None:
+        for chunk in data:
+          chk = _st_checksum(predata + chunk if predata is not None else chunk)
+          _spi_xfer(fd, chunk + chk, bits, speed=_SPI_ROM_SPEED_HZ)
+          _st_get_ack(fd, bits, timeout=20.0)
+      if read_bytes > 0:
+        ret = _spi_xfer(fd, bytes(read_bytes + 1), bits, speed=_SPI_ROM_SPEED_HZ)[1:]
+        if not data:
+          _st_get_ack(fd, bits, timeout=1.0)
+        return ret
+      return b""
+    except OSError as error:
+      last_error = error
+  assert last_error is not None
+  raise last_error
+
+
+def _recover_panda_rom(bootstub_path: Path) -> bool:
+  """Flash the Panda H7 bootstub via STM32H7 SPI ROM bootloader (AN4286)."""
+  bootstub = bootstub_path.read_bytes()
+  if not bootstub or len(bootstub) > _PANDA_H7_SECTOR_SIZE:
+    return False
+  reset_panda(bootloader=True)
+  time.sleep(0.05)
+  try:
+    opened = _open_panda_spi(speed=_SPI_ROM_SPEED_HZ)
+    if opened is None:
+      return False
+    handle, fd, bits = opened
+    try:
+      _spi_xfer(fd, bytes((_ST_SYNC,)), bits, speed=_SPI_ROM_SPEED_HZ)
+      try:
+        _st_get_ack(fd, bits, timeout=0.1)
+      except OSError:
+        pass
+      chip_reply = _st_rom_cmd(fd, bits, 0x02, read_bytes=3)
+      if len(chip_reply) != 3 or chip_reply[0] != 1:
+        return False
+      chip_id = (chip_reply[1] << 8) | chip_reply[2]
+      if chip_id != _PANDA_H7_IDCODE:
+        print(f"vamos-hardware: unexpected STM32 chip id 0x{chip_id:03x}", file=sys.stderr)
+        return False
+      for sector in (0, 1):
+        _st_rom_cmd(fd, bits, 0x44, data=[struct.pack(">H", sector)], predata=struct.pack(">H", 0))
+      padded = bootstub + b"\xff" * ((256 - len(bootstub)) % 256)
+      for offset in range(0, len(padded), 256):
+        block = padded[offset:offset + 256]
+        _st_rom_cmd(
+          fd, bits, 0x31,
+          data=[struct.pack(">I", _PANDA_H7_BOOTSTUB_ADDR + offset), bytes((len(block) - 1,)) + block],
+        )
     finally:
       fcntl.flock(fd, fcntl.LOCK_UN)
-  return False
+      handle.close()
+  except OSError as error:
+    print(f"vamos-hardware: panda ROM recovery failed: {error}", file=sys.stderr)
+    return False
+  finally:
+    reset_panda(bootloader=False)
+  return True
+
+
+def _flash_panda_app(fw_path: Path) -> bool:
+  """Flash signed Panda H7 app firmware over the Panda SPI bootstub protocol."""
+  code = fw_path.read_bytes()
+  if not code:
+    return False
+  last_sector = (len(code) // _PANDA_H7_SECTOR_SIZE) + 1
+  if not 1 <= last_sector <= _PANDA_H7_MAX_APP_SECTORS:
+    return False
+  erased_size = last_sector * _PANDA_H7_SECTOR_SIZE
+  pad = (_PANDA_FLASH_FILL * ((erased_size - len(code) + len(_PANDA_FLASH_FILL) - 1) // len(_PANDA_FLASH_FILL)))
+  code = code + pad[:erased_size - len(code)]
+  opened = _open_panda_spi()
+  if opened is None:
+    return False
+  handle, fd, bits = opened
+  try:
+    magic = _panda_spi_transfer(fd, bits, 0, struct.pack("<BHHH", 0xB0, 0, 0, 0x0C), max_rx_len=0x0C, timeout=1.0)
+    if magic is None or len(magic) < 8 or magic[4:8] != _PANDA_FLASH_MAGIC:
+      return False
+    if _panda_spi_transfer(fd, bits, 0, struct.pack("<BHHH", 0xB1, 0, 0, 0), timeout=1.0) is None:
+      return False
+    for sector in range(1, last_sector + 1):
+      if _panda_spi_transfer(fd, bits, 0, struct.pack("<BHHH", 0xB2, sector, 0, 0), timeout=10.0) is None:
+        return False
+    for offset in range(0, len(code), 0x200):
+      if _panda_spi_transfer(fd, bits, 2, code[offset:offset + 0x200], timeout=2.0) is None:
+        return False
+    _panda_spi_transfer(fd, bits, 0, struct.pack("<BHHH", 0xD8, 0, 0, 0), timeout=1.0, expect_disconnect=True)
+    return True
+  finally:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    handle.close()
+
+
+def _mark_bootkick_cleared() -> None:
+  try:
+    PANDA_BOOTKICK_CLEARED.parent.mkdir(parents=True, exist_ok=True)
+    PANDA_BOOTKICK_CLEARED.write_text("1\n")
+  except OSError:
+    pass
 
 
 def wake_panda() -> bool:
-  """Wake Panda audio when no stack owns it and release stock bootkick."""
+  """Wake Panda audio when no stack owns it, provision blank/bootstub Pandas, and release stock bootkick."""
   try:
-    if not _send_panda_heartbeat(timeout=0.15):
-      reset_panda(bootloader=False)
-      if not _send_panda_heartbeat(timeout=1.0):
-        print("vamos-hardware: panda did not respond on SPI after reset", file=sys.stderr)
+    info = _get_panda_info(timeout=0.15)
+    if info is not None and info[2] == _PANDA_PID_APP:
+      if not _send_panda_heartbeat(timeout=0.15):
         return False
-    # Stock Panda latches BOOT_BOOTKICK on its first 1 Hz tick when a harness is
-    # attached, then releases it on the next tick that sees a recent heartbeat.
+      if PANDA_BOOTKICK_CLEARED.exists():
+        return True
+      # Stock Panda latches BOOT_BOOTKICK on its first 1 Hz tick when a harness is
+      # attached, then releases it on the next tick that sees a recent heartbeat.
+      time.sleep(0.55)
+      _send_panda_heartbeat(timeout=0.5)
+      _mark_bootkick_cleared()
+      return True
+
+    if info is None:
+      reset_panda(bootloader=False)
+      info = _get_panda_info(timeout=1.0)
+
+    bootstub_fw = PANDA_FW_DIR / "bootstub.panda_h7.bin"
+    app_fw = PANDA_FW_DIR / "panda_h7.bin.signed"
+
+    if info is None and bootstub_fw.is_file() and app_fw.is_file():
+      print("vamos-hardware: panda not responding on SPI; attempting STM32 ROM recovery", file=sys.stderr)
+      if _recover_panda_rom(bootstub_fw):
+        info = _get_panda_info(timeout=2.0)
+
+    if info is not None and info[2] == _PANDA_PID_BOOTSTUB and app_fw.is_file():
+      print("vamos-hardware: panda in bootstub; flashing bundled Panda H7 firmware", file=sys.stderr)
+      if _flash_panda_app(app_fw):
+        info = _get_panda_info(timeout=2.0)
+
+    if info is None or info[2] != _PANDA_PID_APP or not _send_panda_heartbeat(timeout=1.0):
+      print("vamos-hardware: panda did not respond on SPI after reset", file=sys.stderr)
+      return False
+
     time.sleep(0.55)
     _send_panda_heartbeat(timeout=0.5)
+    _mark_bootkick_cleared()
     return True
   except OSError as error:
     print(f"vamos-hardware: panda wake failed: {error}", file=sys.stderr)

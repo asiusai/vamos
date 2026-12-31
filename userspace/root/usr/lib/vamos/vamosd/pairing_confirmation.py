@@ -80,7 +80,8 @@ class Confirmation:
     self.pending: Pending | None = None
     self.approved: tuple[str, float] | None = None
     root.mkdir(mode=0o750, parents=True, exist_ok=True)
-    os.chmod(root, 0o700)
+    # Group vamos (soundd) reads status.json and speech.json; button.sock stays 0o600.
+    os.chmod(root, 0o750)
     self.publish(None)
 
   def publish(self, value: dict | None) -> None:

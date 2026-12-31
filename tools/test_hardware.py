@@ -194,25 +194,84 @@ class HardwarePolicyTest(unittest.TestCase):
     self.assertEqual(struct.unpack_from("<I", packet, 16)[0], binascii.crc32(packet[:16]))
 
   def test_wake_panda_skips_reset_when_already_awake(self):
-    with patch.object(hardware, "_send_panda_heartbeat", side_effect=[True, True]) as hb, \
+    marker = self.root / "run/vamos/panda-bootkick-cleared"
+    with patch.object(hardware, "PANDA_BOOTKICK_CLEARED", marker), \
+         patch.object(hardware, "_get_panda_info", return_value=(b"\x01" * 12, 0x0A, hardware._PANDA_PID_APP)), \
+         patch.object(hardware, "_send_panda_heartbeat", side_effect=[True, True]) as hb, \
          patch.object(hardware, "reset_panda") as reset, \
          patch.object(hardware.time, "sleep") as sleep:
       self.assertTrue(hardware.wake_panda())
     reset.assert_not_called()
     sleep.assert_called_once_with(0.55)
     self.assertEqual(hb.call_count, 2)
+    self.assertTrue(marker.exists())
+    # Second call with marker present skips the 0.55s bootkick delay.
+    with patch.object(hardware, "PANDA_BOOTKICK_CLEARED", marker), \
+         patch.object(hardware, "_get_panda_info", return_value=(b"\x01" * 12, 0x0A, hardware._PANDA_PID_APP)), \
+         patch.object(hardware, "_send_panda_heartbeat", return_value=True) as hb2, \
+         patch.object(hardware.time, "sleep") as sleep2:
+      self.assertTrue(hardware.wake_panda())
+    sleep2.assert_not_called()
+    self.assertEqual(hb2.call_count, 1)
 
   def test_wake_panda_resets_when_sleeping_and_sends_followup_heartbeat(self):
-    with patch.object(hardware, "_send_panda_heartbeat", side_effect=[False, True, True]) as hb, \
+    marker = self.root / "run/vamos/panda-bootkick-cleared"
+    with patch.object(hardware, "PANDA_BOOTKICK_CLEARED", marker), \
+         patch.object(hardware, "_get_panda_info", side_effect=[None, (b"\x01" * 12, 0x0A, hardware._PANDA_PID_APP)]), \
+         patch.object(hardware, "_send_panda_heartbeat", side_effect=[True, True]) as hb, \
          patch.object(hardware, "reset_panda") as reset, \
          patch.object(hardware.time, "sleep") as sleep:
       self.assertTrue(hardware.wake_panda())
     reset.assert_called_once_with(bootloader=False)
     sleep.assert_called_once_with(0.55)
-    self.assertEqual(hb.call_count, 3)
+    self.assertEqual(hb.call_count, 2)
+
+  def test_wake_panda_flashes_bootstub_only_panda(self):
+    fw_dir = self.root / "panda_fw"
+    fw_dir.mkdir()
+    (fw_dir / "panda_h7.bin.signed").write_bytes(b"app")
+    marker = self.root / "run/vamos/panda-bootkick-cleared"
+    with patch.object(hardware, "PANDA_FW_DIR", fw_dir), \
+         patch.object(hardware, "PANDA_BOOTKICK_CLEARED", marker), \
+         patch.object(hardware, "_get_panda_info", side_effect=[
+           (b"\x01" * 12, 0x0A, hardware._PANDA_PID_BOOTSTUB),
+           (b"\x01" * 12, 0x0A, hardware._PANDA_PID_APP),
+         ]), \
+         patch.object(hardware, "_flash_panda_app", return_value=True) as flash_app, \
+         patch.object(hardware, "_send_panda_heartbeat", side_effect=[True, True]), \
+         patch.object(hardware, "reset_panda") as reset, \
+         patch.object(hardware.time, "sleep"):
+      self.assertTrue(hardware.wake_panda())
+    reset.assert_not_called()
+    flash_app.assert_called_once_with(fw_dir / "panda_h7.bin.signed")
+
+  def test_wake_panda_recovers_blank_panda_via_rom_bootloader(self):
+    fw_dir = self.root / "panda_fw"
+    fw_dir.mkdir()
+    (fw_dir / "bootstub.panda_h7.bin").write_bytes(b"bootstub")
+    (fw_dir / "panda_h7.bin.signed").write_bytes(b"app")
+    marker = self.root / "run/vamos/panda-bootkick-cleared"
+    with patch.object(hardware, "PANDA_FW_DIR", fw_dir), \
+         patch.object(hardware, "PANDA_BOOTKICK_CLEARED", marker), \
+         patch.object(hardware, "_get_panda_info", side_effect=[
+           None,
+           None,
+           (b"\x01" * 12, 0x0A, hardware._PANDA_PID_BOOTSTUB),
+           (b"\x01" * 12, 0x0A, hardware._PANDA_PID_APP),
+         ]), \
+         patch.object(hardware, "_recover_panda_rom", return_value=True) as recover, \
+         patch.object(hardware, "_flash_panda_app", return_value=True) as flash_app, \
+         patch.object(hardware, "_send_panda_heartbeat", side_effect=[True, True]), \
+         patch.object(hardware, "reset_panda") as reset, \
+         patch.object(hardware.time, "sleep"):
+      self.assertTrue(hardware.wake_panda())
+    reset.assert_called_once_with(bootloader=False)
+    recover.assert_called_once_with(fw_dir / "bootstub.panda_h7.bin")
+    flash_app.assert_called_once_with(fw_dir / "panda_h7.bin.signed")
 
   def test_wake_panda_returns_false_when_no_panda_responds(self):
-    with patch.object(hardware, "_send_panda_heartbeat", side_effect=[False, False]), \
+    with patch.object(hardware, "PANDA_FW_DIR", self.root / "empty"), \
+         patch.object(hardware, "_get_panda_info", side_effect=[None, None]), \
          patch.object(hardware, "reset_panda") as reset, \
          patch.object(hardware.time, "sleep") as sleep:
       self.assertFalse(hardware.wake_panda())

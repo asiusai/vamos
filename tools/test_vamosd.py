@@ -556,6 +556,8 @@ class PairingConfirmationTest(unittest.TestCase):
       now = 100.
       root = Path(tempfile.mkdtemp(prefix="pair-confirm.", dir=ROOT))
       confirmation = Confirmation(lambda: True, root=root, clock=lambda: now)
+      # Group vamos (soundd) must be able to traverse the pairing dir and read status.json/speech.json.
+      self.assertEqual(root.stat().st_mode & 0o777, 0o750)
       # Short press confirms
       task = asyncio.create_task(confirmation.request("/dev/1", 123456))
       await asyncio.sleep(0)
