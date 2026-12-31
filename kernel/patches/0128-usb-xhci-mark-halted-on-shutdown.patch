@@ -1,0 +1,35 @@
+From: Asius <dev@asius.ai>
+Subject: [PATCH] usb: xhci: mark host halted in xhci_shutdown before xhci_halt
+
+During system shutdown on Qualcomm DWC3 platforms, xhci_shutdown() runs
+before dwc3_qcom_remove() (registered as dwc3_qcom_driver.shutdown).
+xhci_shutdown() calls xhci_halt() -> xhci_quiesce(), which clears CMD_RUN
+and disables all xHCI interrupts. If xhci_halt() returns -ETIMEDOUT while
+active USB transfers are still in flight (for example on AIC8800D80),
+xhci_halt() returns early without setting XHCI_STATE_HALTED or
+CMD_RING_STATE_STOPPED.
+
+Moments later, dwc3_qcom_remove() unregisters the child xhci platform
+device, calling usb_remove_hcd() -> xhci_urb_dequeue(). Because
+XHCI_STATE_HALTED is unset, xhci_urb_dequeue() queues a TRB_STOP_RING
+command to the already quiesced, IRQ-disabled controller and stalls
+reboot for the full 5 s xHCI command timeout ("xHCI host not responding
+to stop endpoint command").
+
+Match xhci_stop() and set XHCI_STATE_HALTED and CMD_RING_STATE_STOPPED
+under xhci->lock before calling xhci_halt() in xhci_shutdown().
+
+---
+diff --git a/drivers/usb/host/xhci.c b/drivers/usb/host/xhci.c
+index 111111111111..222222222222 100644
+--- a/drivers/usb/host/xhci.c
++++ b/drivers/usb/host/xhci.c
+@@ -765,6 +765,8 @@ void xhci_shutdown(struct usb_hcd *hcd)
+ 	}
+ 
+ 	spin_lock_irq(&xhci->lock);
++	xhci->xhc_state |= XHCI_STATE_HALTED;
++	xhci->cmd_ring_state = CMD_RING_STATE_STOPPED;
+ 	xhci_halt(xhci);
+ 
+ 	/*

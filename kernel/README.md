@@ -80,6 +80,7 @@ by subsystem. Original authors remain credited in patch headers and source.
 | 0125 | Implement `qcom_pcie_remove()` and expose `qcom-pcie` bind/unbind so `vamos-ethernet` powers down the entire unused `pcie0` root complex, QMP PHY, clocks, GDSC, regulators, and RTL8111h (`PERST#`) when no Ethernet cable is attached |
 | 0126 | Lower CAMSS_7280 `vfe_bpl_align_pix` from 2048 to 128 (`1344 -> 1408` matching Venus NV12 stride) and add `VFE_SET_UV_OFFSET` ioctl on `camss-video` so VFE175 writes NV12 directly into VisionIPC buffers without per-frame CPU copy |
 | 0127 | Skip the deadlocking `q6apm_get_apm_state()` call inside `apm_probe()` before `apr_device_probe()` installs `svc.callback`, eliminating the 5 s `CMD timeout for [1001021] opcode` audio boot stall |
+| 0128 | Set `XHCI_STATE_HALTED` and `CMD_RING_STATE_STOPPED` in `xhci_shutdown()` before `xhci_halt()` (matching `xhci_stop()`), eliminating the 5.2 s stop-endpoint timeout when `dwc3_qcom_remove()` tears down `xhci` after a `-110` halt timeout |
 
 Patches 0103-0116 come from the pinned
 [Armbian QCS6490 series](https://github.com/armbian/build/tree/c17c62a7c4cf435de60e650831274a9291ced2c2/patch/kernel/archive/qcs6490-7.3).
