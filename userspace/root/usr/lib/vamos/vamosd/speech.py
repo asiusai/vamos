@@ -5,14 +5,14 @@ itself (it owns the speaker while it runs); then the agent stays quiet. The spea
 """
 from __future__ import annotations
 
+from array import array
 import math
 import subprocess
+import sys
 import threading
 import time
 import wave
 from pathlib import Path
-
-import numpy as np
 
 from vamos.vamosd.log import log
 from vamos.vamosd.pairing_confirmation import RUNTIME, read_announcement, read_confirmation
@@ -22,29 +22,54 @@ SOUNDS = Path("/usr/share/vamos/sounds/pairing")
 OUTPUT = RUNTIME / "speech.wav"
 HPF_HZ = 800.0
 SPEECH_PEAK = 0.85
+IDLE_POLL_SECONDS = 4.0
+ACTIVE_POLL_SECONDS = 0.25
+
+_wake = threading.Event()
+
+
+def notify() -> None:
+  """Wake the pairing speech loop immediately after a pairing or subscriber change."""
+  _wake.set()
 
 
 def _highpass_pcm16(frames: bytes, sample_rate: int) -> bytes:
-  samples = np.frombuffer(frames, dtype="<i2").astype(np.float64) / 32768.0
-  n = len(samples)
-  if not n or sample_rate <= 0:
+  if not frames or sample_rate <= 0:
     return frames
-  nfft = 1 << int(math.ceil(math.log2(n + 2048)))
-  w = 2.0 * np.pi * np.fft.rfftfreq(nfft)
-  z1 = np.exp(-1j * w)
-  z2 = z1 * z1
+  samples = array("h")
+  samples.frombytes(frames)
+  if sys.byteorder != "little":
+    samples.byteswap()
+  n = len(samples)
+  if not n:
+    return frames
   w0 = 2.0 * math.pi * HPF_HZ / sample_rate
   cw, sw = math.cos(w0), math.sin(w0)
   alpha = sw / math.sqrt(2.0)
   a0 = 1.0 + alpha
-  b0, b1, b2 = (1.0 + cw) / (2.0 * a0), -(1.0 + cw) / a0, (1.0 + cw) / (2.0 * a0)
-  a1, a2 = -2.0 * cw / a0, (1.0 - alpha) / a0
-  h = (b0 + b1 * z1 + b2 * z2) / (1.0 + a1 * z1 + a2 * z2)
-  y = np.fft.irfft(np.fft.rfft(samples, n=nfft) * h, n=nfft)[:n]
-  peak = float(np.max(np.abs(y)))
-  if peak > SPEECH_PEAK:
-    y *= SPEECH_PEAK / peak
-  return np.clip(np.round(y * 32768.0), -32768, 32767).astype("<i2").tobytes()
+  b0 = (1.0 + cw) / (2.0 * a0)
+  b1 = -(1.0 + cw) / a0
+  b2 = b0
+  a1 = -2.0 * cw / a0
+  a2 = (1.0 - alpha) / a0
+  z1 = z2 = 0.0
+  peak = 0.0
+  inv = 1.0 / 32768.0
+  filtered = [0.0] * n
+  for i, s in enumerate(samples):
+    x = s * inv
+    y = b0 * x + z1
+    z1 = b1 * x - a1 * y + z2
+    z2 = b2 * x - a2 * y
+    filtered[i] = y
+    ay = -y if y < 0.0 else y
+    if ay > peak:
+      peak = ay
+  scale = (SPEECH_PEAK / peak) * 32768.0 if peak > SPEECH_PEAK else 32768.0
+  out = array("h", (max(-32768, min(32767, round(y * scale))) for y in filtered))
+  if sys.byteorder != "little":
+    out.byteswap()
+  return out.tobytes()
 
 
 def clip_frames(name: str, root: Path = SOUNDS) -> tuple[bytes, tuple]:
@@ -162,12 +187,22 @@ class Speech:
 
 def run(stop: threading.Event) -> None:
   speech = Speech()
+
+  def _wake_on_stop() -> None:
+    stop.wait()
+    _wake.set()
+
+  threading.Thread(target=_wake_on_stop, daemon=True, name="speech-stop").start()
   try:
     while not stop.is_set():
+      _wake.clear()
       try:
         speech.update(time.monotonic())
       except Exception:
         log.exception("agent.speech.failed")
-      stop.wait(1.0 if program.speaks_pairing() else .1)
+      if stop.is_set():
+        break
+      active = speech.player is not None or speech.request_id is not None
+      _wake.wait(ACTIVE_POLL_SECONDS if active else IDLE_POLL_SECONDS)
   finally:
     speech.stop()

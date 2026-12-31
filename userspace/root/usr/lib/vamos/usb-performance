@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -IS
 """Keep SuperSpeed host interrupts out of deep-idle wake latency."""
 
 from __future__ import annotations

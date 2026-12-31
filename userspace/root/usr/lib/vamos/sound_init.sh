@@ -9,8 +9,17 @@ echo "Dragon sound card online"
 chgrp audio /dev/snd/*
 chmod 660 /dev/snd/*
 
-while ! amixer -D hw:0 controls 2>/dev/null | \
-    grep -q "RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1"; do
+# Keep both physical outputs described by the kernel/topology. Panda remains
+# the compatibility default; writing "aux" to /data/vamos/audio-output
+# selects the Dragon headphone output on the next service start.
+audio_output="$(cat /data/vamos/audio-output 2>/dev/null || true)"
+if [ "$audio_output" = "aux" ]; then
+  ready_control="RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1"
+else
+  ready_control="PRIMARY_MI2S_RX Audio Mixer MultiMedia1"
+fi
+
+while ! amixer -D hw:0 controls 2>/dev/null | grep -Fq "$ready_control"; do
   sleep 0.05
 done
 echo "Dragon AUX and Panda playback controls ready"
@@ -22,21 +31,12 @@ if [ ! -x /data/launch.sh ] && [ -x /usr/bin/vamos-hardware ]; then
   /usr/bin/vamos-hardware panda-wake || true
 fi
 
-# Keep both physical outputs described by the kernel/topology. Panda remains
-# the compatibility default; writing "aux" to /data/vamos/audio-output
-# selects the Dragon headphone output on the next service start.
-audio_output="$(cat /data/vamos/audio-output 2>/dev/null || true)"
+# Apply mixer controls in one amixer invocation. Only enable the WCD938x
+# headphone amplifier path when AUX output is selected.
 if [ "$audio_output" = "aux" ]; then
-  route_cmds='cset name="PRIMARY_MI2S_RX Audio Mixer MultiMedia1" 0
-cset name="RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1" 1'
-else
-  route_cmds='cset name="RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1" 0
-cset name="PRIMARY_MI2S_RX Audio Mixer MultiMedia1" 1'
-fi
-
-# Apply all mixer controls in one amixer invocation (upstream Dragon Q6A UCM settings).
-amixer -q -D hw:0 -s <<EOF
-$route_cmds
+  amixer -q -D hw:0 -s <<EOF
+cset name="PRIMARY_MI2S_RX Audio Mixer MultiMedia1" 0
+cset name="RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1" 1
 cset name="HPHL_RDAC Switch" 1
 cset name="HPHR_RDAC Switch" 1
 cset name="HPHL Switch" 1
@@ -55,3 +55,10 @@ cset name="RX INT0 DEM MUX" CLSH_DSM_OUT
 cset name="RX INT1 DEM MUX" CLSH_DSM_OUT
 cset name="MultiMedia3 Mixer PRIMARY_MI2S_TX" 1
 EOF
+else
+  amixer -q -D hw:0 -s <<EOF
+cset name="RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1" 0
+cset name="PRIMARY_MI2S_RX Audio Mixer MultiMedia1" 1
+cset name="MultiMedia3 Mixer PRIMARY_MI2S_TX" 1
+EOF
+fi

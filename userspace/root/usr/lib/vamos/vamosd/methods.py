@@ -4,11 +4,10 @@ from __future__ import annotations
 import base64
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
-
-import requests
 
 from vamos.vamosd import agent_tools
 from vamos.vamosd import network as _network  # noqa: F401  registers the network methods
@@ -124,6 +123,14 @@ def uninstallStack() -> dict[str, Any]:
   return stack.uninstall()
 
 
+def __getattr__(name: str) -> Any:
+  if name == "requests":
+    import requests as mod
+    globals()["requests"] = mod
+    return mod
+  raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 @dispatcher.add_method(name=_string)
 def setDeviceName(name: str) -> dict[str, str]:
   name = name.strip()
@@ -135,6 +142,9 @@ def setDeviceName(name: str) -> dict[str, str]:
     sync_device_hostname(name)
   except Exception:
     log.exception("agent.hostname_failed")
+  bluetoothd = sys.modules.get("vamos.vamosd.bluetoothd")
+  if bluetoothd is not None:
+    bluetoothd.wake_advertisement()
   return {"name": name}
 
 
@@ -247,7 +257,10 @@ def setGithubUsername(username: str) -> dict[str, str | None]:
     params.remove("GithubUsername")
     params.remove("GithubSshKeys")
     return {"username": None}
-  with requests.get(f"https://github.com/{username}.keys", timeout=15, allow_redirects=False, stream=True) as response:
+  req = globals().get("requests")
+  if req is None:
+    req = __getattr__("requests")
+  with req.get(f"https://github.com/{username}.keys", timeout=15, allow_redirects=False, stream=True) as response:
     response.raise_for_status()
     if response.status_code != 200:
       raise ValueError(f"Unexpected response status {response.status_code} for user '{username}'")

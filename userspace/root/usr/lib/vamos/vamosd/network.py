@@ -211,8 +211,8 @@ def _active_wifi_connection() -> str:
   return ""
 
 
-def _active_ethernet_interface() -> str:
-  output = _nmcli(["-t", "--escape", "yes", "-f", "DEVICE,TYPE,STATE", "device", "status"])
+def _active_ethernet_interface(status_output: str | None = None) -> str:
+  output = _nmcli(["-t", "--escape", "yes", "-f", "DEVICE,TYPE,STATE", "device", "status"]) if status_output is None else status_output
   for line in output.splitlines():
     fields = _nmcli_fields(line)
     if len(fields) >= 3 and fields[1] == "ethernet" and fields[2].startswith("connected"):
@@ -248,8 +248,8 @@ def _nmcli_wifi_networks() -> list[dict[str, str | int | bool]]:
   return sorted(networks_by_ssid.values(), key=lambda n: (not bool(n["connected"]), not bool(n["saved"]), -int(n["strength"]), str(n["ssid"]).lower()))
 
 
-def _nmcli_wifi_state(networks: list[dict[str, str | int | bool]]) -> dict[str, str | None]:
-  output = _nmcli(["-t", "--escape", "yes", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"])
+def _nmcli_wifi_state(networks: list[dict[str, str | int | bool]], status_output: str | None = None) -> dict[str, str | None]:
+  output = _nmcli(["-t", "--escape", "yes", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"]) if status_output is None else status_output
   for line in output.splitlines():
     fields = _nmcli_fields(line)
     # VamOS can expose a separate AP while wlan0 remains the upstream station.
@@ -293,8 +293,9 @@ def getNetworkState(scan: bool = False) -> dict:
   local_ips = [ip for ip in _local_ips() if ip["interface"] != "lo"]
   wifi_ip = next((ip["address"] for ip in local_ips if ip["interface"] == "wlan0"), "")
   networks = _nmcli_wifi_networks()
-  wifi_state = _nmcli_wifi_state(networks)
-  ethernet_interface = _active_ethernet_interface()
+  device_status = _nmcli(["-t", "--escape", "yes", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"])
+  wifi_state = _nmcli_wifi_state(networks, device_status)
+  ethernet_interface = _active_ethernet_interface(device_status)
   local_ip = wifi_ip or next((ip["address"] for ip in local_ips if ip["interface"] == ethernet_interface), "")
   network_type = _network_type(wifi_state, ethernet_interface)
   if network_type != "none" and _last_network_type == "none":

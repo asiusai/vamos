@@ -69,6 +69,9 @@ _wake_event = threading.Event()
 def wake() -> None:
   """Interrupt backoff sleep so the relay reconnects immediately after a network or ApiHost change."""
   _wake_event.set()
+  relay = sys.modules.get("vamos.vamosd.relay")
+  if relay is not None:
+    relay.notify_host_change()
 
 
 def backoff(retries: int, *, long: bool = False) -> float:
@@ -357,7 +360,7 @@ def run() -> None:
     _wake_event.clear()
     relay_host = params.get("ApiHost", return_default=True)
     if not relay_host:
-      _wake_event.wait(1)
+      _wake_event.wait(30.0)
       continue
     ws = None
     unregistered = False

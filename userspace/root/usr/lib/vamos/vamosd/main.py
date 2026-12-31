@@ -19,13 +19,16 @@ def send_peer(to: str, body: dict) -> None:
   relay.send_peer_payload(to, body)
 
 
-def _thread(target, *args, name: str) -> threading.Thread:
+def _thread(target, *args, name: str, stop: threading.Event, on_exit) -> threading.Thread:
   def run():
     try:
       target(*args)
     except Exception:
       log.exception("agent.thread_failed name=%s", name)
-      raise
+    finally:
+      if not stop.is_set():
+        log.event("agent.thread_exited_early", name=name)
+        on_exit()
   thread = threading.Thread(target=run, daemon=True, name=name)
   thread.start()
   return thread
@@ -46,6 +49,19 @@ def _on_program_change() -> None:
 
 def main() -> int:
   stop = threading.Event()
+  thread_failed = threading.Event()
+  wake_lock = threading.Lock()
+  wake_ref: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+
+  def on_thread_exit() -> None:
+    thread_failed.set()
+    with wake_lock:
+      ref = wake_ref[0] if wake_ref else None
+    if ref is not None:
+      loop, done = ref
+      if not loop.is_closed():
+        loop.call_soon_threadsafe(done.set)
+
   program.peer_sender = send_peer
   program.on_change = _on_program_change
   try:
@@ -53,19 +69,25 @@ def main() -> int:
   except Exception:
     log.exception("agent.hostname_failed")
 
-  threads = [
-    _thread(program.serve, stop, name="program"),
-    _thread(relayd.run, name="relay"),
-    _thread(leds.run, stop, name="leds"),
-    _thread(speech.run, stop, name="speech"),
-  ]
+  _thread(program.serve, stop, name="program", stop=stop, on_exit=on_thread_exit)
+  _thread(relayd.run, name="relay", stop=stop, on_exit=on_thread_exit)
+  _thread(leds.run, stop, name="leds", stop=stop, on_exit=on_thread_exit)
+  _thread(speech.run, stop, name="speech", stop=stop, on_exit=on_thread_exit)
 
   async def bluetooth() -> None:
     done = asyncio.Event()
     loop = asyncio.get_running_loop()
+    with wake_lock:
+      wake_ref.append((loop, done))
+    if thread_failed.is_set():
+      done.set()
     for sig in (signal.SIGINT, signal.SIGTERM):
       loop.add_signal_handler(sig, done.set)
-    await bluetoothd.run_bluez(done)
+    try:
+      await bluetoothd.run_bluez(done)
+    finally:
+      with wake_lock:
+        wake_ref.clear()
 
   log.event("agent.started")
   try:
@@ -73,7 +95,7 @@ def main() -> int:
   finally:
     stop.set()
   # Any thread that ends early is a fault: runit restarts the agent.
-  return 0 if all(thread.is_alive() for thread in threads[:1]) else 1
+  return 1 if thread_failed.is_set() else 0
 
 
 if __name__ == "__main__":

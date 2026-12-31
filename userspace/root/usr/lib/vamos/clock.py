@@ -176,7 +176,7 @@ def parse_chrony_tracking(text, now):
   target = now + correction
   if not all(math.isfinite(value) for value in (reference, correction, delay, dispersion)):
     raise ValueError('Invalid authenticated time sample')
-  if not 1 <= stratum <= 15 or not 0 <= target - reference <= 180 or not 0 <= delay / 2 + dispersion <= 2:
+  if not 1 <= stratum <= 15 or not 0 <= target - reference <= 360 or not 0 <= delay / 2 + dispersion <= 2:
     raise ValueError('Stale or unreliable authenticated time sample')
   return target
 
@@ -214,7 +214,7 @@ def serve():
           print(f'clock: NTS not ready: {error_name}', flush=True)
           last_error = error_name
         failures += 1
-      delay = 15 if success else NTS_RETRY_BACKOFF[min(failures - 1, len(NTS_RETRY_BACKOFF) - 1)]
+      delay = 180 if success else NTS_RETRY_BACKOFF[min(failures - 1, len(NTS_RETRY_BACKOFF) - 1)]
       next_poll = time.monotonic() + delay
     if now >= next_save:
       try:
@@ -222,10 +222,10 @@ def serve():
           checkpoint()
       except (OSError, ValueError) as error:
         print(f'clock: checkpoint: {error}', flush=True)
-      next_save = time.monotonic() + 30
+      next_save = time.monotonic() + 300
     wait = min(next_poll, next_save) - time.monotonic()
     if wait > 0:
-      stop_event.wait(min(5.0, wait))
+      stop_event.wait(wait)
   with locked():
     checkpoint()
 

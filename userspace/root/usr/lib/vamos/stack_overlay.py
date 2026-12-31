@@ -58,8 +58,29 @@ def _fs_type(fd: int) -> int:
 class Staging:
   def __init__(self, data: str = DATA):
     self.uid = pwd.getpwnam(STACK_USER).pw_uid
-    self.data = _open(None, data, 0)
-    self.staging = _open(self.data, STAGING, self.uid)
+    self.data: int | None = _open(None, data, 0)
+    self.staging: int | None = None
+    try:
+      self.staging = _open(self.data, STAGING, self.uid)
+    except BaseException:
+      self.close()
+      raise
+
+  def close(self) -> None:
+    for attr in ("staging", "data"):
+      fd = getattr(self, attr, None)
+      if fd is not None:
+        setattr(self, attr, None)
+        try:
+          os.close(fd)
+        except OSError:
+          pass
+
+  def __enter__(self) -> Staging:
+    return self
+
+  def __exit__(self, *args) -> None:
+    self.close()
 
   def mounted(self) -> bool:
     merged = _open(self.staging, "merged", self.uid)
@@ -73,20 +94,28 @@ class Staging:
       raise OverlayError(f"invalid stack folder {folder!r}")
     if self.mounted():
       raise OverlayError("the staging overlay is already mounted")
-    lower = _open(self.data, folder, self.uid)
-    upper = _open(self.staging, "upper", self.uid)
-    work = _open(self.staging, "metadata", self.uid)
-    merged = _open(self.staging, "merged", self.uid)
-    options = f"lowerdir=/proc/self/fd/{lower},upperdir=/proc/self/fd/{upper},workdir=/proc/self/fd/{work}"
-    _check(_libc.mount(b"none", f"/proc/self/fd/{merged}".encode(), b"overlay", ctypes.c_ulong(0), options.encode()), "mount")
-    # OverlayFS creates its work folder for root with mode 0. The program removes the staging folder later.
-    work_dir = _open(work, ".", None, path=False)
+    lower = upper = work = merged = None
     try:
-      inner = os.open("work", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=work_dir)
-      os.fchmod(inner, 0o755)
-      os.close(inner)
+      lower = _open(self.data, folder, self.uid)
+      upper = _open(self.staging, "upper", self.uid)
+      work = _open(self.staging, "metadata", self.uid)
+      merged = _open(self.staging, "merged", self.uid)
+      options = f"lowerdir=/proc/self/fd/{lower},upperdir=/proc/self/fd/{upper},workdir=/proc/self/fd/{work}"
+      _check(_libc.mount(b"none", f"/proc/self/fd/{merged}".encode(), b"overlay", ctypes.c_ulong(0), options.encode()), "mount")
+      # OverlayFS creates its work folder for root with mode 0. The program removes the staging folder later.
+      work_dir = _open(work, ".", None, path=False)
+      try:
+        inner = os.open("work", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=work_dir)
+        try:
+          os.fchmod(inner, 0o755)
+        finally:
+          os.close(inner)
+      finally:
+        os.close(work_dir)
     finally:
-      os.close(work_dir)
+      for fd in (merged, work, upper, lower):
+        if fd is not None:
+          os.close(fd)
 
   def unmount(self) -> None:
     merged = _open(self.staging, "merged", self.uid)
@@ -118,13 +147,13 @@ def main(argv: list[str] | None = None) -> int:
   commands.add_parser("clean")
   args = parser.parse_args(argv)
   try:
-    staging = Staging()
-    if args.command == "mount":
-      staging.mount(args.folder)
-    elif args.command == "unmount":
-      staging.unmount()
-    else:
-      staging.clean()
+    with Staging() as staging:
+      if args.command == "mount":
+        staging.mount(args.folder)
+      elif args.command == "unmount":
+        staging.unmount()
+      else:
+        staging.clean()
   except OverlayError as error:
     print(f"vamos-stack-overlay: {error}", file=sys.stderr)
     return 1

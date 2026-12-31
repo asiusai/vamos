@@ -1,10 +1,13 @@
 from pathlib import Path
+import threading
 
 from vamos.vamosd.pqc import BASE58, ROOT_FILE_BYTES, RootIdentity
 
 IDENTITY_HASH_BYTES = 32
 IDENTITY_LEN = 44
 PRIVATE_KEY_PATH = Path("/persist/asius/identity.seed")
+_KEY_CACHE_LOCK = threading.Lock()
+_KEY_CACHE: tuple[tuple[Path, int, int, int], RootIdentity] | None = None
 
 
 def private_key_path() -> Path:
@@ -40,8 +43,19 @@ def is_identity(value: str | None) -> bool:
 
 
 def get_device_private_key() -> RootIdentity:
-  with private_key_path().open('rb') as source:
-    return RootIdentity.from_file_bytes(source.read(ROOT_FILE_BYTES + 1))
+  global _KEY_CACHE
+  path = private_key_path()
+  st = path.stat()
+  stamp = (path, st.st_ino, st.st_mtime_ns, st.st_size)
+  with _KEY_CACHE_LOCK:
+    cached = _KEY_CACHE
+    if cached is not None and cached[0] == stamp:
+      return cached[1]
+  with path.open('rb') as source:
+    identity = RootIdentity.from_file_bytes(source.read(ROOT_FILE_BYTES + 1))
+  with _KEY_CACHE_LOCK:
+    _KEY_CACHE = (stamp, identity)
+  return identity
 
 
 def get_device_identity() -> str:

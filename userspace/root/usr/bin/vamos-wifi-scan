@@ -1,4 +1,4 @@
-#!/usr/local/venv/bin/python3
+#!/usr/local/venv/bin/python3 -I
 """Find saved Wi-Fi networks within seconds while the station is disconnected, at a low cost.
 
 NetworkManager backs its own scans off to two minutes, so a phone hotspot that starts later can take that long to
@@ -30,7 +30,7 @@ PROFILES = Path('/etc/NetworkManager/system-connections')
 CHANNELS = [2412 + 5 * i for i in range(13)] + [5180, 5200, 5220, 5240, 5745, 5765, 5785, 5805, 5825]
 SCAN_TIMEOUT = 5.0    # s; a full scan takes about 1 s
 CHECK = 1.0           # s between checks while disconnected
-CONNECTED_CHECK = 2.0  # s between checks while connected or without a saved profile
+CONNECTED_CHECK = 10.0  # s between checks while connected or without a saved profile
 RETRY = 0.2           # s after a rejected scan: wpa_supplicant is busy
 WAIT_INTERFACE = 0.02  # s between checks for wlan0 at boot, in sysfs and then in wpa_supplicant. NetworkManager starts
                        # a full 1.5 s scan right after it adds wlan0; the first scan here must start before it.

@@ -120,8 +120,8 @@ RUN for svc in \
     ln -sf /etc/sv/$svc /etc/runit/runsvdir/default/; \
   done
 
-# Remove udevd service - we start udevd in runit stage 1, no need for service
-RUN rm -f /etc/runit/runsvdir/default/udevd
+# Remove udevd (started in stage 1) and unused cronie services.
+RUN rm -f /etc/runit/runsvdir/default/udevd /etc/runit/runsvdir/default/cronie
 
 # Set executable permissions
 RUN chmod +x /usr/lib/vamos/stack-prepare /usr/lib/vamos/stack-remove /usr/lib/vamos/factory-reset /usr/lib/vamos/rotate-log /etc/sv/stack/run /usr/lib/vamos/get-serial.sh /usr/lib/vamos/set_ssh.sh /usr/lib/vamos/set_ncm.sh /usr/bin/journalctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /usr/bin/vamos-stack-overlay /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware

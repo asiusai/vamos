@@ -23,8 +23,10 @@ def enable_pairing_mode() -> None:
 
 def disable_pairing_mode(completed: bool = False) -> None:
   if Settings().get(BLUETOOTH_PAIRING_UNTIL_PARAM) is not None:
+    Settings().remove(BLUETOOTH_PAIRING_UNTIL_PARAM)
     announce('success' if completed else 'failed')
-  Settings().remove(BLUETOOTH_PAIRING_UNTIL_PARAM)
+  else:
+    Settings().remove(BLUETOOTH_PAIRING_UNTIL_PARAM)
 
 
 def pairing_mode_active() -> bool:

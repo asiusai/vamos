@@ -23,7 +23,7 @@ from vamos.vamosd.pairing_mode import pairing_mode_active
 from vamos.vamosd.program import program
 
 RUNTIME_HZ = 20.
-IDLE_POLL_SECONDS = .5
+IDLE_POLL_SECONDS = 5.0
 LED_REFRESH_SECONDS = 30.
 CAM_LED_RETRY_INTERVAL = 5.
 CAM_LED_SYSFS_ROOT = Path("/sys/class/leds")
@@ -266,7 +266,8 @@ class DeviceButtons:
   next_scan: float = 0.
 
   def poll(self, now: float) -> list[ButtonEvent]:
-    if now >= self.next_scan:
+    has_open = any(button.fd is not None for button in self.buttons.values())
+    if not has_open and now >= self.next_scan:
       paths = find_button_keys()
       for path in self.buttons.keys() - set(paths):
         self.buttons.pop(path).close()
@@ -293,7 +294,17 @@ def system_channels(now: float, pairing: bool, confirmation: dict | None, progra
   return None
 
 
+_wake_fn = None
+
+
+def notify() -> None:
+  fn = _wake_fn
+  if fn is not None:
+    fn()
+
+
 def run(stop: threading.Event) -> None:
+  global _wake_fn
   leds = CameraLeds()
   buttons = DeviceButtons()
   pairing, confirmation, installed = False, None, False
@@ -309,7 +320,13 @@ def run(stop: threading.Event) -> None:
     except OSError:
       pass
 
+  def _wake_on_stop() -> None:
+    stop.wait()
+    _wake()
+
+  _wake_fn = _wake
   program.on_leds_change = _wake
+  threading.Thread(target=_wake_on_stop, daemon=True, name="leds-stop").start()
   try:
     while not stop.is_set():
       now = time.monotonic()
@@ -321,7 +338,7 @@ def run(stop: threading.Event) -> None:
       if now >= next_state_read:
         pairing = pairing_mode_active()
         confirmation = read_confirmation() if pairing else None
-        installed = stack.installed() is not None
+        installed = stack.LAUNCH.exists() or (stack.installed() is not None)
         next_state_read = now + (.2 if pairing else IDLE_POLL_SECONDS)
       channels = system_channels(now, pairing, confirmation, program.leds(), installed)
       if channels is not None:
@@ -342,9 +359,12 @@ def run(stop: threading.Event) -> None:
               os.read(wake_r, 4096)
             except OSError:
               pass
+            next_state_read = 0.
         except OSError:
           stop.wait(min(wait_s, .05))
   finally:
+    if _wake_fn is _wake:
+      _wake_fn = None
     if program.on_leds_change is _wake:
       program.on_leds_change = None
     for fd in (wake_r, wake_w):

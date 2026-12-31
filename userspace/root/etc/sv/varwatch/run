@@ -1,2 +1,2 @@
 #!/bin/sh
-exec /usr/bin/vamos-varwatch
+exec /usr/bin/vamos-varwatch /var/log 70 60

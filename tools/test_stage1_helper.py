@@ -81,6 +81,85 @@ class Stage1HelperTests(unittest.TestCase):
       source = (library / (module.split(".")[1] + ".py")).read_text()
       self.assertRegex(source, r"(?m)^def main\(argv")
 
+  def test_stack_overlay_closes_descriptors_on_error_and_exit(self):
+    from unittest import mock
+
+    overlay_spec = importlib.util.spec_from_file_location("vamos_stack_overlay", ROOT / "userspace/root/usr/lib/vamos/stack_overlay.py")
+    overlay = importlib.util.module_from_spec(overlay_spec)
+    overlay_spec.loader.exec_module(overlay)
+
+    root = Path(self.temporary.name) / "overlay-data"
+    for rel in ("safe_staging/upper", "safe_staging/metadata", "safe_staging/merged", "openpilot"):
+      (root / rel).mkdir(parents=True)
+
+    uid = os.getuid()
+    closed = []
+    real_close = os.close
+
+    def track_close(fd: int) -> None:
+      closed.append(fd)
+      real_close(fd)
+
+    with mock.patch.object(overlay.pwd, "getpwnam", return_value=mock.Mock(pw_uid=uid)), \
+         mock.patch.object(overlay, "_open", side_effect=lambda parent, name, _uid, path=True: os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=parent)), \
+         mock.patch.object(overlay, "_fs_type", return_value=0), \
+         mock.patch.object(overlay._libc, "mount", return_value=-1), \
+         mock.patch.object(overlay.os, "close", side_effect=track_close):
+      with overlay.Staging(str(root)) as staging:
+        with self.assertRaises(overlay.OverlayError):
+          staging.mount("openpilot")
+    # 1 mounted() fd + 4 mount() fds (lower/upper/work/merged) + 2 Staging fds (data/staging) = 7 closes
+    self.assertEqual(len(closed), 7)
+
+  def test_boot_setup_preserves_vscode_server_while_cleaning_data_tmp(self):
+    from unittest import mock
+
+    setup_spec = importlib.util.spec_from_file_location("vamos_boot_setup", ROOT / "userspace/root/usr/lib/vamos/boot_setup.py")
+    boot_setup = importlib.util.module_from_spec(setup_spec)
+    setup_spec.loader.exec_module(boot_setup)
+
+    base = Path(self.temporary.name) / "fs"
+    data = base / "data"
+    home = base / "home/vamos"
+    (data / "tmp/vscode-server/bin").mkdir(parents=True)
+    keep = data / "tmp/vscode-server/bin/server"
+    keep.write_text("ok")
+    junk = data / "tmp/stale-file"
+    junk.write_text("bye")
+    (data / "tmp/stale-dir").mkdir()
+    (data / "tmp/stale-dir/a").write_text("bye")
+    home.mkdir(parents=True)
+    marker = base / "run/stack-prepared"
+    marker.parent.mkdir(parents=True)
+
+    uid, gid = os.getuid(), os.getgid()
+    fake_pw = mock.Mock(pw_uid=uid)
+    fake_gr = mock.Mock(gr_gid=gid)
+    orig_path = boot_setup.Path
+
+    def mapped_path(arg):
+      if arg == "/data":
+        return data
+      if arg == "/home/vamos":
+        return home
+      return orig_path(arg)
+
+    with mock.patch.object(boot_setup, "Path", side_effect=mapped_path), \
+         mock.patch.object(boot_setup, "UID_MIGRATED_STAMP", data / "vamos/.uid-migrated"), \
+         mock.patch.object(boot_setup, "STACK_PREPARED_MARKER", marker), \
+         mock.patch.object(boot_setup.pwd, "getpwnam", return_value=fake_pw), \
+         mock.patch.object(boot_setup.grp, "getgrnam", return_value=fake_gr), \
+         mock.patch.object(boot_setup.os, "chown"), \
+         mock.patch.object(boot_setup.os, "lchown"), \
+         mock.patch.object(boot_setup.os, "chmod"), \
+         mock.patch.object(boot_setup.os.path, "ismount", return_value=False):
+      boot_setup.data_dirs()
+
+    self.assertTrue(keep.is_file())
+    self.assertFalse(junk.exists())
+    self.assertFalse((data / "tmp/stale-dir").exists())
+    self.assertEqual(os.readlink(home / ".vscode-server"), "/data/tmp/vscode-server")
+
 
 if __name__ == "__main__":
   unittest.main()

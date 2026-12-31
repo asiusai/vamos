@@ -23,6 +23,21 @@ while [ ! -e /run/vamos-boot-healthy ]; do
   sleep 5
 done
 
+# Steady-state fast path: skip starting Python + cryptography when this exact
+# signed recipe was already verified and recorded for this SoC serial.
+state_file=/data/vamos/boot-firmware/state.json
+recipe_file=/usr/share/vamos/boot-firmware/uboot.json
+serial="$(cat /sys/devices/soc0/serial_number 2>/dev/null || true)"
+if [ -n "$serial" ] && [ -r "$state_file" ]; then
+  recipe_sha="$(sha256sum "$recipe_file" 2>/dev/null | cut -d' ' -f1 || true)"
+  if [ -n "$recipe_sha" ] &&
+     grep -Fq "\"recipe_sha256\": \"$recipe_sha\"" "$state_file" &&
+     grep -Fq "\"soc_serial\": \"$serial\"" "$state_file" &&
+     { grep -Fq '"state": "current"' "$state_file" || grep -Fq '"state": "installed"' "$state_file"; }; then
+    finished
+  fi
+fi
+
 attempt=0
 while true; do
   [ ! -e "$reboot_marker" ] || finished

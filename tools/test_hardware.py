@@ -112,11 +112,13 @@ class HardwarePolicyTest(unittest.TestCase):
     self.assertEqual(policies["policy0"][1].read_text(), "1689600")
 
   def test_usb_runtime_pm(self):
+    autosuspend = self.write(hardware.SYS / "devices/platform/soc@0/a600000.usb/power/autosuspend_delay_ms", "2000")
     usb_controls = [
       self.write(hardware.SYS / f"devices/platform/soc@0/{dev}/power/control", "on")
       for dev in ("a600000.usb", "88e3000.phy", "88e8000.phy")
     ]
     hardware.enable_usb_runtime_pm()
+    self.assertEqual(autosuspend.read_text(), "1000")
     self.assertEqual([p.read_text() for p in usb_controls], ["auto"] * 3)
 
   def test_thermal_policy_preserves_critical_and_unrelated_trips(self):

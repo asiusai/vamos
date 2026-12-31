@@ -1327,13 +1327,20 @@ class SecurityHardeningTest(unittest.TestCase):
     with mock.patch.object(keys, "device_key", return_value=identity):
       own = keys.public_keys()
       body = "A" * 43
-      # Registration on API origin is allowed
+      # Registration on API origin and percent-encoded spaces in nav paths are allowed
       auth = keys.sign_request({"aud": "https://api.asius.ai", "method": "POST",
                                 "path": f"/v1/devices/{own['identity']}/registration", "bodyHash": body})
       self.assertTrue(auth.startswith("Asius "))
-      # Control chars, dot segments, and non-canonical aud are rejected
+      self.assertTrue(keys.sign_request({"aud": "https://api.asius.ai", "method": "GET",
+                                         "path": "/v1/nav/geocode/Main%20St.json?q=a%20b", "bodyHash": body}).startswith("Asius "))
+      # Control chars, dot segments (raw and percent-encoded), encoded separators, and non-canonical aud are rejected
       for bad_req in (
         {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/../devices/x/storage", "bodyHash": body},
+        {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/%2e%2e/devices/x/storage", "bodyHash": body},
+        {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/%252e%252e/devices/x/storage", "bodyHash": body},
+        {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/foo%2fbar", "bodyHash": body},
+        {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/foo%5cbar", "bodyHash": body},
+        {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/search%00", "bodyHash": body},
         {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/./search", "bodyHash": body},
         {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/search\x00", "bodyHash": body},
         {"aud": "https://api.asius.ai", "method": "GET", "path": "/v1/nav/search\x7f", "bodyHash": body},
@@ -1620,6 +1627,145 @@ class RelaySocketTest(unittest.TestCase):
     self.assertFalse(ping_called)
     self.assertFalse(recv_called)
     self.assertEqual(logged, ["relayd.ws_send.exception"])
+
+
+class VamOSDOptimizationsAndModulesTest(unittest.TestCase):
+  def test_main_exits_nonzero_when_any_worker_thread_dies_early(self):
+    import asyncio
+    from vamos.vamosd import main as vamosd_main
+
+    for failing_name in ("program", "relay", "leds", "speech"):
+      with self.subTest(failing=failing_name):
+        async def fake_bluez(done: asyncio.Event) -> None:
+          await asyncio.wait_for(done.wait(), timeout=2.0)
+
+        def _ok_stop(stop: threading.Event) -> None:
+          stop.wait(2.0)
+
+        def _ok_relay() -> None:
+          time.sleep(2.0)
+
+        def _crash(*_args) -> None:
+          raise RuntimeError(f"{failing_name} crashed")
+
+        with mock.patch.object(vamosd_main, "sync_device_hostname"), \
+             mock.patch.object(vamosd_main, "get_device_name", return_value="test"), \
+             mock.patch.object(vamosd_main.bluetoothd, "run_bluez", side_effect=fake_bluez), \
+             mock.patch.object(vamosd_main.program, "serve", side_effect=_crash if failing_name == "program" else _ok_stop), \
+             mock.patch.object(vamosd_main.relayd, "run", side_effect=_crash if failing_name == "relay" else _ok_relay), \
+             mock.patch.object(vamosd_main.leds, "run", side_effect=_crash if failing_name == "leds" else _ok_stop), \
+             mock.patch.object(vamosd_main.speech, "run", side_effect=_crash if failing_name == "speech" else _ok_stop):
+          self.assertEqual(vamosd_main.main(), 1)
+
+  def test_speech_highpass_attenuates_low_freq_without_numpy(self):
+    from array import array
+    import math
+
+    sr = 16000
+    n = 1600
+    low = array("h", (int(16000 * math.sin(2 * math.pi * 100 * i / sr)) for i in range(n))).tobytes()
+    high = array("h", (int(16000 * math.sin(2 * math.pi * 2400 * i / sr)) for i in range(n))).tobytes()
+    low_out = array("h")
+    low_out.frombytes(speech._highpass_pcm16(low, sr))
+    high_out = array("h")
+    high_out.frombytes(speech._highpass_pcm16(high, sr))
+    low_rms = math.sqrt(sum(v * v for v in low_out[400:]) / len(low_out[400:]))
+    high_rms = math.sqrt(sum(v * v for v in high_out[400:]) / len(high_out[400:]))
+    self.assertLess(low_rms, high_rms * 0.05)
+    self.assertGreater(high_rms, 9000)
+
+  def test_agent_tools_quotes_shell_cwd_and_caps_file_sizes(self):
+    with tempfile.TemporaryDirectory() as td:
+      weird = Path(td) / "a $(echo pwn) 'q' b"
+      weird.mkdir()
+      captured = []
+
+      def fake_popen(cmd, **kwargs):
+        captured.append(cmd)
+        proc = mock.Mock()
+        proc.pid = 999999
+        proc.poll.return_value = 0
+        proc.returncode = 0
+        proc.stdout = mock.Mock(read=mock.Mock(return_value=b""))
+        proc.stderr = mock.Mock(read=mock.Mock(return_value=b""))
+        return proc
+
+      with mock.patch.object(agent_tools, "AS_OWNER", ["sudo", "-n", "-u", "vamos"]), \
+           mock.patch.object(agent_tools, "_validate_cwd"), \
+           mock.patch.object(agent_tools.subprocess, "Popen", side_effect=fake_popen):
+        agent_tools.exec_command("pwd", cwd=str(weird))
+      self.assertIn("bash", captured[0])
+      script = captured[0][-1]
+      self.assertEqual(script, f"cd -- '{td}/a $(echo pwn) '\"'\"'q'\"'\"' b' && pwd")
+
+      big_edit = Path(td) / "big_edit.txt"
+      big_edit.write_bytes(b"a" * (1024 * 1024 + 1))
+      big_read = Path(td) / "big_read.txt"
+      with big_read.open("wb") as f:
+        f.truncate(10 * 1024 * 1024 + 1)
+      with mock.patch.object(agent_tools, "AS_OWNER", []):
+        with self.assertRaisesRegex(ValueError, "1 MiB edit limit"):
+          agent_tools.edit_file(str(big_edit), "a", "b")
+        with self.assertRaisesRegex(ValueError, "10 MiB read limit"):
+          agent_tools.read_file(str(big_read))
+
+  def test_network_state_single_device_status_detects_ethernet(self):
+    from vamos.vamosd import network
+    status_calls = 0
+
+    def nmcli(args, sensitive=False, input_text=None):
+      nonlocal status_calls
+      if args[-2:] == ["device", "status"]:
+        status_calls += 1
+        return "wlan0:wifi:disconnected:--\neth0:ethernet:connected:Wired connection 1\n"
+      return ""
+
+    with mock.patch.object(network, "_nmcli", nmcli), \
+         mock.patch.object(network, "_local_ips", return_value=[{"interface": "eth0", "address": "192.168.88.82"}]):
+      state = network.getNetworkState()
+    self.assertEqual(status_calls, 1)
+    self.assertEqual(state["networkType"], "ethernet")
+    self.assertEqual(state["localIp"], "192.168.88.82")
+
+  def test_bluetooth_wire_and_status_stream_roundtrip(self):
+    from vamos.vamosd import bluetooth_wire
+    from vamos.vamosd.status_stream import StatusStream, status_tag
+
+    hello = json.dumps({"type": "hello", "v": bluetooth_wire.BLUETOOTH_PROTOCOL, "id": "x"})
+    self.assertEqual(bluetooth_wire.decode_message(bluetooth_wire.encode_message(hello)), hello)
+
+    a = RootIdentity(os.urandom(64)).identity()
+    b = RootIdentity(os.urandom(64)).identity()
+    data_payload = {
+      "v": bluetooth_wire.SESSION_PROTOCOL,
+      "type": "data",
+      "from": a,
+      "to": b,
+      "transport": "bluetooth",
+      "sid": b64(os.urandom(48)),
+      "n": 7,
+      "ciphertext": b64(os.urandom(32)),
+    }
+    outer = json.dumps({"type": "peer", "from": a, "to": b, "payload": json.dumps(data_payload, separators=(",", ":"))}, separators=(",", ":"))
+    encoded = bluetooth_wire.encode_message(outer)
+    self.assertEqual(encoded[0], bluetooth_wire.MAGIC)
+    self.assertEqual(json.loads(bluetooth_wire.decode_message(encoded)), json.loads(outer))
+    with self.assertRaises(ValueError):
+      bluetooth_wire.decode_message(bytes([bluetooth_wire.MAGIC, 99, 0]))
+
+    now = [100.0]
+    stream = StatusStream(a, now=lambda: now[0])
+    pkt1 = stream.encrypt({"speed": 1}, revision=1)
+    self.assertEqual(pkt1["n"], 1)
+    mac = os.urandom(32)
+    self.assertEqual(len(status_tag(mac, pkt1)), 43)
+    install = stream.installation(mac)
+    self.assertEqual(install["after"], 1)
+    self.assertIn("baseline", install)
+    now[0] += 86401.0
+    self.assertTrue(stream.expired())
+    with self.assertRaises(ValueError):
+      stream.encrypt({"speed": 2}, revision=2)
 
 
 if __name__ == "__main__":

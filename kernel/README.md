@@ -66,7 +66,7 @@ by subsystem. Original authors remain credited in patch headers and source.
 | 0099-0101 | TrustZone SPI NOR access through SCM and MTD, from Junhao Xie and Armbian; limit transfers to 64 KiB |
 | 0102 | Give Dragon EL2 shared buffers access for both the current caller and HLOS |
 | 0103-0105 | Bound GENI GPI SPI transfers, handle missing IOMMU trace devices, and fix standalone GPI I2C reads |
-| 0106-0108 | Restore GCC power-domain retention flags and runtime PM |
+| 0107-0108 | Restore GCC power-domain retention flags (except PCIe0) and runtime PM |
 | 0109-0114 | Correct AudioReach buffer release, graph teardown, ring wrap and hardware-pointer reset |
 | 0115, 0117 | Bound AudioReach topology configuration copies, tuple headers and offsets |
 | 0116 | Add intermediate GPU thermal trips before the critical trip |
@@ -191,6 +191,7 @@ The iPhone also passed reconnection while Chrome remained connected. Both client
 | 0035 | Extra GENI `MODULE_FIRMWARE` metadata is unnecessary for the explicitly packaged/built-in firmware |
 | 0047, 0049, 0052 | Display/HDMI-only patches; Asius v0 is headless |
 | 0021 | Asius v0 has UFS storage only. Patch 0054 disables PCIe1, the M.2 slot: the wait for its absent link delayed the root device by 0.3 to 0.7 s |
+| 0106 | Keep `gcc_pcie_0_gdsc` at upstream `PWRSTS_OFF_ON` without `RETAIN_FF_ENABLE` so unbinding `pcie0` collapses its power domain cleanly |
 
 The unused ath10k firmware, IMX577 and KVM overlay files from the old board
 patch are also gone.

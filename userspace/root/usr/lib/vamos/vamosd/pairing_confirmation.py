@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -21,12 +22,25 @@ PAIR_REQUEST_SECONDS = 30.
 ANNOUNCEMENTS = ('started', 'success', 'failed', 'busy')
 
 
+def _notify_pairing_listeners() -> None:
+  for mod_name, fn_name in (
+    ("vamos.vamosd.speech", "notify"),
+    ("vamos.vamosd.leds", "notify"),
+    ("vamos.vamosd.bluetoothd", "wake_advertisement"),
+  ):
+    mod = sys.modules.get(mod_name)
+    fn = getattr(mod, fn_name, None) if mod is not None else None
+    if fn is not None:
+      fn()
+
+
 def announce(outcome: str, root: Path = RUNTIME, now: float | None = None) -> None:
   if outcome not in ANNOUNCEMENTS:
     raise ValueError('Invalid pairing announcement')
   now = time.monotonic() if now is None else now
   root.mkdir(mode=0o750, parents=True, exist_ok=True)
   atomic_write(root / 'speech.json', json.dumps({'id': secrets.token_hex(16), 'outcome': outcome, 'created': now, 'expires': now + 8.}).encode(), 0o644)
+  _notify_pairing_listeners()
 
 
 def read_announcement(root: Path = RUNTIME, now: float | None = None) -> dict | None:
@@ -79,17 +93,23 @@ class Confirmation:
     self.on_reject = on_reject
     self.pending: Pending | None = None
     self.approved: tuple[str, float] | None = None
+    self._wake: asyncio.Event | None = None
     root.mkdir(mode=0o750, parents=True, exist_ok=True)
     # Group vamos (soundd) reads status.json and speech.json; button.sock stays 0o600.
     os.chmod(root, 0o750)
     self.publish(None)
 
+  def _signal_wake(self) -> None:
+    if self._wake is not None:
+      self._wake.set()
+
   def publish(self, value: dict | None) -> None:
     path = self.root / 'status.json'
     if value is None:
       path.unlink(missing_ok=True)
-      return
-    atomic_write(path, json.dumps(value, separators=(',', ':')).encode(), 0o644)
+    else:
+      atomic_write(path, json.dumps(value, separators=(',', ':')).encode(), 0o644)
+    _notify_pairing_listeners()
 
   async def request(self, device: str, passkey: int) -> None:
     self.expire()
@@ -98,6 +118,7 @@ class Confirmation:
     now = self.clock()
     pending = Pending(device, secrets.token_hex(16), now, now + CONFIRM_SECONDS, asyncio.get_running_loop().create_future())
     self.pending = pending
+    self._signal_wake()
     log.event('asius.pairing.confirmation_requested', device=device)
     # The code stays on the device. Only speech reads it.
     self.publish({'phase': 'confirm', 'id': pending.request_id, 'digits': f'{passkey:06d}', 'created': now, 'expires': pending.expires})
@@ -180,12 +201,33 @@ class Confirmation:
     sock.setblocking(False)
     sock.bind(str(path))
     os.chmod(path, 0o600)
+    self._wake = asyncio.Event()
+    loop = asyncio.get_running_loop()
     try:
       while True:
         self.expire()
-        wait_s = .1 if (self.pending or self.approved) else 2.
+        self._wake.clear()
         try:
-          payload = await asyncio.wait_for(asyncio.get_running_loop().sock_recv(sock, 512), wait_s)
+          if self.pending or self.approved:
+            payload = await asyncio.wait_for(loop.sock_recv(sock, 512), 0.25)
+          else:
+            recv_task = asyncio.create_task(loop.sock_recv(sock, 512))
+            wake_task = asyncio.create_task(self._wake.wait())
+            try:
+              done, pending_tasks = await asyncio.wait((recv_task, wake_task), return_when=asyncio.FIRST_COMPLETED)
+              for task in pending_tasks:
+                task.cancel()
+              if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+              if recv_task not in done:
+                continue
+              payload = recv_task.result()
+            except BaseException:
+              for task in (recv_task, wake_task):
+                if not task.done():
+                  task.cancel()
+              await asyncio.gather(recv_task, wake_task, return_exceptions=True)
+              raise
           value = json.loads(payload)
           action, started = value['action'], float(value['started'])
           if action not in ('press', 'hold') or not math.isfinite(started):
@@ -196,6 +238,7 @@ class Confirmation:
         except (TimeoutError, ValueError, KeyError, TypeError, PermissionError):
           pass
     finally:
+      self._wake = None
       self.cancel()
       sock.close()
       path.unlink(missing_ok=True)

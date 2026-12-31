@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shlex
 import signal
 import subprocess
 import threading
@@ -85,6 +86,8 @@ elif op == "read":
   if not p.is_file():
     raise ValueError(f"Not a file: {p}")
   size = p.stat().st_size
+  if size > 10 * 1024 * 1024:
+    raise ValueError("File exceeds 10 MiB read limit")
   max_bytes = max(1024, min(131072, int(req.get("maxBytes", 65536))))
   start_line = max(1, int(req.get("startLine") or 1))
   end_line = req.get("endLine")
@@ -178,6 +181,8 @@ elif op == "edit":
   replace_all = bool(req.get("replaceAll", False))
   if not old_text:
     raise ValueError("old_text must not be empty")
+  if p.stat().st_size > 1024 * 1024:
+    raise ValueError("File exceeds 1 MiB edit limit")
   raw = p.read_bytes()
   if b"\x00" in raw[:8192]:
     raise ValueError("Cannot edit a binary file")
@@ -365,7 +370,7 @@ def exec_command(command: str, cwd: str | None = None, timeout_ms: int | None = 
   if "\x00" in workdir or "\x00" in command:
     raise ValueError("Invalid null byte in command")
   _validate_cwd(workdir)
-  shell_cmd = _owner_command("bash", "-lc", f"cd -- {subprocess.list2cmdline([workdir])} && {command}" if AS_OWNER else command)
+  shell_cmd = _owner_command("bash", "-lc", f"cd -- {shlex.quote(workdir)} && {command}" if AS_OWNER else command)
   process = subprocess.Popen(
     shell_cmd,
     cwd=None if AS_OWNER else workdir,
@@ -484,7 +489,7 @@ class CommandManager:
       if running >= MAX_BG_COMMANDS:
         raise ValueError("Too many running background commands")
       session_id = secrets.token_hex(12)
-      shell_cmd = _owner_command("bash", "-lc", f"cd -- {subprocess.list2cmdline([workdir])} && {command}" if AS_OWNER else command)
+      shell_cmd = _owner_command("bash", "-lc", f"cd -- {shlex.quote(workdir)} && {command}" if AS_OWNER else command)
       process = subprocess.Popen(
         shell_cmd,
         cwd=None if AS_OWNER else workdir,
@@ -561,6 +566,9 @@ class CommandManager:
     for session in matches:
       if session.process.poll() is None:
         _kill_process_group(session.process)
+
+  def has_sessions(self) -> bool:
+    return bool(self._sessions)
 
   def close_unauthorized(self, is_allowed) -> None:
     if not self._sessions:

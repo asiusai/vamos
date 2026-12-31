@@ -1,11 +1,14 @@
 import importlib.machinery
+import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-password = importlib.machinery.SourceFileLoader('password', str(ROOT / 'userspace/root/usr/lib/vamos/persist-password')).load_module()
+_spec = importlib.util.spec_from_loader('password', importlib.machinery.SourceFileLoader('password', str(ROOT / 'userspace/root/usr/lib/vamos/persist-password')))
+password = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(password)
 
 
 class PasswordTest(unittest.TestCase):

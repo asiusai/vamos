@@ -145,9 +145,9 @@ def load_manifest(recipe_dir: Path) -> tuple[dict, str]:
   return json.loads(payload), sha(payload)
 
 
-def plan(nor: bytes, recipe_dir: Path) -> tuple[list[tuple[int, bytes]], str, dict, str]:
+def plan(nor: bytes, recipe_dir: Path, loaded: tuple[dict, str] | None = None) -> tuple[list[tuple[int, bytes]], str, dict, str]:
   """Return the sectors to write, the SHA-256 of the complete flash after them, the manifest, and its SHA-256."""
-  manifest, recipe_sha = load_manifest(recipe_dir)
+  manifest, recipe_sha = load_manifest(recipe_dir) if loaded is None else loaded
 
   def template(spec: dict) -> bytes:
     return (recipe_dir / Path(spec["url"]).name).read_bytes()
@@ -278,7 +278,7 @@ def install(device: Path | None, recipe_dir: Path, state_dir: Path, busy: Path =
     try:
       nor = read_all(fd)
       try:
-        sectors, expected, manifest, recipe_sha = plan(nor, recipe_dir)
+        sectors, expected, manifest, recipe_sha = plan(nor, recipe_dir, loaded=(manifest, recipe_sha))
       except ValueError as error:
         result = {"state": "unsupported", "flash_sha256": sha(nor), "reason": str(error)}
         save_state(state_dir, **result)

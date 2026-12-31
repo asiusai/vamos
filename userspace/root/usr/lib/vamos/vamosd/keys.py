@@ -11,6 +11,7 @@ import re
 import time
 from functools import cache
 from typing import Any
+from urllib.parse import unquote
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -89,9 +90,14 @@ def sign_request(request: Any) -> str:
     raise KeyRequestError("aud must be an https origin")
   method, path = request["method"], _string(request["path"], "path")
   route = path.split("?", 1)[0]
+  route_lower = route.lower()
+  decoded = unquote(unquote(route))
   if (method not in METHODS or not path.startswith("/")
       or any(ord(c) < 0x20 or ord(c) == 0x7f or c.isspace() or c in "#\\" for c in path)
-      or any(segment in (".", "..") for segment in route.split("/"))):
+      or any(ord(c) < 0x20 or ord(c) == 0x7f or c in "#\\" for c in decoded)
+      or "%2f" in route_lower or "%5c" in route_lower
+      or any(segment in (".", "..") for segment in route.split("/"))
+      or any(segment in (".", "..") for segment in decoded.split("/"))):
     raise KeyRequestError("Invalid method or path")
   if not isinstance(request["bodyHash"], str) or not BODY_HASH.fullmatch(request["bodyHash"]):
     raise KeyRequestError("Invalid body hash")

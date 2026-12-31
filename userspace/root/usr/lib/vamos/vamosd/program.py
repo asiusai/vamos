@@ -7,7 +7,9 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import select
 import socket
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -149,7 +151,12 @@ class ProgramConnection:
     elif kind == "subscribe":
       events = message.get("events") or []
       if isinstance(events, list):
+        had_speech = "pairing-speech" in self.events
         self.events = frozenset(str(e) for e in events)
+        if had_speech != ("pairing-speech" in self.events):
+          speech = sys.modules.get("vamos.vamosd.speech")
+          if speech is not None:
+            speech.notify()
 
   def answer(self, message: dict) -> None:
     """Device key requests (keys.py). The reply carries the request ID."""
@@ -306,25 +313,53 @@ class Program:
     server.bind(str(self.path))
     os.chmod(self.path, 0o660)
     server.listen(4)
-    server.settimeout(1.)
-    self.update_busy()
-    while not stop.is_set():
+    server.setblocking(False)
+    stop_r, stop_w = os.pipe()
+    os.set_blocking(stop_r, False)
+    os.set_blocking(stop_w, False)
+
+    def _wake_stop() -> None:
+      stop.wait()
       try:
-        sock, _ = server.accept()
-      except TimeoutError:
-        continue
+        os.write(stop_w, b"\x01")
       except OSError:
-        log.exception("agent.program.accept_failed")
-        continue
-      connection = ProgramConnection(self, sock)
-      with self.lock:
-        self.connections = [c for c in self.connections if not c.closed.is_set()]
-        if len(self.connections) >= MAX_CONNECTIONS:
-          sock.close()
+        pass
+
+    threading.Thread(target=_wake_stop, daemon=True, name="program-stop").start()
+    self.update_busy()
+    try:
+      while not stop.is_set():
+        try:
+          ready, _, _ = select.select([server, stop_r], [], [])
+        except OSError:
+          if stop.is_set():
+            break
           continue
-        self.connections.append(connection)
-      threading.Thread(target=self._read, args=(connection,), daemon=True, name="program-read").start()
-    server.close()
+        if stop_r in ready or stop.is_set():
+          break
+        try:
+          sock, _ = server.accept()
+          sock.setblocking(True)
+        except BlockingIOError:
+          continue
+        except OSError:
+          log.exception("agent.program.accept_failed")
+          continue
+        connection = ProgramConnection(self, sock)
+        with self.lock:
+          self.connections = [c for c in self.connections if not c.closed.is_set()]
+          if len(self.connections) >= MAX_CONNECTIONS:
+            sock.close()
+            continue
+          self.connections.append(connection)
+        threading.Thread(target=self._read, args=(connection,), daemon=True, name="program-read").start()
+    finally:
+      server.close()
+      for fd in (stop_r, stop_w):
+        try:
+          os.close(fd)
+        except OSError:
+          pass
 
   def _read(self, connection: ProgramConnection) -> None:
     buffer = b""
@@ -358,6 +393,10 @@ class Program:
       self.update_busy()
       if self.on_leds_change is not None:
         self.on_leds_change()
+      if "pairing-speech" in connection.events:
+        speech = sys.modules.get("vamos.vamosd.speech")
+        if speech is not None:
+          speech.notify()
 
 
 program = Program()

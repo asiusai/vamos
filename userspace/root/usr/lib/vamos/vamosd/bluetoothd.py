@@ -797,13 +797,24 @@ async def refresh_advertisement(bus: MessageBus, adapter: str) -> None:
   await checked_call(bus, method_call(adapter, ADVERTISING_MANAGER, "RegisterAdvertisement", "oa{sv}", [ADVERTISEMENT_PATH, {}]))
 
 
+_adv_wake: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
+
+
+def wake_advertisement() -> None:
+  ref = _adv_wake
+  if ref is not None:
+    loop, event = ref
+    if not loop.is_closed():
+      loop.call_soon_threadsafe(event.set)
+
+
 async def keep_advertising(bus: MessageBus, adapter: str, stop: asyncio.Event, wake: asyncio.Event) -> None:
   connected = -1
   pairing: bool | None = None
   name: str | None = None
   while not stop.is_set():
     wake.clear()
-    retry_seconds = 0.25 if pairing else 5.0
+    retry_seconds = 0.25 if pairing else 15.0
     try:
       current = await connected_device_count(bus, adapter)
       current_pairing = pairing_mode_active()
@@ -817,7 +828,7 @@ async def keep_advertising(bus: MessageBus, adapter: str, stop: asyncio.Event, w
         connected = current
         pairing = current_pairing
         name = current_name
-        retry_seconds = 0.25 if pairing else 5.0
+        retry_seconds = 0.25 if pairing else 15.0
         log.event("asius.bluetooth.advertisement_refreshed", connected=current, pairing=current_pairing)
     except Exception:
       # A failed refresh removes the old advertisement. Retry even if the
@@ -920,6 +931,8 @@ async def run_bluez(stop: asyncio.Event) -> None:
 
       lost = asyncio.Event()
       wake = asyncio.Event()
+      global _adv_wake
+      _adv_wake = (asyncio.get_running_loop(), wake)
       await watch_bluez(bus, adapter, lost, wake, engine)
       await register_bluez(bus, adapter)
       log.event("asius.bluetooth.ready", adapter=adapter, service_uuid=BLE_SERVICE_UUID)
@@ -942,6 +955,7 @@ async def run_bluez(stop: asyncio.Event) -> None:
       with contextlib.suppress(TimeoutError):
         await asyncio.wait_for(stop.wait(), timeout=REGISTER_RETRY_SECONDS)
     finally:
+      _adv_wake = None
       for task in (*waiters, advertising_task, button_task, engine_task):
         if task is not None:
           task.cancel()

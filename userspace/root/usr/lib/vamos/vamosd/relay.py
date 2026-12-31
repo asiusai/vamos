@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import select
 import socket
 import sys
@@ -31,6 +32,7 @@ WS_FRAME_SIZE = 4096
 RELAY_DSCP_TOS = 0xb8  # DSCP EF (46): prioritize relay control traffic over bulk video and uploads.
 
 relay_room: RelayRoom | None = None
+_active_poll: tuple[threading.Event, str] | None = None
 
 
 def send_peer_payload(to: str, body: dict) -> None:
@@ -43,6 +45,14 @@ def notify_allowlist() -> None:
   room = relay_room
   if room is not None:
     room.wakeup.set()
+
+
+def notify_host_change() -> None:
+  active = _active_poll
+  if active is not None:
+    event, host = active
+    if Settings().get("ApiHost", return_default=True) != host:
+      event.set()
 
 
 terminal_manager = TerminalManager(send_peer_payload)
@@ -123,12 +133,16 @@ def handle_peer_message(connection: str, sender: str, body: dict, sid: str, owne
     log.exception("relayd.websocket.handle_peer_message_failed")
 
 
-def readable(ws: WebSocket, timeout: float) -> bool:
+def readable(ws: WebSocket, timeout: float, wake_fd: int | None = None) -> bool:
   sock = ws.sock
   if sock is None:
     raise ConnectionError("Relay socket is closed")
   # TLS can hold decrypted bytes that select() does not see.
-  return bool(getattr(sock, "pending", lambda: 0)()) or bool(select.select([sock], [], [], timeout)[0])
+  if getattr(sock, "pending", lambda: 0)():
+    return True
+  fds = [sock] if wake_fd is None else [sock, wake_fd]
+  ready = select.select(fds, [], [], timeout)[0]
+  return sock in ready
 
 
 def ws_recv(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> None:
@@ -136,16 +150,51 @@ def ws_recv(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> No
   OpenSSL forbids it, and heavy traffic in both directions then corrupts the stream and the relay drops the device."""
   last_ping = time.monotonic()
   last_ping_sent = 0.0
-  while not end_event.is_set():
+  wake_r, wake_w = os.pipe()
+  os.set_blocking(wake_r, False)
+  os.set_blocking(wake_w, False)
+
+  def _wake_end() -> None:
+    end_event.wait()
     try:
-      # Cloudflare's hibernating relay answers control pings without an object timer.
-      now = time.monotonic()
-      if now - last_ping_sent >= PING_INTERVAL_S:
+      os.write(wake_w, b"\x01")
+    except OSError:
+      pass
+
+  threading.Thread(target=_wake_end, daemon=True, name="ws-recv-stop").start()
+  try:
+    while not end_event.is_set():
+      try:
+        # Cloudflare's hibernating relay answers control pings without an object timer.
+        now = time.monotonic()
+        if now - last_ping_sent >= PING_INTERVAL_S:
+          with io:
+            if end_event.is_set():
+              break
+            try:
+              ws.ping()
+            except WebSocketTimeoutException:
+              raise
+            except Exception:
+              if not end_event.is_set():
+                log.exception("relayd.ws_recv.exception")
+                end_event.set()
+              break
+          last_ping_sent = now
+        now = time.monotonic()
+        wait_s = max(0.05, min(PING_INTERVAL_S - (now - last_ping_sent), RECONNECT_TIMEOUT_S - (now - last_ping)))
+        if not readable(ws, wait_s, wake_r):
+          if end_event.is_set():
+            break
+          if time.monotonic() - last_ping > RECONNECT_TIMEOUT_S:
+            log.event("relayd.ws_recv.timeout")
+            end_event.set()
+          continue
         with io:
           if end_event.is_set():
             break
           try:
-            ws.ping()
+            opcode, data = ws.recv_data(control_frame=True)
           except WebSocketTimeoutException:
             raise
           except Exception:
@@ -153,49 +202,35 @@ def ws_recv(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> No
               log.exception("relayd.ws_recv.exception")
               end_event.set()
             break
-        last_ping_sent = now
-      if not readable(ws, 1.0):
+        if opcode == ABNF.OPCODE_TEXT:
+          message = json.loads(data.decode("utf-8"))
+          if relay_room is not None:
+            try:
+              relay_room.receive(message)
+            except (ValueError, KeyError, TypeError):
+              log.warning("Rejected invalid encrypted relay message")
+        elif opcode in (ABNF.OPCODE_PING, ABNF.OPCODE_PONG):
+          last_ping = time.monotonic()
+        elif opcode == ABNF.OPCODE_CLOSE:
+          code = int.from_bytes(data[:2], "big") if len(data) >= 2 else None
+          log.event("relayd.ws_recv.closed", code=code, reason=data[2:].decode("utf-8", "replace"))
+          end_event.set()
+      except WebSocketTimeoutException:
         if end_event.is_set():
           break
         if time.monotonic() - last_ping > RECONNECT_TIMEOUT_S:
-          log.event("relayd.ws_recv.timeout")
+          log.exception("relayd.ws_recv.timeout")
           end_event.set()
-        continue
-      with io:
-        if end_event.is_set():
-          break
-        try:
-          opcode, data = ws.recv_data(control_frame=True)
-        except WebSocketTimeoutException:
-          raise
-        except Exception:
-          if not end_event.is_set():
-            log.exception("relayd.ws_recv.exception")
-            end_event.set()
-          break
-      if opcode == ABNF.OPCODE_TEXT:
-        message = json.loads(data.decode("utf-8"))
-        if relay_room is not None:
-          try:
-            relay_room.receive(message)
-          except (ValueError, KeyError, TypeError):
-            log.warning("Rejected invalid encrypted relay message")
-      elif opcode in (ABNF.OPCODE_PING, ABNF.OPCODE_PONG):
-        last_ping = time.monotonic()
-      elif opcode == ABNF.OPCODE_CLOSE:
-        code = int.from_bytes(data[:2], "big") if len(data) >= 2 else None
-        log.event("relayd.ws_recv.closed", code=code, reason=data[2:].decode("utf-8", "replace"))
-        end_event.set()
-    except WebSocketTimeoutException:
-      if end_event.is_set():
-        break
-      if time.monotonic() - last_ping > RECONNECT_TIMEOUT_S:
-        log.exception("relayd.ws_recv.timeout")
-        end_event.set()
-    except Exception:
-      if not end_event.is_set():
-        log.exception("relayd.ws_recv.exception")
-        end_event.set()
+      except Exception:
+        if not end_event.is_set():
+          log.exception("relayd.ws_recv.exception")
+          end_event.set()
+  finally:
+    for fd in (wake_r, wake_w):
+      try:
+        os.close(fd)
+      except OSError:
+        pass
 
 
 def ws_send(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> None:
@@ -206,9 +241,11 @@ def ws_send(ws: WebSocket, end_event: threading.Event, io: threading.Lock) -> No
         end_event.wait(0.1)
         continue
       room.wakeup.clear()
+      if end_event.is_set():
+        break
       data = room.next_message()
       if data is None:
-        room.wakeup.wait(1.0)
+        room.wakeup.wait(15.0 if getattr(room, "members", None) else 60.0)
         continue
       for i in range(0, len(data), WS_FRAME_SIZE):
         frame = data[i:i+WS_FRAME_SIZE]
@@ -239,11 +276,13 @@ def live_state_handler(end_event: threading.Event) -> None:
       room = relay_room
       if room is not None:
         room.subscribers_event.clear()
+        if end_event.is_set():
+          break
         has_subs = room.has_subscribers()
         if has_subs:
           room.publish(methods.live_snapshot())
         else:
-          room.subscribers_event.wait(1.0)
+          room.subscribers_event.wait()
           continue
     except Exception:
       log.exception("relayd.live_state_handler.exception")
@@ -257,7 +296,7 @@ def on_remove(connection: str) -> None:
 
 
 def handle_long_poll(ws: WebSocket, relay_host: str, owner: str) -> None:
-  global relay_room
+  global relay_room, _active_poll
   params = Settings()
   relay_room = RelayRoom(get_device_private_key(), connecting_apps,
                          lambda admission: permits_admission(admission, owner),
@@ -268,6 +307,7 @@ def handle_long_poll(ws: WebSocket, relay_host: str, owner: str) -> None:
   relay_room.wakeup.set()
   keepalive(ws)
   end_event = threading.Event()
+  _active_poll = (end_event, relay_host)
   io = threading.Lock()
   threads = [
     threading.Thread(target=ws_recv, args=(ws, end_event, io), name='ws_recv'),
@@ -277,11 +317,12 @@ def handle_long_poll(ws: WebSocket, relay_host: str, owner: str) -> None:
   for thread in threads:
     thread.start()
   try:
-    while not end_event.wait(1.0):
+    while not end_event.wait(1.0 if agent_tools.commands.has_sessions() else 30.0):
       agent_tools.commands.close_unauthorized(lambda peer: bool((app_permissions(peer) or {}).get("write")))
       if params.get("ApiHost", return_default=True) != relay_host:
         end_event.set()
   finally:
+    _active_poll = None
     end_event.set()
     relay_room.wakeup.set()
     relay_room.subscribers_event.set()

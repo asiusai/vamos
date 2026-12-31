@@ -178,15 +178,28 @@ def data_dirs() -> None:
   home_vamos = Path("/home/vamos")
   if not reset_active and home_vamos.is_dir():
     tmp_dir = data / "tmp"
-    if tmp_dir.exists() or tmp_dir.is_symlink():
-      if tmp_dir.is_symlink() or not tmp_dir.is_dir():
-        tmp_dir.unlink()
-      else:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+    if tmp_dir.is_symlink() or (tmp_dir.exists() and not tmp_dir.is_dir()):
+      tmp_dir.unlink()
+    elif tmp_dir.is_dir():
+      for child in tmp_dir.iterdir():
+        if child.name == "vscode-server" and child.is_dir() and not child.is_symlink():
+          continue
+        if child.is_dir() and not child.is_symlink():
+          shutil.rmtree(child, ignore_errors=True)
+        else:
+          try:
+            child.unlink()
+          except OSError:
+            pass
     _ensure_dir(tmp_dir, 0, 0, 0o1777)
     _ensure_dir(tmp_dir / "vscode-server", vamos_pw.pw_uid, vamos_gid, 0o700)
     for name in (".vscode-server", ".cursor-server", ".windsurf-server"):
       link = home_vamos / name
+      if link.is_symlink() and os.readlink(link) == "/data/tmp/vscode-server":
+        st = link.lstat()
+        if st.st_uid != vamos_pw.pw_uid or st.st_gid != vamos_gid:
+          os.lchown(link, vamos_pw.pw_uid, vamos_gid)
+        continue
       if link.exists() or link.is_symlink():
         if link.is_dir() and not link.is_symlink():
           shutil.rmtree(link, ignore_errors=True)

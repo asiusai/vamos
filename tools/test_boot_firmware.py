@@ -346,6 +346,51 @@ class BootFirmwareTests(unittest.TestCase):
     self.assertEqual(counter.read_text().strip(), "1")
     self.assertTrue((script.parent / "down").exists())
 
+  def test_boot_firmware_service_fast_path_skips_python_when_state_matches(self):
+    root = Path(self.temporary.name)
+    bin_dir = root / "bin_fast"
+    run_dir = root / "run_fast"
+    recipe_dir = root / "share_fast"
+    data_dir = root / "data_fast"
+    soc_serial = root / "soc_serial_fast"
+    for directory in (bin_dir, run_dir, recipe_dir, data_dir / "vamos/boot-firmware"):
+      directory.mkdir(parents=True)
+    recipe_bytes = b'{"core_sha256":"abc"}\n'
+    (recipe_dir / "uboot.json").write_bytes(recipe_bytes)
+    (run_dir / "vamos-boot-healthy").touch()
+    soc_serial.write_text("3615161049\n")
+    (data_dir / "vamos/boot-firmware/state.json").write_text(json.dumps({
+      "recipe_sha256": firmware.sha(recipe_bytes),
+      "soc_serial": "3615161049",
+      "state": "installed",
+    }, indent=2, sort_keys=True) + "\n")
+    calls = root / "fast.calls"
+    installer = bin_dir / "vamos-boot-firmware"
+    installer.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\nexit 0\n')
+    sv_bin = bin_dir / "sv"
+    sv_bin.write_text('#!/bin/sh\nexit 0\n')
+    for tool in (installer, sv_bin):
+      tool.chmod(0o755)
+    script = self._prepare_service("userspace/root/etc/sv/vamos-boot-firmware/run", {
+      "/usr/share/vamos/boot-firmware/": f"{recipe_dir}/",
+      "/run/": f"{run_dir}/",
+      "/data/": f"{data_dir}/",
+      "/sys/devices/soc0/serial_number": str(soc_serial),
+      "/usr/bin/vamos-boot-firmware": str(installer),
+    })
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}")
+    completed = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True, timeout=10)
+    self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+    self.assertFalse(calls.exists(), "fast path must skip vamos-boot-firmware when recipe and serial match")
+    self.assertTrue((script.parent / "down").exists())
+
+    # Changing the recipe invalidates the fast path and invokes the installer.
+    (script.parent / "down").unlink()
+    (recipe_dir / "uboot.json").write_bytes(b'{"core_sha256":"def"}\n')
+    completed = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True, timeout=10)
+    self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+    self.assertTrue(calls.exists(), "changed recipe must invoke vamos-boot-firmware")
+
   def test_hypervisor_reboot_waits_for_firmware_lock_and_blocks_new_writes(self):
     root = Path(self.temporary.name)
     bin_dir = root / "bin3"

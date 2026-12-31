@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -239,6 +240,9 @@ def install(url: str, branch: str | None = None) -> dict[str, Any]:
     }
     _set_install(state="installed", url=record["url"], branch=record["branch"])
     log.event("agent.stack.installed", url=record["url"], branch=record["branch"], path=str(target))
+    leds = sys.modules.get("vamos.vamosd.leds")
+    if leds is not None:
+      leds.notify()
     _sv("up")
     return record
   except Exception as e:
@@ -261,6 +265,9 @@ def uninstall() -> dict[str, Any]:
     _remove_stack_dir(target)
     removed = str(target)
   _set_install(state="idle")
+  leds = sys.modules.get("vamos.vamosd.leds")
+  if leds is not None:
+    leds.notify()
   _sv("up")
   log.event("agent.stack.uninstalled", path=removed)
   return {"removed": removed}

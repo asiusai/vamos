@@ -454,6 +454,9 @@ def raise_thermal_limits() -> None:
 
 def enable_usb_runtime_pm() -> None:
   """Let the idle external USB-C controller and PHYs runtime-suspend when unplugged."""
+  autosuspend = SYS / "devices/platform/soc@0/a600000.usb/power/autosuspend_delay_ms"
+  if autosuspend.exists():
+    _write(autosuspend, "1000")
   for device in ("a600000.usb", "88e3000.phy", "88e8000.phy"):
     control = SYS / f"devices/platform/soc@0/{device}/power/control"
     if control.exists():

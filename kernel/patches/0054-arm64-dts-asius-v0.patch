@@ -723,7 +723,7 @@ index 696fef5..1f3c65f 100644
  &pcie0_clkreq_n {
  	bias-pull-up;
  	drive-strength = <2>;
-@@ -1093,3 +1379,465 @@
+@@ -1093,3 +1379,487 @@
  	bias-pull-up;
  	drive-strength = <10>;
  };
@@ -1188,4 +1188,26 @@ index 696fef5..1f3c65f 100644
 +
 +&watchdog {
 +	status = "okay";
++};
++
++&dispcc {
++	status = "disabled";
++};
++
++&i2c2 {
++	status = "disabled";
++};
++
++&i2c10 {
++	status = "disabled";
++};
++
++&i2c13 {
++	status = "disabled";
++};
++
++&usb_2 {
++	/* High-Speed-only internal hub (Wi-Fi/BT): 60 MHz avoids voting CX to NOM 24/7. */
++	assigned-clock-rates = <19200000>, <60000000>;
++	required-opps = <&rpmhpd_opp_low_svs>;
 +};
