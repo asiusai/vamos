@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "product": "asius-v0",
   "nor_size": 33554432,
-  "core_sha256": "f646017cf28a136f23f4bd675bea4f6c8afa2036a08a0708375711a961f6141c",
+  "core_sha256": "073307c543b0eec2112ebcf22d4c8033f9a0b5c27cdeb99f473f739459d51c98",
   "variants": [
     {
       "label": "device-three-20261202",
@@ -176,11 +176,11 @@
         "result_sha256": "a32371942956368bfc988c117cd3d6c80b3e4956fc194ee10efe7a7d172a6305"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-0bf7c50ca9a8dea1482a422824e0b49baa998557023d3152ecf852fe6a5fce21.bin",
         "size": 4026368,
-        "sha256": "96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0"
+        "sha256": "0bf7c50ca9a8dea1482a422824e0b49baa998557023d3152ecf852fe6a5fce21"
       },
-      "result_sha256": "634fb4e4558fadb3cf95b4a12745b53420eb3b583cedda46a5bc77e432cf0d78"
+      "result_sha256": "e2f429329d5845c4a521656b2179b4c9bfef9e5e39409cf9d1939f91336e144c"
     },
     {
       "label": "spinor-260120-stock",
@@ -363,11 +363,11 @@
         "result_sha256": "a32371942956368bfc988c117cd3d6c80b3e4956fc194ee10efe7a7d172a6305"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-0bf7c50ca9a8dea1482a422824e0b49baa998557023d3152ecf852fe6a5fce21.bin",
         "size": 4026368,
-        "sha256": "96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0"
+        "sha256": "0bf7c50ca9a8dea1482a422824e0b49baa998557023d3152ecf852fe6a5fce21"
       },
-      "result_sha256": "634fb4e4558fadb3cf95b4a12745b53420eb3b583cedda46a5bc77e432cf0d78"
+      "result_sha256": "e2f429329d5845c4a521656b2179b4c9bfef9e5e39409cf9d1939f91336e144c"
     },
     {
       "label": "spinor-260120-uboot-local-1",
@@ -541,11 +541,11 @@
         "result_sha256": "a32371942956368bfc988c117cd3d6c80b3e4956fc194ee10efe7a7d172a6305"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-0bf7c50ca9a8dea1482a422824e0b49baa998557023d3152ecf852fe6a5fce21.bin",
         "size": 4026368,
-        "sha256": "96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0"
+        "sha256": "0bf7c50ca9a8dea1482a422824e0b49baa998557023d3152ecf852fe6a5fce21"
       },
-      "result_sha256": "634fb4e4558fadb3cf95b4a12745b53420eb3b583cedda46a5bc77e432cf0d78"
+      "result_sha256": "e2f429329d5845c4a521656b2179b4c9bfef9e5e39409cf9d1939f91336e144c"
     },
     {
       "label": "spinor-260120-uboot-v1",
@@ -719,11 +719,11 @@
         "result_sha256": "a32371942956368bfc988c117cd3d6c80b3e4956fc194ee10efe7a7d172a6305"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-0bf7c50ca9a8dea1482a422824e0b49baa998557023d3152ecf852fe6a5fce21.bin",
         "size": 4026368,
-        "sha256": "96129b63e8b07f47e770456bac6b1a90bf7af0c19a4bfb910df56e5f62d10ce0"
+        "sha256": "0bf7c50ca9a8dea1482a422824e0b49baa998557023d3152ecf852fe6a5fce21"
       },
-      "result_sha256": "634fb4e4558fadb3cf95b4a12745b53420eb3b583cedda46a5bc77e432cf0d78"
+      "result_sha256": "e2f429329d5845c4a521656b2179b4c9bfef9e5e39409cf9d1939f91336e144c"
     },
     {
       "label": "spinor-260916-stock",
@@ -906,11 +906,11 @@
         "result_sha256": "e23b03b593ccc728d10908c40ffca7334bdafc64dc5ebee0d9d0f87b1fdbd124"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-0ff618348d0682f8ed73fc6275e51222b625a26dac71450f839f563e93219041.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-f9bf48b23b54f6e47e5d6393cb1829a0160c6a0d5ce9d026e82ad6d9c7d10de1.bin",
         "size": 4026368,
-        "sha256": "0ff618348d0682f8ed73fc6275e51222b625a26dac71450f839f563e93219041"
+        "sha256": "f9bf48b23b54f6e47e5d6393cb1829a0160c6a0d5ce9d026e82ad6d9c7d10de1"
       },
-      "result_sha256": "018ca5f687f0093ca115ead726d7f1b5aa6ce76efcd3c8834bc63995f12e66ef"
+      "result_sha256": "b105ef8588152d532d63fe49e192152616ccddd4c2b8038fb40b7a9484ac3da7"
     },
     {
       "label": "spinor-260916-uboot",
@@ -1084,11 +1084,11 @@
         "result_sha256": "e23b03b593ccc728d10908c40ffca7334bdafc64dc5ebee0d9d0f87b1fdbd124"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-0ff618348d0682f8ed73fc6275e51222b625a26dac71450f839f563e93219041.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-f9bf48b23b54f6e47e5d6393cb1829a0160c6a0d5ce9d026e82ad6d9c7d10de1.bin",
         "size": 4026368,
-        "sha256": "0ff618348d0682f8ed73fc6275e51222b625a26dac71450f839f563e93219041"
+        "sha256": "f9bf48b23b54f6e47e5d6393cb1829a0160c6a0d5ce9d026e82ad6d9c7d10de1"
       },
-      "result_sha256": "018ca5f687f0093ca115ead726d7f1b5aa6ce76efcd3c8834bc63995f12e66ef"
+      "result_sha256": "b105ef8588152d532d63fe49e192152616ccddd4c2b8038fb40b7a9484ac3da7"
     },
     {
       "label": "spinor-260916-uboot-v1",
@@ -1262,11 +1262,11 @@
         "result_sha256": "e23b03b593ccc728d10908c40ffca7334bdafc64dc5ebee0d9d0f87b1fdbd124"
       },
       "template": {
-        "url": "https://dist.asius.ai/bootloader/objects/uboot-0ff618348d0682f8ed73fc6275e51222b625a26dac71450f839f563e93219041.bin",
+        "url": "https://dist.asius.ai/bootloader/objects/uboot-f9bf48b23b54f6e47e5d6393cb1829a0160c6a0d5ce9d026e82ad6d9c7d10de1.bin",
         "size": 4026368,
-        "sha256": "0ff618348d0682f8ed73fc6275e51222b625a26dac71450f839f563e93219041"
+        "sha256": "f9bf48b23b54f6e47e5d6393cb1829a0160c6a0d5ce9d026e82ad6d9c7d10de1"
       },
-      "result_sha256": "018ca5f687f0093ca115ead726d7f1b5aa6ce76efcd3c8834bc63995f12e66ef"
+      "result_sha256": "b105ef8588152d532d63fe49e192152616ccddd4c2b8038fb40b7a9484ac3da7"
     }
   ]
 }
