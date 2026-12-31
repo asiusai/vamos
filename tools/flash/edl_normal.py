@@ -150,6 +150,25 @@ def esp_partitions(disk: EdlDisk) -> list[tuple[int, int]]:
     entries = disk.read(table_lba * size, count * entry_size)
     require(zlib.crc32(entries) == table_crc, "GPT partition checksum mismatch")
     partitions = []
+    entries_by_range = []
+    esp_indices = {0, 2}
+    for index in range(count):
+        entry = entries[index * entry_size:(index + 1) * entry_size]
+        type_guid = uuid.UUID(bytes_le=entry[:16])
+        if type_guid.int == 0:
+            continue
+        start, end = struct.unpack_from("<QQ", entry, 32)
+        require(start <= end, f"GPT partition {index + 1} has an invalid LBA range")
+        require(first <= start <= end <= last,
+                f"GPT partition {index + 1} lies outside GPT usable space")
+        entries_by_range.append((start, end, index))
+    esp_ranges = [(start, end, index) for start, end, index in entries_by_range
+                  if index in esp_indices]
+    for start, end, index in entries_by_range:
+        if index not in esp_indices:
+            for esp_start, esp_end, esp_index in esp_ranges:
+                require(end < esp_start or start > esp_end,
+                        f"GPT partition {index + 1} overlaps ESP partition {esp_index + 1}")
     for index, label in ((0, "esp_a"), (2, "esp_b")):
         entry = entries[index * entry_size:(index + 1) * entry_size]
         require(uuid.UUID(bytes_le=entry[:16]) == uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b"),

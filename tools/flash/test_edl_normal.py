@@ -128,6 +128,27 @@ class NormalBootTest(unittest.TestCase):
             request_normal(disk)
         self.assertEqual(disk.writes, [])
 
+    def test_overlapping_gpt_partition_is_rejected(self):
+        disk = ImageDisk(self.directory)
+        entry_size = 128
+        entries_offset = 2 * disk.sector_size
+        entries = bytearray(disk.tables[entries_offset:entries_offset + 128 * entry_size])
+        other = entry_size
+        entries[other:other + 16] = uuid.uuid4().bytes_le
+        esp_start = disk.parts[0][0] // disk.sector_size
+        struct.pack_into("<QQ", entries, other + 32, esp_start + 1, esp_start + 2)
+        disk.tables[entries_offset:entries_offset + len(entries)] = entries
+
+        header = bytearray(disk.tables[disk.sector_size:2 * disk.sector_size])
+        struct.pack_into("<I", header, 88, zlib.crc32(entries))
+        struct.pack_into("<I", header, 16, 0)
+        struct.pack_into("<I", header, 16, zlib.crc32(header[:92]))
+        disk.tables[disk.sector_size:2 * disk.sector_size] = header
+
+        with self.assertRaisesRegex(ValueError, "overlaps ESP"):
+            esp_partitions(disk)
+        self.assertEqual(disk.writes, [])
+
     def test_metadata_snapshot_does_not_cache_boot_control(self):
         disk = ImageDisk(self.directory)
         disk.read = Mock(wraps=disk.read)

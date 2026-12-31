@@ -6,10 +6,11 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 from unittest.mock import patch
 
 from tools.flash import cli, devices, releases
-from tools.flash.flash_factory import prepare_operations
+from tools.flash.flash_factory import flash_operations, prepare_operations
 
 
 def fixture(root):
@@ -21,11 +22,11 @@ def fixture(root):
            'url': 'https://example.test/chunk.xz', 'compressed_size': len(compressed),
            'compressed_sha256': hashlib.sha256(compressed).hexdigest(), 'sha256': hashlib.sha256(raw).hexdigest()}
   return {'product': 'asius-v0', 'version': '18.11', 'manifest_version': 3, 'sector_size': 4096,
-          'persist': {'offset': 4096, 'size': 4096},
-          'programmer': {'url': 'https://example.test/loader.bin', 'size': 6, 'sha256': hashlib.sha256(b'loader').hexdigest()},
-          'base': {'image': {'size': 16384}, 'operations': [
-            {'operation': 'erase', 'offset': 0, 'size': 4096},
-            {'operation': 'erase', 'offset': 8192, 'size': 8192}, chunk]}}
+           'persist': {'offset': 4096, 'size': 4096},
+           'programmer': {'url': 'https://example.test/loader.bin', 'size': 6, 'sha256': hashlib.sha256(b'loader').hexdigest()},
+           'base': {'image': {'size': 16384}, 'operations': [
+             chunk,
+             {'operation': 'erase', 'offset': 8192, 'size': 8192}]}}
 
 
 class DevicesTest(unittest.TestCase):
@@ -103,13 +104,13 @@ class ReleaseTest(unittest.TestCase):
     with redirect_stdout(io.StringIO()):
       sector, operations = prepare_operations(path, self.root / 'prepared')
     self.assertEqual(sector, 4096)
-    self.assertEqual(len(operations), 3)
-    self.assertEqual(operations[-1][1].read_bytes(), b'x' * 4096)
+    self.assertEqual(len(operations), 2)
+    self.assertEqual(operations[0][1].read_bytes(), b'x' * 4096)
 
   def test_rejects_bad_ranges_before_downloads(self):
     mutations = [lambda m: m['base']['operations'][0].update(size=8192),
-                 lambda m: m['base']['operations'][2].update(offset=4096),
-                 lambda m: m['base']['operations'][2].update(offset=16384),
+                 lambda m: m['base']['operations'][0].update(offset=4096),
+                 lambda m: m['base']['operations'][1].update(offset=16384),
                  lambda m: m.update(product='other'),
                  lambda m: m['programmer'].update(url='http://example.test/loader.bin')]
     for mutate in mutations:
@@ -117,6 +118,21 @@ class ReleaseTest(unittest.TestCase):
       mutate(manifest)
       with self.subTest(manifest=manifest), self.assertRaises(ValueError):
         releases.validate_factory(manifest)
+
+  def test_flash_rejects_overlapping_ranges_before_any_operation(self):
+    disk = mock.Mock()
+    disk.sector_size = 4096
+    disk.session.geometry = {'sectors': 16}
+    operations = [
+      ({'operation': 'erase', 'offset': 0, 'size': 8192}, None),
+      ({'operation': 'program', 'offset': 4096, 'size': 4096}, None),
+    ]
+
+    with self.assertRaisesRegex(ValueError, 'overlap'):
+      flash_operations(disk, 4096, operations)
+
+    disk.erase.assert_not_called()
+    disk.write_file_verified.assert_not_called()
 
   def test_cache_is_verified_and_corrupt_download_is_not_saved(self):
     downloads = releases.Downloads()

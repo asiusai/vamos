@@ -506,6 +506,15 @@ def block_size(path: Path) -> int:
   return int(run(["blockdev", "--getsize64", str(path)]).stdout.strip())
 
 
+def write_all(output: BinaryIO, data: bytes | memoryview) -> None:
+  remaining = memoryview(data)
+  while remaining:
+    written = output.write(remaining)
+    if written is None or written <= 0:
+      raise OSError("write returned no progress")
+    remaining = remaining[written:]
+
+
 def partition_label(path: Path) -> str:
   return run(["blkid", "-s", "PARTLABEL", "-o", "value", str(path)]).stdout.strip()
 
@@ -525,7 +534,7 @@ def write_image(spec: ImageSpec, destination: Path,
       written += len(chunk)
       if written > spec.size:
         raise UpdateError(f"{spec.name} expands beyond declared size")
-      output.write(chunk)
+      write_all(output, chunk)
       digest.update(chunk)
       progress = int(written * 100 / spec.size)
       if progress >= last_progress + 5:
@@ -585,7 +594,7 @@ def download_delta(delta: DeltaSpec, destination: Path, progress_callback: Calla
       if written > delta.size:
         raise UpdateError("delta expands beyond its declared size")
       digest.update(data)
-      output.write(data)
+      write_all(output, data)
       progress = int(compressed * 100 / delta.compressed_size)
       if progress_callback is not None and progress >= last_progress + 5:
         progress_callback(progress)
@@ -707,7 +716,42 @@ def verify_system_contents(device: Path, expected_version: str) -> str:
     return actual_version
 
 
-def verify_esp_contents(device: Path) -> None:
+def esp_payload_hashes(root: Path) -> dict[str, str]:
+  """Hash every immutable regular file in a mounted ESP."""
+  hashes = {}
+  mutable = BOOT_CONTROL.as_posix()
+  for path in sorted(root.rglob("*")):
+    if path.is_file():
+      relative = path.relative_to(root).as_posix()
+      if relative != mutable:
+        hashes[relative] = sha256_file(path)
+  return hashes
+
+
+def verify_esp_payload_hashes(root: Path, expected: dict[str, str]) -> None:
+  actual = esp_payload_hashes(root)
+  missing = sorted(expected.keys() - actual.keys())
+  unexpected = sorted(actual.keys() - expected.keys())
+  changed = sorted(name for name in expected.keys() & actual.keys()
+                   if actual[name] != expected[name])
+  if missing or unexpected or changed:
+    details = []
+    if missing:
+      details.append(f"missing: {', '.join(missing)}")
+    if unexpected:
+      details.append(f"unexpected: {', '.join(unexpected)}")
+    if changed:
+      details.append(f"SHA-256 mismatch: {', '.join(changed)}")
+    raise UpdateError(f"ESP immutable payload verification failed ({'; '.join(details)})")
+
+
+def read_esp_payload_hashes(device: Path) -> dict[str, str]:
+  """Capture immutable payload hashes from the just-verified ESP image."""
+  with mounted_esp(device, read_only=True) as root:
+    return esp_payload_hashes(root)
+
+
+def verify_esp_contents(device: Path, expected_payloads: dict[str, str] | None = None) -> None:
   check = run(["fsck.vfat", "-n", str(device)], check=False)
   if check.returncode != 0:
     raise UpdateError(f"ESP filesystem check failed:\n{check.stdout.strip()}")
@@ -738,6 +782,8 @@ def verify_esp_contents(device: Path) -> None:
       decode_boot_control(required[3].read_bytes())
       if required[5].read_bytes()[:4] != b"\xd0\r\xfe\xed":
         raise UpdateError("ESP device tree has an invalid FDT header")
+      if expected_payloads is not None:
+        verify_esp_payload_hashes(mount_path, expected_payloads)
     finally:
       run(["umount", str(mount_path)], capture=False)
 
@@ -1096,7 +1142,10 @@ def activate_staged(*, reboot: bool = False) -> dict:
   if not verify_installed():
     raise UpdateError("staged update failed its final on-device hash check")
   verify_system_contents(partition_path(target, "system"), str(state.get("version", "")))
-  verify_esp_contents(partition_path(target, "esp"))
+  expected_payloads = state.get("esp_payload_sha256")
+  if not isinstance(expected_payloads, dict):
+    raise UpdateError("staged customized ESP has no immutable payload hashes")
+  verify_esp_contents(partition_path(target, "esp"), expected_payloads)
 
   try:
     boot_generation = prepare_trial_boot(active, target)
@@ -1175,6 +1224,10 @@ def install(manifest: Manifest, *, reboot: bool = False, activate: bool = True) 
 
       state.setdefault("methods", {})[name] = install_image(
         spec, partition_path(active, name), partition_path(target, name), progress_callback=report_progress)
+      if name == "esp":
+        # install_image has verified the full on-disk ESP against the signed
+        # source hash. Save its immutable file hashes before changing boot state.
+        state["esp_payload_sha256"] = read_esp_payload_hashes(partition_path(target, name))
       save_state(state)
       completed_work += 2 * spec.size
 
@@ -1190,7 +1243,7 @@ def install(manifest: Manifest, *, reboot: bool = False, activate: bool = True) 
     installed_version = verify_system_contents(partition_path(target, "system"), manifest.version)
     if manifest.version in ("", "unspecified"):
       state["version"] = installed_version
-    verify_esp_contents(partition_path(target, "esp"))
+    verify_esp_contents(partition_path(target, "esp"), state["esp_payload_sha256"])
 
     state.update({"state": "verified", "phase": "verified", "progress": 100})
     state["verified_at"] = int(time.time())
@@ -1226,7 +1279,10 @@ def verify_installed() -> bool:
     if not isinstance(raw, dict):
       raise UpdateError(f"state has no {name} image")
     if name == "esp" and state.get("esp_customized"):
-      verify_esp_contents(partition_path(target, name))
+      expected_payloads = state.get("esp_payload_sha256")
+      if not isinstance(expected_payloads, dict):
+        raise UpdateError("staged customized ESP has no immutable payload hashes")
+      verify_esp_contents(partition_path(target, name), expected_payloads)
       log("esp: valid (slot label and boot control customized)")
     else:
       expected = str(raw["sha256"])

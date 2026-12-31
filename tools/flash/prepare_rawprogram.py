@@ -30,6 +30,27 @@ def sha256_file(path: Path) -> str:
     return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def reject_overlapping_operations(operations: list[dict]) -> None:
+  ranges = []
+  for operation in operations:
+    if not isinstance(operation, dict):
+      raise ValueError("flash payload contains an invalid operation")
+    lun = operation.get("physical_partition_number", operation.get("lun", 0))
+    offset, size = operation.get("offset"), operation.get("size")
+    if type(lun) is not int or lun < 0:
+      raise ValueError("flash operation has an invalid LUN")
+    if type(offset) is not int or type(size) is not int or offset < 0 or size <= 0:
+      raise ValueError("flash operation has an invalid sector range")
+    ranges.append((lun, offset, offset + size))
+  ranges.sort()
+  previous_lun = None
+  previous_end = 0
+  for lun, start, end in ranges:
+    if lun == previous_lun and start < previous_end:
+      raise ValueError(f"factory operations overlap on LUN {lun}")
+    previous_lun, previous_end = lun, end
+
+
 def factory_operations(manifest: dict) -> list[dict]:
   sector_size = manifest.get("sector_size")
   if sector_size not in SUPPORTED_SECTOR_SIZES:
@@ -55,6 +76,7 @@ def factory_operations(manifest: dict) -> list[dict]:
       raise ValueError("flash operation overlaps persist")
     if offset % sector_size or size % sector_size:
       raise ValueError(f"flash operation is not aligned to {sector_size}-byte sectors")
+  reject_overlapping_operations(operations)
   return operations
 
 
@@ -178,7 +200,8 @@ def prepare(manifest_path: Path, output: Path) -> bool:
         "filename": filename,
         "label": f"base-{index}",
         "num_partition_sectors": str(len(raw) // sector_size),
-        "physical_partition_number": "0",
+        "physical_partition_number": str(operation.get(
+          "physical_partition_number", operation.get("lun", 0))),
         "start_sector": str(operation["offset"] // sector_size),
       })
 

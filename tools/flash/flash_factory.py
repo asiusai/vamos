@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from tools.flash.edl_normal import EdlDisk, require
-from tools.flash.prepare_rawprogram import factory_operations, prepare
+from tools.flash.prepare_rawprogram import factory_operations, prepare, reject_overlapping_operations
 from tools.flash.persist import initialize_persist
 
 
@@ -27,6 +27,7 @@ def flash_operations(disk: EdlDisk, sector_size: int, operations: list, persist:
     require(disk.sector_size == sector_size, "manifest and device sector sizes differ")
     capacity = disk.session.geometry["sectors"] * sector_size
     # Validate all ranges before the first destructive operation.
+    reject_overlapping_operations([operation for operation, _ in operations])
     for operation, _ in operations:
         require(operation["offset"] + operation["size"] <= capacity,
                 "factory operation exceeds device capacity")

@@ -26,6 +26,34 @@ class PrepareRawprogramTest(unittest.TestCase):
     }
     self.assertIs(factory_operations(manifest), operations)
 
+  def test_rejects_overlapping_operations_and_accepts_adjacent_ranges(self) -> None:
+    manifest = {
+      "manifest_version": 3,
+      "persist": {"offset": 1024 * 1024, "size": 4096},
+      "sector_size": 4096,
+      "base": {"operations": [
+        {"operation": "erase", "offset": 0, "size": 8192},
+        {"operation": "program", "offset": 4096, "size": 4096},
+      ]},
+    }
+    with self.assertRaisesRegex(ValueError, "overlap"):
+      factory_operations(manifest)
+
+    manifest["base"]["operations"][1]["offset"] = 8192
+    self.assertEqual(len(factory_operations(manifest)), 2)
+
+  def test_operation_ranges_are_checked_per_lun(self) -> None:
+    manifest = {
+      "manifest_version": 3,
+      "persist": {"offset": 1024 * 1024, "size": 4096},
+      "sector_size": 4096,
+      "base": {"operations": [
+        {"operation": "erase", "offset": 0, "size": 4096, "lun": 0},
+        {"operation": "program", "offset": 0, "size": 4096, "lun": 1},
+      ]},
+    }
+    self.assertEqual(len(factory_operations(manifest)), 2)
+
   def test_rejects_unaligned_ufs_operation(self) -> None:
     manifest = {
       "manifest_version": 3,

@@ -38,7 +38,7 @@ class PackageFlashTest(unittest.TestCase):
       self.assertEqual(manifest["base"]["image"]["size"], 16384)
       self.assertTrue(any(operation["operation"] == "program" for operation in manifest["base"]["operations"]))
 
-  def test_base_preserves_identity_in_both_erase_and_program_ranges(self) -> None:
+  def test_base_preserves_identity_and_uses_disjoint_operations(self) -> None:
     with tempfile.TemporaryDirectory() as temporary:
       root = Path(temporary)
       image = root / "dragon.img"
@@ -50,11 +50,12 @@ class PackageFlashTest(unittest.TestCase):
         operations, size = package_base_image(image, "https://updates.example/objects", persist={"offset": CHUNK_SIZE, "size": 4096})
 
       self.assertEqual(size, CHUNK_SIZE * 2)
-      self.assertEqual(operations[0], {"offset": 0, "operation": "erase", "size": CHUNK_SIZE})
+      self.assertEqual(operations[0]["operation"], "program")
+      self.assertEqual(operations[0]["offset"], 0)
       self.assertTrue(all(op["offset"] >= CHUNK_SIZE + 4096 or op["offset"] + op["size"] <= CHUNK_SIZE for op in operations))
-      self.assertEqual(len(operations), 4)
-      self.assertEqual(operations[2]["operation"], "program")
-      self.assertLess(operations[2]["compressed_size"], CHUNK_SIZE)
+      self.assertEqual(len(operations), 2)
+      self.assertEqual(operations[1]["operation"], "program")
+      self.assertLess(operations[1]["compressed_size"], CHUNK_SIZE)
 
   def test_rejects_lfs_pointer_programmer(self) -> None:
     with tempfile.TemporaryDirectory() as temporary:

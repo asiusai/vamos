@@ -497,6 +497,45 @@ class LayoutInitializationTest(unittest.TestCase):
 
 
 class ImageWriteTest(unittest.TestCase):
+  def test_write_all_retries_short_writes(self) -> None:
+    class ShortWriter:
+      def __init__(self) -> None:
+        self.data = bytearray()
+        self.calls = 0
+
+      def write(self, data: memoryview) -> int:
+        self.calls += 1
+        count = min(3, len(data))
+        self.data.extend(data[:count])
+        return count
+
+    writer = ShortWriter()
+    update.write_all(writer, b"partial block write")
+    self.assertEqual(writer.data, b"partial block write")
+    self.assertGreater(writer.calls, 1)
+
+  def test_write_all_rejects_zero_progress(self) -> None:
+    class StalledWriter:
+      def write(self, data: memoryview) -> int:
+        return 0
+
+    with self.assertRaisesRegex(OSError, "no progress"):
+      update.write_all(StalledWriter(), b"payload")
+
+  def test_customized_esp_payload_hash_check_rejects_modified_efi_file(self) -> None:
+    with tempfile.TemporaryDirectory() as temporary:
+      esp = Path(temporary)
+      payload = esp / "EFI/vamos/Image"
+      payload.parent.mkdir(parents=True)
+      payload.write_bytes(b"verified source EFI payload")
+      (esp / "EFI/vamos/grubenv").write_bytes(b"before customization")
+      expected = update.esp_payload_hashes(esp)
+
+      payload.write_bytes(b"corrupted on-disk EFI payload")
+      (esp / "EFI/vamos/grubenv").write_bytes(b"customized boot control")
+      with self.assertRaisesRegex(update.UpdateError, "SHA-256 mismatch.*EFI/vamos/Image"):
+        update.verify_esp_payload_hashes(esp, expected)
+
   def test_write_and_verify_xz_image(self) -> None:
     with tempfile.TemporaryDirectory() as temporary:
       directory = Path(temporary)
@@ -583,6 +622,7 @@ class ActivationSafetyTest(unittest.TestCase):
       mock.patch.object(update, "selected_boot_control", return_value={"generation": 1}),
       mock.patch.object(update, "rollback_boot", return_value=2) as rollback,
       mock.patch.object(update, "write_image", side_effect=lambda spec, destination, progress_callback=None: writes.append(spec.name)),
+      mock.patch.object(update, "read_esp_payload_hashes", return_value={"EFI/vamos/Image": "a" * 64}),
       mock.patch.object(update, "prepare_disk_selector", return_value=3) as prepare_selector,
       mock.patch.object(update, "verify_system_contents"),
       mock.patch.object(update, "verify_esp_contents"),
@@ -605,6 +645,7 @@ class ActivationSafetyTest(unittest.TestCase):
       mock.patch.object(update, "selected_boot_control", return_value={"generation": 1}),
       mock.patch.object(update, "rollback_boot", return_value=2),
       mock.patch.object(update, "write_image"),
+      mock.patch.object(update, "read_esp_payload_hashes", return_value={"EFI/vamos/Image": "a" * 64}),
       mock.patch.object(update, "prepare_disk_selector", return_value=3),
       mock.patch.object(update, "verify_system_contents"),
       mock.patch.object(update, "verify_esp_contents"),
@@ -631,6 +672,7 @@ class ActivationSafetyTest(unittest.TestCase):
       mock.patch.object(update, "selected_boot_control", return_value={"generation": 1}),
       mock.patch.object(update, "rollback_boot", return_value=2),
       mock.patch.object(update, "write_image"),
+      mock.patch.object(update, "read_esp_payload_hashes", return_value={"EFI/vamos/Image": "a" * 64}),
       mock.patch.object(update, "prepare_disk_selector", return_value=3),
       mock.patch.object(update, "verify_system_contents", return_value="18.14") as verify_system,
       mock.patch.object(update, "verify_esp_contents"),
@@ -651,6 +693,7 @@ class ActivationSafetyTest(unittest.TestCase):
         "esp": {"size": 32, "sha256": "a" * 64},
         "system": {"size": 64, "sha256": "b" * 64},
       },
+      "esp_payload_sha256": {"EFI/vamos/Image": "c" * 64},
     }))
     calls: list[str] = []
     with (

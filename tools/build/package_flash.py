@@ -159,7 +159,7 @@ def package_base_image(
   if begin <= 0 or length <= 0 or begin % sector_size or length % sector_size or begin + length >= image_size:
     raise ValueError("invalid persist range")
   ranges = [(0, begin), (begin + length, image_size)]
-  operations = [{"offset": start, "operation": "erase", "size": end - start} for start, end in ranges]
+  operations = []
   with source.open("rb", buffering=0) as image:
     for start, end in ranges:
       offset = start
@@ -168,7 +168,9 @@ def package_base_image(
         raw = image.read(min(CHUNK_SIZE, end - offset))
         if not raw:
           raise ValueError("factory image ended early")
-        if raw.count(0) != len(raw):
+        if raw.count(0) == len(raw):
+          operations.append({"offset": offset, "operation": "erase", "size": len(raw)})
+        else:
           operations.append(program_operation(raw, offset, base_url))
         offset += len(raw)
 

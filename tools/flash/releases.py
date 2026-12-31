@@ -74,12 +74,22 @@ def validate_factory(manifest: dict) -> list[dict]:
   begin, length = manifest['persist']['offset'], manifest['persist']['size']
   if type(begin) is not int or type(length) is not int or begin <= 0 or length <= 0 or begin + length >= size:
     raise ValueError('Invalid identity region.')
-  erases = manifest['base']['operations'][:2]
-  if erases != [{'operation': 'erase', 'offset': 0, 'size': begin},
-                {'operation': 'erase', 'offset': begin + length, 'size': size - begin - length}]:
-    raise ValueError('Factory erase ranges must preserve the identity region.')
+  operations = factory_operations(manifest)
+  ranges = sorted((operation['offset'], operation['offset'] + operation['size'])
+                  for operation in operations)
+  cursor = 0
+  for start, end in ranges:
+    if cursor == begin:
+      cursor = begin + length
+    if start != cursor:
+      raise ValueError('Factory operations must cover the image outside the identity region.')
+    cursor = end
+  if cursor == begin:
+    cursor = begin + length
+  if cursor != size:
+    raise ValueError('Factory operations must cover the image outside the identity region.')
   objects = [manifest['programmer']]
-  for operation in factory_operations(manifest):
+  for operation in operations:
     if operation['offset'] + operation['size'] > size:
       raise ValueError('Factory operation exceeds the image size.')
     if operation['operation'] == 'program':
