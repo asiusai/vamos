@@ -13,8 +13,16 @@ from vamos.vamosd.session import b64, canonical, message_nonce
 STATUS_PROTOCOL = 1
 
 
+def status_payload(packet):
+  return b'asius-status-v1\n' + canonical(packet)
+
+
+def status_tag_from_payload(key, payload):
+  return b64(hmac.digest(key, payload, hashlib.sha384)[:32])
+
+
 def status_tag(key, packet):
-  return b64(hmac.digest(key, b'asius-status-v1\n' + canonical(packet), hashlib.sha384)[:32])
+  return status_tag_from_payload(key, status_payload(packet))
 
 
 class StatusStream:

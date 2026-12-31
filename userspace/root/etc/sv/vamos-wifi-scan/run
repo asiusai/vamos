@@ -1,4 +1,12 @@
 #!/bin/sh
 # Find saved Wi-Fi networks within seconds while the station is disconnected.
 exec 2>&1
+
+# Wait for the system bus so vamos-wifi-scan never hits its 5 s retry backoff on boot.
+i=0
+while [ ! -S /run/dbus/system_bus_socket ] && [ "$i" -lt 200 ]; do
+  sleep 0.05
+  i=$((i + 1))
+done
+
 exec /usr/bin/vamos-wifi-scan

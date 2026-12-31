@@ -99,7 +99,7 @@ class NormalBootTest(unittest.TestCase):
                 self.assertEqual(state["normal_request"], 1)
                 self.assertGreaterEqual(disk.writes[0][0], disk.parts[1][0])
                 for i, control in enumerate(controls):
-                    extracted = self.directory / "extracted"
+                    extracted = self.directory / f"extracted_{sector}_{bits}_{i}"
                     subprocess.run(["mcopy", "-o", "-i", str(disk.parts[i][2]),
                                     "::/EFI/vamos/grubenv", str(extracted)], check=True)
                     self.assertEqual(decode_boot_control(extracted.read_bytes()), state)

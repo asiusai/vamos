@@ -22,7 +22,7 @@ SOUNDS = Path("/usr/share/vamos/sounds/pairing")
 OUTPUT = RUNTIME / "speech.wav"
 HPF_HZ = 800.0
 SPEECH_PEAK = 0.85
-IDLE_POLL_SECONDS = 4.0
+IDLE_POLL_SECONDS = 60.0
 ACTIVE_POLL_SECONDS = 0.25
 
 _wake = threading.Event()

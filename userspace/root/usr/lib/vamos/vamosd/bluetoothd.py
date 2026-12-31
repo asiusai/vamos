@@ -765,14 +765,17 @@ async def set_adapter_property(bus: MessageBus, adapter: str, name: str, value: 
   await checked_call(bus, method_call(adapter, DBUS_PROPERTIES, "Set", "ssv", [ADAPTER, name, value]))
 
 
-async def register_bluez(bus: MessageBus, adapter: str) -> None:
+async def register_bluez(bus: MessageBus, adapter: str) -> tuple[bool, str]:
+  name = get_device_name()
+  pairing = pairing_mode_active()
   await set_adapter_property(bus, adapter, "Powered", Variant("b", True))
-  await set_adapter_property(bus, adapter, "Alias", Variant("s", get_device_name()))
-  await set_adapter_property(bus, adapter, "Pairable", Variant("b", pairing_mode_active()))
+  await set_adapter_property(bus, adapter, "Alias", Variant("s", name))
+  await set_adapter_property(bus, adapter, "Pairable", Variant("b", pairing))
   await checked_call(bus, method_call("/org/bluez", AGENT_MANAGER, "RegisterAgent", "os", [AGENT_PATH, "DisplayYesNo"]))
   await checked_call(bus, method_call("/org/bluez", AGENT_MANAGER, "RequestDefaultAgent", "o", [AGENT_PATH]))
   await checked_call(bus, method_call(adapter, GATT_MANAGER, "RegisterApplication", "oa{sv}", [APPLICATION_PATH, {}]))
   await checked_call(bus, method_call(adapter, ADVERTISING_MANAGER, "RegisterAdvertisement", "oa{sv}", [ADVERTISEMENT_PATH, {}]))
+  return pairing, name
 
 
 async def unregister_bluez(bus: MessageBus, adapter: str) -> None:
@@ -808,34 +811,38 @@ def wake_advertisement() -> None:
       loop.call_soon_threadsafe(event.set)
 
 
-async def keep_advertising(bus: MessageBus, adapter: str, stop: asyncio.Event, wake: asyncio.Event) -> None:
-  connected = -1
-  pairing: bool | None = None
-  name: str | None = None
+async def keep_advertising(bus: MessageBus, adapter: str, stop: asyncio.Event, wake: asyncio.Event,
+                           initial_pairing: bool | None = None, initial_name: str | None = None) -> None:
+  connected = 0 if initial_pairing is not None else -1
+  pairing: bool | None = initial_pairing
+  name: str | None = initial_name
+  first_tick = initial_pairing is not None
   while not stop.is_set():
     wake.clear()
-    retry_seconds = 0.25 if pairing else 15.0
-    try:
-      current = await connected_device_count(bus, adapter)
-      current_pairing = pairing_mode_active()
-      current_name = get_device_name()
-      if current_pairing != pairing:
-        await set_adapter_property(bus, adapter, "Pairable", Variant("b", current_pairing))
-      if current_name != name:
-        await set_adapter_property(bus, adapter, "Alias", Variant("s", current_name))
-      if current != connected or current_name != name or current_pairing != pairing:
-        await refresh_advertisement(bus, adapter)
-        connected = current
-        pairing = current_pairing
-        name = current_name
-        retry_seconds = 0.25 if pairing else 15.0
-        log.event("asius.bluetooth.advertisement_refreshed", connected=current, pairing=current_pairing)
-    except Exception:
-      # A failed refresh removes the old advertisement. Retry even if the
-      # connection count returns to its previous value after disconnect.
-      connected = -1
-      retry_seconds = REGISTER_RETRY_SECONDS
-      log.exception("asius.bluetooth.advertisement_refresh_failed")
+    retry_seconds = 0.25 if pairing else 60.0
+    if not first_tick:
+      try:
+        current = await connected_device_count(bus, adapter)
+        current_pairing = pairing_mode_active()
+        current_name = get_device_name()
+        if current_pairing != pairing:
+          await set_adapter_property(bus, adapter, "Pairable", Variant("b", current_pairing))
+        if current_name != name:
+          await set_adapter_property(bus, adapter, "Alias", Variant("s", current_name))
+        if current != connected or current_name != name or current_pairing != pairing:
+          await refresh_advertisement(bus, adapter)
+          connected = current
+          pairing = current_pairing
+          name = current_name
+          retry_seconds = 0.25 if pairing else 60.0
+          log.event("asius.bluetooth.advertisement_refreshed", connected=current, pairing=current_pairing)
+      except Exception:
+        # A failed refresh removes the old advertisement. Retry even if the
+        # connection count returns to its previous value after disconnect.
+        connected = -1
+        retry_seconds = REGISTER_RETRY_SECONDS
+        log.exception("asius.bluetooth.advertisement_refresh_failed")
+    first_tick = False
     stop_task = asyncio.create_task(stop.wait())
     wake_task = asyncio.create_task(wake.wait())
     try:
@@ -934,7 +941,7 @@ async def run_bluez(stop: asyncio.Event) -> None:
       global _adv_wake
       _adv_wake = (asyncio.get_running_loop(), wake)
       await watch_bluez(bus, adapter, lost, wake, engine)
-      await register_bluez(bus, adapter)
+      initial_pairing, initial_name = await register_bluez(bus, adapter)
       log.event("asius.bluetooth.ready", adapter=adapter, service_uuid=BLE_SERVICE_UUID)
 
       def _open_pairing(event: asyncio.Event = wake) -> None:
@@ -942,7 +949,7 @@ async def run_bluez(stop: asyncio.Event) -> None:
         event.set()
 
       engine_task = asyncio.create_task(engine.run(stop))
-      advertising_task = asyncio.create_task(keep_advertising(bus, adapter, stop, wake))
+      advertising_task = asyncio.create_task(keep_advertising(bus, adapter, stop, wake, initial_pairing, initial_name))
       button_task = asyncio.create_task(engine.pairing_confirmation.buttons(_open_pairing))
       waiters = [asyncio.create_task(stop.wait()), asyncio.create_task(lost.wait())]
       done, _ = await asyncio.wait([*waiters, engine_task, advertising_task, button_task], return_when=asyncio.FIRST_COMPLETED)

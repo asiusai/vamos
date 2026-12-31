@@ -30,7 +30,7 @@ from vamos.vamosd.relayd import (
   pairing_url,
   set_app_permissions,
 )
-from vamos.vamosd.rpc import INVALID_PARAMS, METHOD_NOT_FOUND, NOT_ALLOWED, NOT_AUTHORIZED, boolean, dict_of, either, error_object, handle, list_of, one_of, regex
+from vamos.vamosd.rpc import INVALID_PARAMS, METHOD_NOT_FOUND, NOT_ALLOWED, NOT_AUTHORIZED, boolean, dict_of, either, error_object, handle_dict, list_of, one_of, regex
 from vamos.vamosd.settings import KEYS, Settings
 
 OS_VERSION_FILE = Path("/VERSION")
@@ -436,7 +436,7 @@ def route(sender: str, transport: str, body: dict) -> dict:
     return _error(request_id, METHOD_NOT_FOUND, "Method not available: no program provides it")
   if not perms["write"] and method not in READ_METHODS:
     return _error(request_id, NOT_ALLOWED, "This app's permissions do not allow this method")
-  return json.loads(handle(body, table))
+  return handle_dict(body, table)
 
 
 # Live state
@@ -456,7 +456,7 @@ def live_snapshot() -> dict[str, Any]:
     "osUpdate": os_update_state(),
     "settings": {key: settings.get(key, return_default=True) for key in LIVE_SETTINGS},
     "stack": _stack_info(),
-    "stackInstall": stack.state()["install"],
+    "stackInstall": stack.install_state(),
     "busy": program.busy(),
   }
 

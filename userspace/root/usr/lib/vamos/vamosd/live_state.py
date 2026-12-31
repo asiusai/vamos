@@ -1,5 +1,4 @@
 """Batch changed state in the existing signed and encrypted peer envelope."""
-import copy
 import time
 import uuid
 
@@ -30,5 +29,6 @@ class LiveStateEncoder:
     self.sequence += 1
     result = {"stream": self.stream, "sequence": self.sequence, "base": None if full else self.sequence - 1,
               "changes": data, "full": full}
-    self.previous = copy.deepcopy(snapshot)
+    # Snapshots are freshly constructed per poll (methods.live_snapshot / immutable program.state).
+    self.previous = snapshot
     return result

@@ -11,6 +11,7 @@ import secrets
 import time
 
 ROOT = Path('/run/vamos/vamosd/invitations')
+_empty_dir_cache: dict[Path, tuple[int, int]] = {}
 
 
 @contextmanager
@@ -40,6 +41,7 @@ def issue(recipient: str, lifetime: int, root: Path = ROOT, now: float | None = 
     fd = os.open(root / f'{token_id}.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w') as f:
       json.dump({'recipient': recipient, 'created': now, 'expires': now + lifetime}, f)
+    _empty_dir_cache.pop(root, None)
     return token_id
 
 
@@ -71,10 +73,17 @@ def permits_admission(admission: str, recipient: str, root: Path = ROOT, now: fl
 
 def active_admissions(recipient: str, root: Path = ROOT, now: float | None = None) -> frozenset[str]:
   """Current 64-hex admission hashes of unexpired pairing invitations for `recipient`."""
-  if not root.exists():
+  try:
+    st = os.stat(root)
+  except OSError:
+    _empty_dir_cache.pop(root, None)
+    return frozenset()
+  sig = (st.st_ino, st.st_mtime_ns)
+  if _empty_dir_cache.get(root) == sig:
     return frozenset()
   now = time.monotonic() if now is None else now
   hashes: set[str] = set()
+  any_remaining = False
   with locked(root):
     for path in root.glob('*.json'):
       try:
@@ -85,6 +94,15 @@ def active_admissions(recipient: str, root: Path = ROOT, now: float | None = Non
       if value.get('expires', 0) <= now:
         path.unlink(missing_ok=True)
         continue
+      any_remaining = True
       if value.get('recipient') == recipient and value.get('created', 0) <= now < value['expires'] <= value['created'] + 300:
         hashes.add(hashlib.sha256(path.stem.encode()).hexdigest())
+  if not any_remaining:
+    try:
+      after = os.stat(root)
+      _empty_dir_cache[root] = (after.st_ino, after.st_mtime_ns)
+    except OSError:
+      _empty_dir_cache.pop(root, None)
+  else:
+    _empty_dir_cache.pop(root, None)
   return frozenset(hashes)

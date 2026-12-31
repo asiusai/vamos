@@ -132,6 +132,29 @@ class Supplicant:
     self.bus.bus_proxy.AddMatch(rule)
     self._iface_filter = self.bus.filter(rule, bufsize=8)
     self._iface_queue = self._iface_filter.queue
+    scan_rule = MatchRule(type='signal', interface='fi.w1.wpa_supplicant1.Interface', member='ScanDone')
+    self.bus.bus_proxy.AddMatch(scan_rule)
+    self._scan_filter = self.bus.filter(scan_rule, bufsize=8)
+    self._scan_queue = self._scan_filter.queue
+
+  def wait_scan_done(self, timeout: float) -> None:
+    """Wait on D-Bus ScanDone signal instead of polling Scanning every 50 ms."""
+    from jeepney import HeaderFields
+    deadline = time.monotonic() + timeout
+    while not self._scan_queue.empty():
+      self._scan_queue.get_nowait()
+    if not self.get('Scanning'):
+      return
+    while True:
+      remaining = deadline - time.monotonic()
+      if remaining <= 0:
+        return
+      try:
+        msg = self.bus.recv_until_filtered(self._scan_queue, timeout=remaining)
+      except TimeoutError:
+        return
+      if self.path is None or msg.header.fields.get(HeaderFields.path) == self.path:
+        return
 
   def wait_interface(self, timeout: float) -> bool:
     """Wait on D-Bus InterfaceAdded so boot scanning starts before NetworkManager's full scan."""
@@ -246,9 +269,7 @@ class Scanner:
         if channels is CHANNELS:
           self.last_full = now
         self.last_known = now  # a full scan covers the known channels too
-      deadline = time.monotonic() + SCAN_TIMEOUT
-      while supplicant.get('Scanning') and time.monotonic() < deadline:
-        time.sleep(0.05)
+      supplicant.wait_scan_done(SCAN_TIMEOUT)
       return 0.0
     except Exception as error:  # noqa: BLE001 - wpa_supplicant restarts, or rejects a scan while it connects
       supplicant.path = None

@@ -23,7 +23,7 @@ from vamos.vamosd.pairing_mode import pairing_mode_active
 from vamos.vamosd.program import program
 
 RUNTIME_HZ = 20.
-IDLE_POLL_SECONDS = 5.0
+IDLE_POLL_SECONDS = 30.0
 LED_REFRESH_SECONDS = 30.
 CAM_LED_RETRY_INTERVAL = 5.
 CAM_LED_SYSFS_ROOT = Path("/sys/class/leds")

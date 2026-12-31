@@ -1,51 +1,70 @@
 #!/bin/bash
 
-start_remoteproc() {
-  local expected_name=$1
-  local remoteproc state
+start_remoteprocs() {
+  local expected_name remoteproc state
+  local pending=()
+  local pids=()
 
-  for remoteproc in /sys/class/remoteproc/remoteproc*; do
-    [ -e "$remoteproc/name" ] || continue
-    [ "$(cat "$remoteproc/name")" = "$expected_name" ] || continue
+  for expected_name in "$@"; do
+    local found=0
+    for remoteproc in /sys/class/remoteproc/remoteproc*; do
+      [ -e "$remoteproc/name" ] || continue
+      [ "$(cat "$remoteproc/name")" = "$expected_name" ] || continue
+      found=1
+      state=$(cat "$remoteproc/state")
+      case "$state" in
+        running|attached)
+          echo "$expected_name remote processor already $state"
+          ;;
+        offline)
+          echo "starting $expected_name remote processor"
+          (echo start > "$remoteproc/state" || echo "failed to trigger $expected_name remote processor" >&2) &
+          pids+=("$!")
+          pending+=("$expected_name:$remoteproc")
+          ;;
+        *)
+          echo "waiting for $expected_name remote processor (state: $state)"
+          pending+=("$expected_name:$remoteproc")
+          ;;
+      esac
+      break
+    done
+    if [ "$found" -eq 0 ]; then
+      echo "$expected_name remote processor not found" >&2
+    fi
+  done
 
-    state=$(cat "$remoteproc/state")
-    case "$state" in
-      running|attached)
-        echo "$expected_name remote processor already $state"
-        return 0
-        ;;
-      offline)
-        echo "starting $expected_name remote processor"
-        echo start > "$remoteproc/state" || return 1
-        ;;
-      *)
-        echo "waiting for $expected_name remote processor (state: $state)"
-        ;;
-    esac
+  local pid
+  for pid in "${pids[@]}"; do
+    wait "$pid" || true
+  done
 
-    for _ in {1..100}; do
+  local item
+  for item in "${pending[@]}"; do
+    expected_name=${item%%:*}
+    remoteproc=${item#*:}
+    state=""
+    for _ in {1..500}; do
       state=$(cat "$remoteproc/state")
       case "$state" in
         running|attached)
           echo "$expected_name remote processor $state"
-          return 0
+          break
           ;;
       esac
-      sleep 0.1
+      sleep 0.02
     done
-    echo "failed to start $expected_name remote processor (state: $state)" >&2
-    return 1
+    case "$state" in
+      running|attached) ;;
+      *) echo "failed to start $expected_name remote processor (state: $state)" >&2 ;;
+    esac
   done
-
-  echo "$expected_name remote processor not found" >&2
-  return 1
 }
 
 # The remoteproc drivers probe before the real root filesystem is mounted, so
 # their first firmware request can fail with ENOENT. Retry after runit starts,
 # when the pinned ADSP and CDSP firmware is available under /lib/firmware.
-start_remoteproc adsp || true
-start_remoteproc cdsp || true
+start_remoteprocs adsp cdsp || true
 
 if [ "${1:-}" = "--remoteprocs-only" ]; then
   exit 0

@@ -39,18 +39,25 @@ def base58_encode(value: int) -> str:
   return "".join(reversed(out))
 
 
+def _identity_digest(public: bytes) -> str:
+  return base58_encode(int.from_bytes(hashlib.sha256(IDENTITY_CONTEXT + public).digest(), "big")).rjust(44, BASE58[0])
+
+
 def identity_from_public(public: bytes) -> str:
   if len(public) != SIGNING_PUBLIC_BYTES:
     raise ValueError("Invalid ML-DSA-65 public key length")
   # Parse through the maintained provider before accepting an identity key.
   mldsa.MLDSA65PublicKey.from_public_bytes(public)
-  return base58_encode(int.from_bytes(hashlib.sha256(IDENTITY_CONTEXT + public).digest(), "big")).rjust(44, BASE58[0])
+  return _identity_digest(public)
 
 
 def verify_signature(identity: str, public: bytes, signature: bytes, message: bytes) -> None:
-  if len(signature) != SIGNATURE_BYTES or not hmac.compare_digest(identity_from_public(public), identity):
+  if len(signature) != SIGNATURE_BYTES or len(public) != SIGNING_PUBLIC_BYTES:
     raise InvalidSignature("Signature identity mismatch")
-  mldsa.MLDSA65PublicKey.from_public_bytes(public).verify(signature, message)
+  key = mldsa.MLDSA65PublicKey.from_public_bytes(public)
+  if not hmac.compare_digest(_identity_digest(public), identity):
+    raise InvalidSignature("Signature identity mismatch")
+  key.verify(signature, message)
 
 
 @dataclass(frozen=True)
@@ -102,5 +109,9 @@ class RootIdentity:
   def public_key(self) -> mldsa.MLDSA65PublicKey:
     return self.signing_key().public_key()
 
-  def identity(self) -> str:
+  @cached_property
+  def _identity(self) -> str:
     return identity_from_public(self.signing_key().public_key().public_bytes_raw())
+
+  def identity(self) -> str:
+    return self._identity

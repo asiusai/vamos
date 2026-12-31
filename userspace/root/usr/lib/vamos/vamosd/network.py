@@ -227,11 +227,12 @@ def _active_ethernet_interface(status_output: str | None = None) -> str:
   return ""
 
 
-def _nmcli_wifi_networks() -> list[dict[str, str | int | bool]]:
-  saved = {ssid for ssid, _ in _wifi_profiles(saved_only=True)}
+def _nmcli_wifi_networks(saved: set[str] | None = None, list_output: str | None = None) -> list[dict[str, str | int | bool]]:
+  if saved is None:
+    saved = {ssid for ssid, _ in _wifi_profiles(saved_only=True)}
   operation = _network_operation_snapshot()
   networks_by_ssid: dict[str, dict[str, str | int | bool]] = {}
-  output = _nmcli(["-t", "--escape", "yes", "-f", "ACTIVE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", "wlan0"])
+  output = _nmcli(["-t", "--escape", "yes", "-f", "ACTIVE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", "wlan0"]) if list_output is None else list_output
   for line in output.splitlines():
     fields = _nmcli_fields(line)
     if len(fields) < 4:
@@ -295,12 +296,19 @@ _last_network_type = "none"
 @dispatcher.add_method(scan=boolean)
 def getNetworkState(scan: bool = False) -> dict:
   global _last_network_type
+  from concurrent.futures import ThreadPoolExecutor
   if scan and not _vamos_wifi(["scan"]):
     _nmcli(["device", "wifi", "rescan", "ifname", "wlan0"])
-  local_ips = [ip for ip in _local_ips() if ip["interface"] != "lo"]
+  with ThreadPoolExecutor(max_workers=4) as pool:
+    f_ips = pool.submit(_local_ips)
+    f_profiles = pool.submit(_wifi_profiles, saved_only=True)
+    f_wifi_list = pool.submit(_nmcli, ["-t", "--escape", "yes", "-f", "ACTIVE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", "wlan0"])
+    f_status = pool.submit(_nmcli, ["-t", "--escape", "yes", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"])
+    local_ips = [ip for ip in f_ips.result() if ip["interface"] != "lo"]
+    saved = {ssid for ssid, _ in f_profiles.result()}
+    networks = _nmcli_wifi_networks(saved=saved, list_output=f_wifi_list.result())
+    device_status = f_status.result()
   wifi_ip = next((ip["address"] for ip in local_ips if ip["interface"] == "wlan0"), "")
-  networks = _nmcli_wifi_networks()
-  device_status = _nmcli(["-t", "--escape", "yes", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"])
   wifi_state = _nmcli_wifi_state(networks, device_status)
   ethernet_interface = _active_ethernet_interface(device_status)
   local_ip = wifi_ip or next((ip["address"] for ip in local_ips if ip["interface"] == ethernet_interface), "")

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from vamos.stack_remove import NAME, RESERVED, is_valid_stack_name
+from vamos.stack_remove import is_valid_stack_name
 from vamos.vamosd.log import log
 from vamos.vamosd.program import program
 
@@ -40,8 +40,8 @@ def repo_name(url: str) -> str:
   return name
 
 
-def _ls_remote(url: str, *args: str) -> str:
-  result = _as_stack("env", "GIT_TERMINAL_PROMPT=0", "git", "ls-remote", *args, "--", url, timeout=30)
+def _ls_remote(url: str, *args: str, refs: tuple[str, ...] = ()) -> str:
+  result = _as_stack("env", "GIT_TERMINAL_PROMPT=0", "git", "ls-remote", *args, "--", url, *refs, timeout=30)
   if result.returncode != 0:
     raise RuntimeError("Cannot read the repository: " + (result.stderr.strip().splitlines() or ["unknown error"])[-1][:300])
   return result.stdout
@@ -52,11 +52,13 @@ def branches(url: str) -> dict[str, Any]:
   url = _normalize_url(url)
   repo_name(url)
   default = None
-  for line in _ls_remote(url, "--symref").splitlines():
-    if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD"):
+  names_set: set[str] = set()
+  for line in _ls_remote(url, "--symref", refs=("HEAD", "refs/heads/*")).splitlines():
+    if default is None and line.startswith("ref: refs/heads/") and line.endswith("\tHEAD"):
       default = line[len("ref: refs/heads/"):-len("\tHEAD")]
-      break
-  names = sorted({line.split("\trefs/heads/", 1)[1] for line in _ls_remote(url, "--heads").splitlines() if "\trefs/heads/" in line}, key=str.lower)
+    elif "\trefs/heads/" in line:
+      names_set.add(line.split("\trefs/heads/", 1)[1])
+  names = sorted(names_set, key=str.lower)
   if default in names:
     names.remove(default)
     names.insert(0, default)
@@ -132,27 +134,55 @@ def _resolve_launch_target() -> Path | None:
   return resolved.parent
 
 
+_installed_cache: tuple[Any, dict[str, Any]] | None = None
+
+
+def _stat_sig(path: Path) -> tuple[int, int, int] | None:
+  try:
+    st = path.stat()
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+  except OSError:
+    return None
+
+
 def installed() -> dict[str, Any] | None:
+  global _installed_cache
   if not LAUNCH.exists():
+    _installed_cache = None
     _autolink_single_stack()
+  try:
+    launch_st = LAUNCH.lstat()
+  except OSError:
+    _installed_cache = None
+    return None
   stack_dir = _resolve_launch_target()
   if stack_dir is None:
+    _installed_cache = None
     return None
+  sig = (
+    str(LAUNCH),
+    launch_st.st_ino,
+    launch_st.st_mtime_ns,
+    str(stack_dir),
+    _stat_sig(stack_dir / ".git" / "HEAD") if stack_dir != DATA else None,
+    _stat_sig(stack_dir / ".git" / "config") if stack_dir != DATA else None,
+  )
+  cached = _installed_cache
+  if cached is not None and cached[0] == sig:
+    return dict(cached[1])
   url, branch = _git_info(stack_dir) if stack_dir != DATA else (None, None)
-  try:
-    installed_at = int(LAUNCH.lstat().st_mtime)
-  except OSError:
-    installed_at = None
-  record: dict[str, Any] = {"url": url, "branch": branch, "path": str(stack_dir)}
-  if installed_at is not None:
-    record["installedAt"] = installed_at
-  return record
+  record: dict[str, Any] = {"url": url, "branch": branch, "path": str(stack_dir), "installedAt": int(launch_st.st_mtime)}
+  _installed_cache = (sig, record)
+  return dict(record)
+
+
+def install_state() -> dict[str, Any]:
+  with _lock:
+    return dict(_install)
 
 
 def state() -> dict[str, Any]:
-  with _lock:
-    install_state = dict(_install)
-  return {"installed": installed(), "install": install_state}
+  return {"installed": installed(), "install": install_state()}
 
 
 def _sv(action: str) -> None:

@@ -5,7 +5,7 @@ import importlib.util
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 SOURCE = Path(__file__).resolve().parents[1] / 'userspace/root/usr/bin/vamos-wifi-scan'
 spec = importlib.util.spec_from_loader('wifi_scan', importlib.machinery.SourceFileLoader('wifi_scan', str(SOURCE)))
@@ -139,6 +139,22 @@ class StepTest(unittest.TestCase):
     self.assertIn(2437, scan.CHANNELS)
     self.assertIn(5180, scan.CHANNELS)
     self.assertIn(5745, scan.CHANNELS)
+
+  def test_wait_scan_done_ignores_other_interfaces_and_returns_on_match(self):
+    from queue import Queue
+    from jeepney import HeaderFields
+    sup = object.__new__(scan.Supplicant)
+    sup.path = '/fi/w1/wpa_supplicant1/Interfaces/1'
+    sup._scan_queue = Queue()
+    sup.get = Mock(return_value=True)
+    other = Mock()
+    other.header.fields = {HeaderFields.path: '/fi/w1/wpa_supplicant1/Interfaces/2'}
+    match = Mock()
+    match.header.fields = {HeaderFields.path: sup.path}
+    sup.bus = Mock()
+    sup.bus.recv_until_filtered.side_effect = [other, match]
+    sup.wait_scan_done(1.0)
+    self.assertEqual(sup.bus.recv_until_filtered.call_count, 2)
 
 
 if __name__ == '__main__':

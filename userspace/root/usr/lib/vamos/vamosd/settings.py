@@ -75,23 +75,39 @@ def atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
     raise
 
 
+_read_cache: dict[Path, tuple[tuple[int, int, int], Any]] = {}
+
+
 class Settings:
   """Typed VamOS settings in /data/vamos/settings, one file per key."""
 
   def get(self, key: str, return_default: bool = False) -> Any:
+    path = _path(key)
     try:
-      return _decode(key, _path(key).read_bytes())
+      st = os.stat(path)
+      sig = (st.st_ino, st.st_mtime_ns, st.st_size)
+      cached = _read_cache.get(path)
+      if cached is not None and cached[0] == sig:
+        return cached[1]
+      value = _decode(key, path.read_bytes())
+      _read_cache[path] = (sig, value)
+      return value
     except (FileNotFoundError, ValueError, json.JSONDecodeError):
+      _read_cache.pop(path, None)
       return KEYS[key][1] if return_default else None
 
   def get_bool(self, key: str) -> bool:
     return bool(self.get(key, return_default=True))
 
   def put(self, key: str, value: Any) -> None:
-    atomic_write(_path(key), _encode(key, value), 0o640)  # the program may read settings
+    path = _path(key)
+    _read_cache.pop(path, None)
+    atomic_write(path, _encode(key, value), 0o640)  # the program may read settings
 
   def put_bool(self, key: str, value: bool) -> None:
     self.put(key, bool(value))
 
   def remove(self, key: str) -> None:
-    _path(key).unlink(missing_ok=True)
+    path = _path(key)
+    _read_cache.pop(path, None)
+    path.unlink(missing_ok=True)

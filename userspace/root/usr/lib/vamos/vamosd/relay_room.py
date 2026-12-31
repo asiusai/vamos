@@ -9,7 +9,7 @@ import time
 from cryptography.exceptions import InvalidSignature, InvalidTag
 
 from vamos.vamosd.session import SecureSession, canonical
-from vamos.vamosd.status_stream import StatusStream, status_tag
+from vamos.vamosd.status_stream import StatusStream, status_payload, status_tag_from_payload
 
 @dataclass
 class Member:
@@ -299,32 +299,38 @@ class RelayRoom:
         if self.snapshot is None:
           out = None
         else:
-          # A full snapshot bounds the next delta's plaintext size, including removed keys.
-          if self.status.expired(len(canonical(self.snapshot)) + len(canonical(self.status.encoder.previous)) + 1024):
-            self.status = StatusStream(self.owner, self.now)
-          recipients = {}
           out = None
-          for connection, member in list(self.members.items()):
-            if member.peer not in authorized or not member.session.ready(member.peer):
-              continue
-            sid = member.session.session_id(member.peer)
-            if sid != member.status_sid or member.status_epoch != self.status.epoch:
-              mac = secrets.token_bytes(32)
-              try:
-                payload = member.session.encrypt(member.peer, canonical(self.status.installation(mac)).decode(), expected_sid=sid)
-              except ValueError:
-                if self._remove_locked(connection):
-                  removed.append(connection)
+          for _ in range(2):
+            recipients = {}
+            out = None
+            for connection, member in list(self.members.items()):
+              if member.peer not in authorized or not member.session.ready(member.peer):
                 continue
-              member.status_sid, member.status_epoch, member.status_mac = sid, self.status.epoch, mac
-              out = {"type": "peer", "from": self.owner, "to": member.peer, "connection": connection,
-                     "payload": json.dumps(payload)}
+              sid = member.session.session_id(member.peer)
+              if sid != member.status_sid or member.status_epoch != self.status.epoch:
+                mac = secrets.token_bytes(32)
+                try:
+                  payload = member.session.encrypt(member.peer, canonical(self.status.installation(mac)).decode(), expected_sid=sid)
+                except ValueError:
+                  if self._remove_locked(connection):
+                    removed.append(connection)
+                  continue
+                member.status_sid, member.status_epoch, member.status_mac = sid, self.status.epoch, mac
+                out = {"type": "peer", "from": self.owner, "to": member.peer, "connection": connection,
+                       "payload": json.dumps(payload)}
+                break
+              recipients[connection] = member.status_mac
+            if out is not None or not recipients or self.status.revision == self.snapshot_revision:
               break
-            recipients[connection] = member.status_mac
-          if out is None and recipients and self.status.revision != self.snapshot_revision:
+            # Rotate only when a status frame is actually about to be encrypted and exceeds the remaining key budget.
+            if self.status.expired(len(canonical(self.snapshot)) + len(canonical(self.status.encoder.previous)) + 1024):
+              self.status = StatusStream(self.owner, self.now)
+              continue
             packet = self.status.encrypt(self.snapshot, self.snapshot_revision)
+            tag_payload = status_payload(packet)
             out = {'type': 'status', 'from': self.owner, 'payload': packet,
-                   'auth': {connection: status_tag(mac, packet) for connection, mac in recipients.items()}}
+                   'auth': {connection: status_tag_from_payload(mac, tag_payload) for connection, mac in recipients.items()}}
+            break
         result_out = None
         if out is not None:
           self.sequence += 1

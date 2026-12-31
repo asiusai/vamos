@@ -40,7 +40,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..9d9bb30d9cf23c3958c888db72165e642e6d1b03
 --- /dev/null
 +++ b/drivers/leds/trigger/ledtrig-asius-boot.c
-@@ -0,0 +1,380 @@
+@@ -0,0 +1,383 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Wide blue comet at startup, shared phase across both light windows. */
 +#include <linux/init.h>
@@ -357,6 +357,8 @@ index 0000000000000000000000000000000000000000..9d9bb30d9cf23c3958c888db72165e64
 +			asius_boot_frames[next][led] * fraction, ASIUS_BOOT_PERIOD_MS);
 +
 +		for (color = 0; color < 3; color++) {
++			if (!asius_boot_color[color])
++				continue;
 +			brightness = DIV_ROUND_CLOSEST(level *
 +						      asius_boot_color[color], 255);
 +			led_trigger_event(&asius_boot_triggers[led][color], brightness);
@@ -373,6 +375,7 @@ index 0000000000000000000000000000000000000000..9d9bb30d9cf23c3958c888db72165e64
 +{
 +	unsigned long flags;
 +
++	led_set_brightness_nosleep(led_cdev, 0);
 +	spin_lock_irqsave(&asius_boot_lock, flags);
 +	if (asius_boot_active++ == 0)
 +		mod_timer(&asius_boot_timer, jiffies);

@@ -5,7 +5,7 @@ diff --git a/drivers/leds/leds-aw21024.c b/drivers/leds/leds-aw21024.c
 new file mode 100644
 --- /dev/null
 +++ b/drivers/leds/leds-aw21024.c
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,290 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* OUT1..10: joined IR sinks; OUT11..12: unused; OUT13..24: four RGB LEDs. */
 +#include <linux/delay.h>
@@ -288,6 +288,7 @@ new file mode 100644
 +	.driver = {
 +		.name = "aw21024-camera",
 +		.of_match_table = aw21024_of_match,
++		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 +	},
 +	.probe = aw21024_probe,
 +	.shutdown = aw21024_shutdown,

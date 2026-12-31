@@ -1392,15 +1392,13 @@ class SecurityHardeningTest(unittest.TestCase):
     calls = []
     def fake_as_stack(*command, timeout=600):
       calls.append((command, timeout))
-      if "--symref" in command:
-        return subprocess.CompletedProcess(command, 0, "ref: refs/heads/master\tHEAD\n", "")
-      return subprocess.CompletedProcess(command, 0, "abc\trefs/heads/dev\ndef\trefs/heads/master\n", "")
+      return subprocess.CompletedProcess(command, 0, "ref: refs/heads/master\tHEAD\nabc\trefs/heads/dev\ndef\trefs/heads/master\n", "")
     with mock.patch.object(stack, "_as_stack", side_effect=fake_as_stack):
       result = stack.branches("example/demo-stack")
     self.assertEqual(result["default"], "master")
     self.assertEqual(result["branches"], ["master", "dev"])
-    self.assertEqual(calls[0][0][:4], ("env", "GIT_TERMINAL_PROMPT=0", "git", "ls-remote"))
-    self.assertEqual(calls[1][0][:4], ("env", "GIT_TERMINAL_PROMPT=0", "git", "ls-remote"))
+    self.assertEqual(len(calls), 1)
+    self.assertEqual(calls[0][0][:5], ("env", "GIT_TERMINAL_PROMPT=0", "git", "ls-remote", "--symref"))
 
   def test_program_send_restrictions(self):
     sent = []

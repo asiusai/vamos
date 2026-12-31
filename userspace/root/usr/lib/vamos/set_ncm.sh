@@ -39,7 +39,7 @@ if [ -z "$(cat "$gadget/UDC")" ]; then
 fi
 
 attempt=0
-while [ "$attempt" -lt 30 ] && ! ip link show usb0 >/dev/null 2>&1; do
+while [ "$attempt" -lt 30 ] && [ ! -d /sys/class/net/usb0 ]; do
   attempt=$((attempt + 1))
   sleep 0.1
 done

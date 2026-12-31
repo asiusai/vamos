@@ -127,11 +127,11 @@ def _invoke(fn: Callable[..., Any], params: Any) -> Any:
   raise TypeError("params must be a list, object, or omitted")
 
 
-def handle(raw: str | bytes | JsonDict, methods: MethodMap) -> str:
+def handle_dict(raw: str | bytes | JsonDict, methods: MethodMap) -> JsonDict:
   try:
     msg = raw if isinstance(raw, dict) else loads(raw)
   except (TypeError, ValueError, UnicodeDecodeError):
-    return dumps_error(None, "parse error", PARSE_ERROR)
+    return {"jsonrpc": JSONRPC_VERSION, "id": None, "error": {"code": PARSE_ERROR, "message": "parse error"}}
 
   if not is_call(msg):
     raise ValueError("not a call")
@@ -139,16 +139,20 @@ def handle(raw: str | bytes | JsonDict, methods: MethodMap) -> str:
   req_id = msg.get("id")
   name = msg.get("method")
   if not isinstance(name, str):
-    return dumps_error(req_id, "invalid request", INVALID_REQUEST)
+    return {"jsonrpc": JSONRPC_VERSION, "id": req_id, "error": {"code": INVALID_REQUEST, "message": "invalid request"}}
 
   try:
     fn = methods[name]
   except KeyError:
-    return dumps_error(req_id, f"method not found: {name}", METHOD_NOT_FOUND)
+    return {"jsonrpc": JSONRPC_VERSION, "id": req_id, "error": {"code": METHOD_NOT_FOUND, "message": f"method not found: {name}"}}
 
   try:
-    return dumps_result(req_id, _invoke(fn, msg.get("params")))
+    return {"jsonrpc": JSONRPC_VERSION, "id": req_id, "result": _invoke(fn, msg.get("params"))}
   except TypeError as e:
-    return dumps_error(req_id, str(e), INVALID_PARAMS)
+    return {"jsonrpc": JSONRPC_VERSION, "id": req_id, "error": {"code": INVALID_PARAMS, "message": str(e)}}
   except Exception as e:
-    return dumps_exception(req_id, e)
+    return {"jsonrpc": JSONRPC_VERSION, "id": req_id, "error": error_object(e)}
+
+
+def handle(raw: str | bytes | JsonDict, methods: MethodMap) -> str:
+  return json.dumps(handle_dict(raw, methods))
