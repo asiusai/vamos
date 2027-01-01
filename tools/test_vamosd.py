@@ -940,6 +940,23 @@ class StackTest(unittest.TestCase):
     self.assertFalse(launch.is_symlink())
     self.assertIsNone(stack.installed())
 
+  def test_uninstall_blocks_concurrent_autolink_of_launch_sh(self):
+    stack.install(self.repository("robot", launch=True), "main")
+    launch = self.data / "launch.sh"
+    real_remove_dir = stack._remove_stack_dir
+
+    def poll_while_removing(path):
+      # Polling installed() after launch.sh is unlinked but before the repo is deleted must not recreate launch.sh.
+      self.assertIsNone(stack.installed())
+      self.assertFalse(launch.is_symlink())
+      real_remove_dir(path)
+
+    with mock.patch.object(stack, "_remove_stack_dir", side_effect=poll_while_removing):
+      self.assertEqual(stack.uninstall()["removed"], str(self.data / "robot"))
+    self.assertFalse(launch.exists())
+    self.assertFalse(launch.is_symlink())
+    self.assertIsNone(stack.installed())
+
   def test_install_replaces_leftover_target_folder(self):
     leftover = self.data / "demo-stack"
     (leftover / "nested").mkdir(parents=True)

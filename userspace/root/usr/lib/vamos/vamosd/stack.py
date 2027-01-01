@@ -97,7 +97,7 @@ def _git_info(path: Path) -> tuple[str | None, str | None]:
 def _autolink_single_stack() -> None:
   """If /data/launch.sh is absent and one stack folder in /data has launch.sh, link it automatically."""
   with _lock:
-    if _install.get("state") == "installing":
+    if _install.get("state") in ("installing", "uninstalling"):
       return
   if LAUNCH.exists() or not DATA.is_dir():
     return
@@ -288,16 +288,27 @@ def install(url: str, branch: str | None = None) -> dict[str, Any]:
 def uninstall() -> dict[str, Any]:
   program.require_idle()
   target = _resolve_launch_target()
-  _sv("down")
-  _remove(LAUNCH)
-  removed = None
-  if target is not None and target.parent == DATA and is_valid_stack_name(target.name) and (target.exists() or target.is_symlink()):
-    _remove_stack_dir(target)
-    removed = str(target)
-  _set_install(state="idle")
-  leds = sys.modules.get("vamos.vamosd.leds")
-  if leds is not None:
-    leds.notify()
-  _sv("up")
-  log.event("agent.stack.uninstalled", path=removed)
-  return {"removed": removed}
+  with _lock:
+    if _install.get("state") in ("installing", "uninstalling"):
+      raise RuntimeError("A stack change is already running")
+    _install.clear()
+    _install.update({"state": "uninstalling"})
+  try:
+    _sv("down")
+    _remove(LAUNCH)
+    removed = None
+    if target is not None and target.parent == DATA and is_valid_stack_name(target.name) and (target.exists() or target.is_symlink()):
+      _remove_stack_dir(target)
+      removed = str(target)
+    if LAUNCH.exists() or LAUNCH.is_symlink():
+      _remove(LAUNCH)
+    _set_install(state="idle")
+    leds = sys.modules.get("vamos.vamosd.leds")
+    if leds is not None:
+      leds.notify()
+    _sv("up")
+    log.event("agent.stack.uninstalled", path=removed)
+    return {"removed": removed}
+  except Exception:
+    _set_install(state="idle")
+    raise
