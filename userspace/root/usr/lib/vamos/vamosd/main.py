@@ -34,6 +34,10 @@ def _thread(target, *args, name: str, stop: threading.Event, on_exit) -> threadi
   return thread
 
 
+def _can_run_commands(peer: str) -> bool:
+  return bool((relayd.app_permissions(peer) or {}).get("write"))
+
+
 def _on_program_change() -> None:
   if program.busy() is None:
     return
@@ -73,6 +77,7 @@ def main() -> int:
   _thread(relayd.run, name="relay", stop=stop, on_exit=on_thread_exit)
   _thread(leds.run, stop, name="leds", stop=stop, on_exit=on_thread_exit)
   _thread(speech.run, stop, name="speech", stop=stop, on_exit=on_thread_exit)
+  _thread(agent_tools.watch_commands, stop, _can_run_commands, name="commands", stop=stop, on_exit=on_thread_exit)
 
   async def bluetooth() -> None:
     done = asyncio.Event()
@@ -94,6 +99,7 @@ def main() -> int:
     asyncio.run(bluetooth())
   finally:
     stop.set()
+    agent_tools.commands.close_all()
   # Any thread that ends early is a fault: runit restarts the agent.
   return 1 if thread_failed.is_set() else 0
 

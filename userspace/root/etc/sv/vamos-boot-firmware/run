@@ -20,9 +20,15 @@ finished() {
 [ ! -e "$reboot_marker" ] || finished
 
 # A trial boot commits first. The firmware serves both OS slots.
-while [ ! -e /run/vamos-boot-healthy ]; do
+wait_ticks=0
+while [ ! -e /run/vamos-boot-healthy ] || [ -e /run/vamos-trial-boot ]; do
   [ ! -e "$reboot_marker" ] || finished
-  sleep 5 &
+  if [ "$wait_ticks" -lt 10 ]; then
+    wait_ticks=$((wait_ticks + 1))
+    sleep 0.5 &
+  else
+    sleep 5 &
+  fi
   wait $!
 done
 

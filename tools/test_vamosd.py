@@ -1788,6 +1788,7 @@ class VamOSDOptimizationsAndModulesTest(unittest.TestCase):
            mock.patch.object(agent_tools, "_validate_cwd"), \
            mock.patch.object(agent_tools.subprocess, "Popen", side_effect=fake_popen):
         agent_tools.exec_command("pwd", cwd=str(weird))
+      self.assertIn("setsid", captured[0])
       self.assertIn("bash", captured[0])
       script = captured[0][-1]
       self.assertEqual(script, f"cd -- '{td}/a $(echo pwn) '\"'\"'q'\"'\"' b' && pwd")
@@ -1802,6 +1803,246 @@ class VamOSDOptimizationsAndModulesTest(unittest.TestCase):
           agent_tools.edit_file(str(big_edit), "a", "b")
         with self.assertRaisesRegex(ValueError, "10 MiB read limit"):
           agent_tools.read_file(str(big_read))
+
+  def test_agent_tools_kills_vamos_owned_pgid_via_owner_kill_and_timer(self):
+    kill_calls = []
+    proc = mock.Mock()
+    proc.pid = 4242
+    proc.wait.side_effect = [subprocess.TimeoutExpired("sudo", 1.0), 0]
+    proc.send_signal.side_effect = PermissionError("EPERM")
+
+    with mock.patch.object(agent_tools, "AS_OWNER", ["sudo", "-n", "-H", "-u", "vamos"]), \
+         mock.patch.object(agent_tools, "_descendant_pgids", return_value={4300}), \
+         mock.patch.object(agent_tools.os, "killpg", side_effect=PermissionError("EPERM")), \
+         mock.patch.object(agent_tools.subprocess, "run", side_effect=lambda cmd, **kw: kill_calls.append(cmd)):
+      agent_tools._kill_process_group(proc)
+
+    self.assertEqual(kill_calls, [
+      ["sudo", "-n", "-H", "-u", "vamos", "--", "kill", "-TERM", "--", "-4300"],
+      ["sudo", "-n", "-H", "-u", "vamos", "--", "kill", "-KILL", "--", "-4300"],
+    ])
+
+    # Transport-independent watch_commands reaps background commands when a peer loses write access offline.
+    with tempfile.TemporaryDirectory() as td, mock.patch.object(agent_tools, "AS_OWNER", []):
+      allowed = {"offline-peer": True}
+      started = agent_tools.commands.start("offline-peer", "sleep 30", cwd=td)
+      stop = threading.Event()
+      watcher = threading.Thread(target=agent_tools.watch_commands, args=(stop, lambda peer: allowed.get(peer, False), 0.02), daemon=True)
+      watcher.start()
+      try:
+        self.assertTrue(agent_tools.commands.has_sessions())
+        allowed["offline-peer"] = False
+        wait_for(lambda: not agent_tools.commands.has_sessions(), timeout=3.0)
+        with self.assertRaisesRegex(ValueError, "Unknown command session"):
+          agent_tools.commands.poll("offline-peer", started["sessionId"])
+      finally:
+        stop.set()
+        watcher.join(2.0)
+        agent_tools.commands.close_all()
+
+  def test_ssh_connection_strictly_isolated_from_app_messages_and_status(self):
+    from vamos.vamosd import relay
+    from vamos.vamosd.relay_room import RelayRoom
+    from vamos.vamosd.session import SecureSession
+
+    owner_id = RootIdentity.generate()
+    app_id = RootIdentity.generate()
+    ssh_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestIsolationKey"
+    ssh_adm = "aa" * 32
+    authorized_peers: dict[str, dict] = {}
+    dispatched = []
+
+    room = RelayRoom(
+      owner_id,
+      lambda: dict(authorized_peers),
+      lambda _adm: False,
+      lambda conn, peer, body, sid: dispatched.append((conn, peer, body, sid)),
+      ssh_key_for=lambda adm: ssh_key if adm == ssh_adm else None,
+      ssh_allows=lambda key: key == ssh_key,
+    )
+    while room.next_message() is not None:
+      pass
+
+    # Join via SSH admission while app_id is NOT yet authorized.
+    room.receive({"type": "join", "connection": "ssh1", "from": app_id.identity(), "admission": ssh_adm})
+    client = SecureSession(app_id, "web")
+    hello = client.begin(owner_id.identity())
+    room.receive({"type": "peer", "connection": "ssh1", "from": app_id.identity(), "to": owner_id.identity(), "payload": json.dumps(hello)})
+    while (msg := room.next_message()) is not None:
+      parsed = json.loads(msg)
+      if parsed["type"] == "peer":
+        client.receive(json.loads(parsed["payload"]))
+    # Confirm responder session so session.ready() is True (proving SSH isolation, not unready session).
+    room.receive({"type": "peer", "connection": "ssh1", "from": app_id.identity(), "to": owner_id.identity(),
+                  "payload": json.dumps(client.encrypt(owner_id.identity(), json.dumps({"type": "event", "name": "ssh", "payload": {"action": "ping"}})))})
+    self.assertTrue(room.members["ssh1"].session.ready(app_id.identity()))
+    sid = client.session_id(owner_id.identity())
+    self.assertTrue(room.is_ssh_connection("ssh1"))
+
+    # Even if app_id later becomes an authorized app, ssh1 must NEVER get app messages or status stream.
+    authorized_peers[app_id.identity()] = {"publicKey": app_id.identity(), "permissions": relayd.FULL_PERMISSIONS}
+    room.refresh()
+    self.assertFalse(room.members["ssh1"].authorized)
+    self.assertFalse(room.has_subscribers())
+    room.publish({"speed": 10})
+    room.send(app_id.identity(), {"jsonrpc": "2.0", "id": 1, "result": "secret"})
+    room.send("ssh1", {"jsonrpc": "2.0", "id": 2, "result": "secret"}, sid)
+    flushed = []
+    while (msg := room.next_message()) is not None:
+      flushed.append(json.loads(msg))
+    self.assertFalse(any(m["type"] in ("peer", "status") for m in flushed), flushed)
+
+    # relay.handle_peer_message must reject any non-ssh message from an SSH-admitted connection and remove it.
+    with mock.patch.object(relay, "relay_room", room), \
+         mock.patch.object(relay, "handle_rpc", side_effect=AssertionError("RPC must not run on SSH conn")), \
+         mock.patch.object(relay, "verify_pair_token", side_effect=AssertionError("pair must not run on SSH conn")), \
+         mock.patch.object(relay.terminal_manager, "handle", side_effect=AssertionError("terminal must not run on SSH conn")):
+      relay.handle_peer_message("ssh1", app_id.identity(), {"jsonrpc": "2.0", "id": 1, "method": "getCapabilities"}, sid, owner_id.identity())
+    self.assertNotIn("ssh1", room.members)
+
+    # Revoking an authorized app prevents flushing non-SSH queued frames (even if member.ssh were True).
+    room2 = RelayRoom(
+      owner_id,
+      lambda: dict(authorized_peers),
+      lambda _adm: False,
+      lambda *_args: None,
+      ssh_key_for=lambda adm: ssh_key if adm == ssh_adm else None,
+      ssh_allows=lambda key: key == ssh_key,
+    )
+    room2.receive({"type": "join", "connection": "app1", "from": app_id.identity()})
+    app_client = SecureSession(app_id, "web")
+    room2.receive({"type": "peer", "connection": "app1", "from": app_id.identity(), "to": owner_id.identity(),
+                   "payload": json.dumps(app_client.begin(owner_id.identity()))})
+    while (msg := room2.next_message()) is not None:
+      parsed = json.loads(msg)
+      if parsed["type"] == "peer":
+        app_client.receive(json.loads(parsed["payload"]))
+    room2.receive({"type": "peer", "connection": "app1", "from": app_id.identity(), "to": owner_id.identity(),
+                   "payload": json.dumps(app_client.encrypt(owner_id.identity(), json.dumps({"method": "ping"})))})
+    self.assertTrue(room2.members["app1"].session.ready(app_id.identity()))
+    app_sid = app_client.session_id(owner_id.identity())
+    room2.send("app1", {"jsonrpc": "2.0", "id": 9, "result": "ok"}, app_sid)
+    self.assertEqual(len(room2.queue), 1)
+    # Simulate revocation before next_message flushes the non-SSH queued frame.
+    authorized_peers.clear()
+    room2.members["app1"].ssh = True
+    room2.members["app1"].ssh_key = ssh_key
+    out2 = []
+    while (msg := room2.next_message()) is not None:
+      out2.append(json.loads(msg))
+    self.assertFalse(any(m["type"] == "peer" for m in out2), out2)
+    room.clear()
+    room2.clear()
+
+  def test_pending_ssh_flood_evicts_lru_without_starving_remote_ssh(self):
+    from vamos.vamosd.relay_room import MAX_ACTIVE_SSH, MAX_PENDING_SSH, PENDING_SSH_TTL_S, RelayRoom
+    from vamos.vamosd.session import SecureSession
+
+    now = [100.0]
+    owner_id = RootIdentity.generate()
+    ssh_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestFloodKey"
+    ssh_adm = "bb" * 32
+    removed = []
+
+    room = RelayRoom(
+      owner_id,
+      lambda: {},
+      lambda _adm: False,
+      lambda *_args: None,
+      now=lambda: now[0],
+      on_remove=removed.append,
+      ssh_key_for=lambda adm: ssh_key if adm == ssh_adm else None,
+      ssh_allows=lambda key: key == ssh_key,
+    )
+    while room.next_message() is not None:
+      pass
+
+    # Flood 16 unauthenticated SSH joins: pending cap holds at MAX_PENDING_SSH with LRU eviction.
+    for i in range(16):
+      now[0] += 0.1
+      room.receive({"type": "join", "connection": f"probe-{i}", "from": RootIdentity.generate().identity(), "admission": ssh_adm})
+    pending = [c for c, m in room.members.items() if m.ssh_key is not None and not m.ssh]
+    self.assertEqual(len(pending), MAX_PENDING_SSH)
+    self.assertEqual(removed, [f"probe-{i}" for i in range(16 - MAX_PENDING_SSH)])
+
+    # Legitimate SSH client joins despite flood, completes handshake, and promotes to active SSH.
+    def open_active_ssh(conn_name: str) -> bool:
+      now[0] += 0.1
+      client_id = RootIdentity.generate()
+      client = SecureSession(client_id, "web")
+      room.receive({"type": "join", "connection": conn_name, "from": client_id.identity(), "admission": ssh_adm})
+      if conn_name not in room.members:
+        return False
+      room.receive({"type": "peer", "connection": conn_name, "from": client_id.identity(), "to": owner_id.identity(),
+                    "payload": json.dumps(client.begin(owner_id.identity()))})
+      while (msg := room.next_message()) is not None:
+        parsed = json.loads(msg)
+        if parsed["type"] == "peer" and parsed.get("connection") == conn_name:
+          client.receive(json.loads(parsed["payload"]))
+      # Send an encrypted message so the responder confirms the X-Wing session ID (same as SSH open).
+      wire = client.encrypt(owner_id.identity(), json.dumps({"type": "event", "name": "ssh", "payload": {"action": "ping"}}))
+      room.receive({"type": "peer", "connection": conn_name, "from": client_id.identity(), "to": owner_id.identity(),
+                    "payload": json.dumps(wire)})
+      return room.accept_ssh(conn_name, client_id.identity(), client.session_id(owner_id.identity()))
+
+    self.assertTrue(open_active_ssh("legit-0"))
+    self.assertTrue(room.members["legit-0"].ssh)
+
+    # Another wave of unauthenticated probes must NEVER evict the active SSH tunnel.
+    for i in range(12):
+      now[0] += 0.1
+      room.receive({"type": "join", "connection": f"probe2-{i}", "from": RootIdentity.generate().identity(), "admission": ssh_adm})
+    self.assertIn("legit-0", room.members)
+    self.assertTrue(room.members["legit-0"].ssh)
+
+    # Pending probes expire after PENDING_SSH_TTL_S while active SSH stays open.
+    now[0] += PENDING_SSH_TTL_S + 1.0
+    room.refresh()
+    self.assertEqual(list(room.members.keys()), ["legit-0"])
+
+    # Active SSH tunnels cap strictly at MAX_ACTIVE_SSH (8).
+    for idx in range(1, MAX_ACTIVE_SSH):
+      self.assertTrue(open_active_ssh(f"legit-{idx}"))
+    self.assertEqual(sum(m.ssh for m in room.members.values()), MAX_ACTIVE_SSH)
+    self.assertFalse(open_active_ssh("legit-overflow"))
+    room.clear()
+
+  def test_active_admissions_stats_empty_dir_under_lock(self):
+    import fcntl
+    inv_dir = Path(tempfile.mkdtemp(prefix="inv-lock.", dir=ROOT))
+    inv_dir.chmod(0o700)
+    pairing_invitation._empty_dir_cache.clear()
+    real_stat = os.stat
+    lock_held_states: list[bool] = []
+
+    def spy_stat(path, *args, **kwargs):
+      result = real_stat(path, *args, **kwargs)
+      if path == inv_dir:
+        lock_path = inv_dir / ".lock"
+        if lock_path.exists():
+          fd = os.open(lock_path, os.O_RDWR)
+          try:
+            try:
+              fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+              fcntl.flock(fd, fcntl.LOCK_UN)
+              lock_held_states.append(False)
+            except BlockingIOError:
+              lock_held_states.append(True)
+          finally:
+            os.close(fd)
+      return result
+
+    with mock.patch.object(pairing_invitation.os, "stat", side_effect=spy_stat):
+      self.assertEqual(pairing_invitation.active_admissions("dev", root=inv_dir), frozenset())
+    # The final post-scan os.stat(root) that populates _empty_dir_cache must happen while locked(root) holds flock.
+    self.assertTrue(lock_held_states)
+    self.assertTrue(lock_held_states[-1], lock_held_states)
+
+    # Issuing an invitation invalidates the empty cache immediately.
+    token = pairing_invitation.issue("dev", 60, root=inv_dir)
+    self.assertEqual(len(pairing_invitation.active_admissions("dev", root=inv_dir)), 1)
+    self.assertTrue(pairing_invitation.consume(token, "dev", root=inv_dir))
+    self.assertEqual(pairing_invitation.active_admissions("dev", root=inv_dir), frozenset())
 
   def test_network_state_single_device_status_detects_ethernet(self):
     from vamos.vamosd import network

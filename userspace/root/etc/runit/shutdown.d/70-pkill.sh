@@ -1,3 +1,9 @@
+# Never SIGKILL an in-progress SPI NOR boot firmware write; cap wait so shutdown cannot hang.
+if [ -e /run/lock/vamos-boot-firmware.lock ]; then
+    msg "Waiting for boot firmware update to finish..."
+    flock -s -w 60 /run/lock/vamos-boot-firmware.lock true 2>/dev/null || true
+fi
+
 msg "Sending TERM signal to processes..."
 pkill --inverse -s0,1 -TERM 2>/dev/null || true
 

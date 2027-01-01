@@ -91,6 +91,9 @@ HISTORY_FILE = STATE_DIR / "history.jsonl"
 USERDATA_MARKER = Path("/data/vamos/.userdata")
 LAYOUT_READY_MARKER = Path("/data/vamos/.ab-ready")
 LOCK_FILE = Path("/run/lock/vamos-update.lock")
+BOOT_FIRMWARE_LOCK = Path("/run/lock/vamos-boot-firmware.lock")
+BOOT_FIRMWARE_LOCK_TIMEOUT = 60.0
+DELTA_LZMA_MEMLIMIT = 72 * 1024 * 1024  # xz -9 uses a 64 MiB dict (~65 MiB decoder RAM)
 CMDLINE_FILE = Path("/proc/cmdline")
 TRIAL_MARKER = Path("/run/vamos-trial-boot")
 HEALTHY_MARKER = Path("/run/vamos-boot-healthy")
@@ -239,6 +242,43 @@ def update_lock() -> Iterator[None]:
     except BlockingIOError as exc:
       raise UpdateError("another vamOS update operation is already running") from exc
     yield
+
+
+@contextlib.contextmanager
+def _hold_boot_firmware_lock(timeout: float = BOOT_FIRMWARE_LOCK_TIMEOUT) -> Iterator[None]:
+  BOOT_FIRMWARE_LOCK.parent.mkdir(parents=True, exist_ok=True)
+  fd = os.open(BOOT_FIRMWARE_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+  locked = False
+  try:
+    deadline = time.monotonic() + timeout
+    while True:
+      try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        locked = True
+        break
+      except BlockingIOError:
+        if time.monotonic() >= deadline:
+          log("timed out waiting for boot firmware lock before reboot")
+          break
+        time.sleep(0.1)
+    yield
+  finally:
+    if locked:
+      with contextlib.suppress(OSError):
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+
+
+@contextlib.contextmanager
+def _mount_point(prefix: str) -> Iterator[Path]:
+  """Create a temporary mount point and remove it only if unmounted (never rmtree)."""
+  mount_path = Path(tempfile.mkdtemp(prefix=prefix))
+  try:
+    yield mount_path
+  finally:
+    if not os.path.ismount(mount_path):
+      with contextlib.suppress(OSError):
+        os.rmdir(mount_path)
 
 
 def sha256_file(path: Path, size: int | None = None, progress_callback: Callable[[int], None] | None = None) -> str:
@@ -582,19 +622,28 @@ def download_delta(delta: DeltaSpec, destination: Path, progress_callback: Calla
   compressed = 0
   written = 0
   last_progress = -1
-  decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
+  decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=DELTA_LZMA_MEMLIMIT)
   with open_source(delta.source) as source, destination.open("wb") as output:
     while chunk := source.read(IO_CHUNK_SIZE):
       compressed += len(chunk)
       if compressed > delta.compressed_size:
         raise UpdateError("delta download is larger than declared")
       compressed_digest.update(chunk)
-      data = decompressor.decompress(chunk)
-      written += len(data)
-      if written > delta.size:
-        raise UpdateError("delta expands beyond its declared size")
-      digest.update(data)
-      write_all(output, data)
+      if decompressor.eof:
+        raise UpdateError("delta has trailing data after compressed stream")
+      pending = chunk
+      while True:
+        limit = min(IO_CHUNK_SIZE, delta.size - written + 1)
+        data = decompressor.decompress(pending, max_length=limit)
+        pending = b""
+        if data:
+          written += len(data)
+          if written > delta.size:
+            raise UpdateError("delta expands beyond its declared size")
+          digest.update(data)
+          write_all(output, data)
+        if decompressor.eof or decompressor.needs_input:
+          break
       progress = int(compressed * 100 / delta.compressed_size)
       if progress_callback is not None and progress >= last_progress + 5:
         progress_callback(progress)
@@ -603,7 +652,7 @@ def download_delta(delta: DeltaSpec, destination: Path, progress_callback: Calla
     os.fsync(output.fileno())
   if compressed != delta.compressed_size or compressed_digest.hexdigest() != delta.compressed_sha256:
     raise UpdateError("compressed delta SHA-256 mismatch")
-  if not decompressor.eof or written != delta.size or digest.hexdigest() != delta.sha256:
+  if not decompressor.eof or decompressor.unused_data or written != delta.size or digest.hexdigest() != delta.sha256:
     raise UpdateError("delta SHA-256 mismatch")
 
 
@@ -675,8 +724,7 @@ def install_image(spec: ImageSpec, active: Path, destination: Path,
 
 @contextlib.contextmanager
 def mounted_read_only(device: Path) -> Iterator[Path]:
-  with tempfile.TemporaryDirectory(prefix="vamos-verify-") as mount_dir:
-    mount_path = Path(mount_dir)
+  with _mount_point("vamos-verify-") as mount_path:
     run(["mount", "-t", "erofs", "-o", "ro", str(device), str(mount_path)])
     try:
       yield mount_path
@@ -755,8 +803,7 @@ def verify_esp_contents(device: Path, expected_payloads: dict[str, str] | None =
   check = run(["fsck.vfat", "-n", str(device)], check=False)
   if check.returncode != 0:
     raise UpdateError(f"ESP filesystem check failed:\n{check.stdout.strip()}")
-  with tempfile.TemporaryDirectory(prefix="vamos-esp-") as mount_dir:
-    mount_path = Path(mount_dir)
+  with _mount_point("vamos-esp-") as mount_path:
     run(["mount", "-o", "ro", str(device), str(mount_path)])
     try:
       required = (
@@ -893,8 +940,7 @@ def decode_boot_control(payload: bytes) -> dict[str, str | int]:
 
 @contextlib.contextmanager
 def mounted_esp(device: Path, *, read_only: bool) -> Iterator[Path]:
-  with tempfile.TemporaryDirectory(prefix="vamos-esp-") as mount_dir:
-    mount_path = Path(mount_dir)
+  with _mount_point("vamos-esp-") as mount_path:
     run(["mount", "-o", "ro" if read_only else "rw", str(device), str(mount_path)])
     try:
       yield mount_path
@@ -1010,7 +1056,8 @@ def request_edl(*, reboot: bool = True) -> int:
     raise UpdateError("no bootable ESP accepted the software EDL request")
   os.sync()
   if reboot:
-    run(["reboot", "-f"], capture=False)
+    with _hold_boot_firmware_lock():
+      run(["reboot", "-f"], capture=False)
   return int(values["generation"])
 
 
@@ -1121,12 +1168,31 @@ def verify_layout() -> None:
     raise UpdateError(f"/data is mounted from {data_source or 'an unknown source'}, expected {userdata}")
 
 
+def _is_trial_cmdline() -> bool:
+  try:
+    return "vamos.trial=1" in cmdline().split()
+  except OSError:
+    return False
+
+
+def _require_committed_slot(active: str) -> dict[str, str | int]:
+  if TRIAL_MARKER.exists() or _is_trial_cmdline():
+    raise UpdateError("refusing to modify slots during an uncommitted trial boot")
+  if not HEALTHY_MARKER.exists():
+    raise UpdateError("refusing to modify slots before the current boot is marked healthy")
+  control = selected_boot_control()
+  if control is None or control.get("phase") != "stable" or control.get("active") != active:
+    raise UpdateError("refusing to modify slots while boot control is not stable on the active slot")
+  return control
+
+
 def activate_staged(*, reboot: bool = False) -> dict:
   if os.geteuid() != 0:
     raise UpdateError("activation must run as root")
   verify_layout()
-  state = load_state()
   active = current_slot()
+  _require_committed_slot(active)
+  state = load_state()
   target = state.get("target_slot")
   if state.get("state") not in ("verified", "ready"):
     raise UpdateError("there is no verified vamOS update to activate")
@@ -1174,7 +1240,8 @@ def activate_staged(*, reboot: bool = False) -> dict:
   log(f"vamOS {state.get('version', 'unspecified')} is ready in slot {target}; next boot is a one-shot trial")
   if reboot:
     log("rebooting into trial slot")
-    run(["reboot"], capture=False)
+    with _hold_boot_firmware_lock():
+      run(["reboot"], capture=False)
   return state
 
 
@@ -1185,10 +1252,10 @@ def install(manifest: Manifest, *, reboot: bool = False, activate: bool = True) 
     raise UpdateError("--reboot cannot be combined with --defer-activation")
   verify_layout()
   active = current_slot()
+  _require_committed_slot(active)
   target = "b" if active == "a" else "a"
-  # Cancel a previous staged trial before touching either inactive partition.
-  if selected_boot_control() is not None:
-    rollback_boot(active, target)
+  # Keep both ESP boot-control copies synced to the active slot before writing the inactive slot.
+  rollback_boot(active, target)
   state = {
     "schema": 1,
     "state": "writing",
@@ -1231,18 +1298,20 @@ def install(manifest: Manifest, *, reboot: bool = False, activate: bool = True) 
       save_state(state)
       completed_work += 2 * spec.size
 
-    state.update({"phase": "installing-selector", "progress": 98})
-    save_state(state)
-    state["boot_generation"] = prepare_disk_selector(active, target)
-    state["esp_customized"] = True
-
-    state.update({"phase": "validating", "progress": 99})
+    # Verify both target partitions before mutating the active slot's boot selector.
+    state.update({"phase": "validating", "progress": 98})
     state.pop("image", None)
     state.pop("image_progress", None)
     save_state(state)
     installed_version = verify_system_contents(partition_path(target, "system"), manifest.version)
     if manifest.version in ("", "unspecified"):
       state["version"] = installed_version
+    verify_esp_contents(partition_path(target, "esp"), state["esp_payload_sha256"])
+
+    state.update({"phase": "installing-selector", "progress": 99})
+    save_state(state)
+    state["boot_generation"] = prepare_disk_selector(active, target)
+    state["esp_customized"] = True
     verify_esp_contents(partition_path(target, "esp"), state["esp_payload_sha256"])
 
     state.update({"state": "verified", "phase": "verified", "progress": 100})
@@ -1485,26 +1554,25 @@ def _migrate_userdata(userdata_device: Path) -> None:
   if os.path.ismount("/data"):
     # A reboot after partition creation mounts the partial userdata volume at
     # /data. Bind-mounting / exposes the legacy rootfs /data below that mount.
-    with tempfile.TemporaryDirectory(prefix="vamos-legacy-root-") as legacy_root:
-      run(["mount", "--bind", "/", legacy_root], capture=False)
+    with _mount_point("vamos-legacy-root-") as legacy_root:
+      run(["mount", "--bind", "/", str(legacy_root)], capture=False)
       try:
-        _rsync_userdata(Path(legacy_root) / "data", Path("/data"))
+        _rsync_userdata(legacy_root / "data", Path("/data"))
         USERDATA_MARKER.parent.mkdir(parents=True, exist_ok=True)
         USERDATA_MARKER.touch()
         os.sync()
       finally:
-        run(["umount", legacy_root], capture=False)
+        run(["umount", str(legacy_root)], capture=False)
     return
 
-  with tempfile.TemporaryDirectory(prefix="vamos-data-") as mount_dir:
-    run(["mount", str(userdata_device), mount_dir], capture=False)
+  with _mount_point("vamos-data-") as destination:
+    run(["mount", str(userdata_device), str(destination)], capture=False)
     try:
-      destination = Path(mount_dir)
       _rsync_userdata(Path("/data"), destination)
       _touch_marker(destination, USERDATA_MARKER)
       os.sync()
     finally:
-      run(["umount", mount_dir], capture=False)
+      run(["umount", str(destination)], capture=False)
 
 
 def _finish_layout_initialization() -> None:
@@ -1530,13 +1598,13 @@ def _finish_layout_initialization() -> None:
     LAYOUT_READY_MARKER.touch()
     os.sync()
   else:
-    with tempfile.TemporaryDirectory(prefix="vamos-data-ready-") as mount_dir:
-      run(["mount", str(disk_partition(5)), mount_dir], capture=False)
+    with _mount_point("vamos-data-ready-") as mount_path:
+      run(["mount", str(disk_partition(5)), str(mount_path)], capture=False)
       try:
-        _touch_marker(Path(mount_dir), LAYOUT_READY_MARKER)
+        _touch_marker(mount_path, LAYOUT_READY_MARKER)
         os.sync()
       finally:
-        run(["umount", mount_dir], capture=False)
+        run(["umount", str(mount_path)], capture=False)
   log(f"A/B partitions and persistent userdata are ready in slot {active} (boot generation {generation})")
 
 

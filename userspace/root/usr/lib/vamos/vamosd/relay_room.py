@@ -13,6 +13,9 @@ from vamos.vamosd.status_stream import StatusStream, status_payload, status_tag_
 
 MAX_CRITICAL_MESSAGES = 512
 MAX_CRITICAL_BYTES = 8 * 1024 * 1024
+MAX_ACTIVE_SSH = 8
+MAX_PENDING_SSH = 8
+PENDING_SSH_TTL_S = 5.0
 
 @dataclass
 class Member:
@@ -99,7 +102,7 @@ class RelayRoom:
     self.queued_critical_bytes = queued_critical_bytes
     self.queued_dedupe_keys = dedupe_keys
 
-  def _queue(self, message, connection=None, sid=None, *, critical=False, pairing=False, dedupe_key=None):
+  def _queue(self, message, connection=None, sid=None, *, critical=False, pairing=False, dedupe_key=None, ssh=False):
     if dedupe_key is not None and dedupe_key in self.queued_dedupe_keys:
       return
     size = len(canonical(message))
@@ -108,7 +111,7 @@ class RelayRoom:
     if critical and (self.queued_critical_messages >= MAX_CRITICAL_MESSAGES
                      or self.queued_critical_bytes + size > MAX_CRITICAL_BYTES):
       raise BufferError("Relay critical output queue is full")
-    self.queue.append((message, connection, sid, size, pairing, critical, dedupe_key))
+    self.queue.append((message, connection, sid, size, pairing, critical, dedupe_key, ssh))
     self.queued_bytes += size
     if critical:
       self.queued_critical_messages += 1
@@ -139,17 +142,37 @@ class RelayRoom:
       if kind == "join":
         peer, admission = message.get("from"), message.get("admission", "")
         authorized = isinstance(peer, str) and peer in self.authorized()
-        ssh_key = None if authorized or self.invitation(admission) else self.ssh_key_for(admission)
-        if (not isinstance(connection, str) or connection in self.members or len(self.members) >= 64 or not isinstance(peer, str)
-            or (not authorized and not self.invitation(admission) and ssh_key is None)
-            or (ssh_key is not None and sum(m.ssh_key is not None for m in self.members.values()) >= 8)):
+        invited = not authorized and self.invitation(admission)
+        ssh_key = None if authorized or invited else self.ssh_key_for(admission)
+        if ssh_key is not None:
+          now = self.now()
+          for existing_conn, existing in list(self.members.items()):
+            if existing.ssh_key is not None and not existing.ssh and now >= existing.deadline:
+              if self._remove_locked(existing_conn):
+                removed.append(existing_conn)
+        active_ssh = sum(m.ssh for m in self.members.values()) if ssh_key is not None else 0
+        if (not isinstance(connection, str) or connection in self.members or not isinstance(peer, str)
+            or (not authorized and not invited and ssh_key is None)
+            or (ssh_key is not None and active_ssh >= MAX_ACTIVE_SSH)):
           self._queue({"type": "remove", "connection": connection}, critical=True)
-          return
-        self.members[connection] = Member(peer, SecureSession(self.identity, "web"), self.now() + 15, authorized, ssh_key=ssh_key)
-        self._queue({"type": "admit", "connection": connection}, critical=True)
-        self.subscribers_event.set()
-        return
-      if kind == "leave":
+        else:
+          if ssh_key is not None:
+            pending_ssh = [c for c, m in self.members.items() if m.ssh_key is not None and not m.ssh]
+            while len(pending_ssh) >= MAX_PENDING_SSH or (len(self.members) >= 64 and pending_ssh):
+              oldest = min(pending_ssh, key=lambda c: self.members[c].deadline)
+              pending_ssh.remove(oldest)
+              if self._remove_locked(oldest):
+                removed.append(oldest)
+          if len(self.members) >= 64:
+            self._queue({"type": "remove", "connection": connection}, critical=True)
+          else:
+            ttl = PENDING_SSH_TTL_S if ssh_key is not None else 15
+            self.members[connection] = Member(peer, SecureSession(self.identity, "web"), self.now() + ttl, authorized, ssh_key=ssh_key)
+            self._queue({"type": "admit", "connection": connection}, critical=True)
+            if not ssh_key:
+              self.subscribers_event.set()
+        sid = None
+      elif kind == "leave":
         if self._remove_locked(connection):
           removed.append(connection)
       elif kind == "peer":
@@ -211,17 +234,25 @@ class RelayRoom:
         if ssh:
           allowed = recipient == connection and member.ssh
         else:
-          allowed = recipient in (connection, member.peer) and (member.peer in authorized or (pairing and recipient == connection))
+          allowed = (not member.ssh and member.ssh_key is None
+                     and recipient in (connection, member.peer)
+                     and (member.peer in authorized or (pairing and recipient == connection)))
         if not allowed or not member.session.ready(member.peer):
           continue
         sid = member.session.session_id(member.peer)
         if expected_sid is None or sid == expected_sid:
           try:
-            self._queue(body, connection, sid, pairing=pairing)
+            self._queue(body, connection, sid, pairing=pairing, ssh=ssh)
           except BufferError:
             if self._remove_locked(connection):
               removed.append(connection)
     self._notify_removed(removed)
+
+  def is_ssh_connection(self, connection):
+    """True for any connection admitted via SSH (pending authentication or active tunnel)."""
+    with self.lock:
+      member = self.members.get(connection)
+      return member is not None and (member.ssh or member.ssh_key is not None)
 
   def ssh_key(self, connection, peer):
     """The SSH key that admitted a connection whose session has not yet proved it."""
@@ -234,6 +265,7 @@ class RelayRoom:
     with self.lock:
       member = self.members.get(connection)
       if (member is None or member.peer != peer or member.ssh_key is None or member.ssh
+          or sum(m.ssh for m in self.members.values()) >= MAX_ACTIVE_SSH
           or member.session.session_id(member.peer) != sid or not self.ssh_allows(member.ssh_key)):
         return False
       member.ssh = True
@@ -263,12 +295,14 @@ class RelayRoom:
       self._queue({"type": "allowlist", "peers": sorted(authorized), "admissions": sorted(active_admissions)}, critical=True)
     removed = []
     for connection, member in list(self.members.items()):
-      if member.ssh_key is not None and not self.ssh_allows(member.ssh_key):
-        # SSH was turned off or the key was removed.
-        if self._remove_locked(connection):
-          removed.append(connection)
-        continue
-      if member.ssh:
+      if member.ssh_key is not None or member.ssh:
+        if member.ssh_key is None or not self.ssh_allows(member.ssh_key):
+          # SSH was turned off or the key was removed.
+          if self._remove_locked(connection):
+            removed.append(connection)
+        elif not member.ssh and self.now() >= member.deadline:
+          if self._remove_locked(connection):
+            removed.append(connection)
         continue
       if member.authorized and member.peer not in authorized:
         if self._remove_locked(connection):
@@ -294,7 +328,7 @@ class RelayRoom:
       if self.closed:
         return False
       _, removed = self._refresh_locked()
-      result = any(m.authorized and m.session.ready(m.peer) for m in self.members.values())
+      result = any(not m.ssh and m.ssh_key is None and m.authorized and m.session.ready(m.peer) for m in self.members.values())
     self._notify_removed(removed)
     return result
 
@@ -305,7 +339,7 @@ class RelayRoom:
         return None
       authorized, removed = self._refresh_locked()
       while self.queue:
-        message, connection, sid, size, pairing, critical, dedupe_key = self.queue.popleft()
+        message, connection, sid, size, pairing, critical, dedupe_key, is_ssh = self.queue.popleft()
         self.queued_bytes -= size
         if critical:
           self.queued_critical_messages -= 1
@@ -316,7 +350,12 @@ class RelayRoom:
         if connection and member is None:
           continue
         if sid:
-          if member.session.session_id(member.peer) != sid or (member.peer not in authorized and not pairing and not member.ssh):
+          if member.session.session_id(member.peer) != sid:
+            continue
+          if is_ssh:
+            if not member.ssh:
+              continue
+          elif member.ssh or member.ssh_key is not None or (member.peer not in authorized and not pairing):
             continue
           try:
             encrypted = member.session.encrypt(member.peer, json.dumps(message), expected_sid=sid)
@@ -340,7 +379,7 @@ class RelayRoom:
             recipients = {}
             out = None
             for connection, member in list(self.members.items()):
-              if member.peer not in authorized or not member.session.ready(member.peer):
+              if member.ssh or member.ssh_key is not None or member.peer not in authorized or not member.session.ready(member.peer):
                 continue
               sid = member.session.session_id(member.peer)
               if sid != member.status_sid or member.status_epoch != self.status.epoch:

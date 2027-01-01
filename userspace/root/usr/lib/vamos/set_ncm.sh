@@ -27,9 +27,9 @@ ln -s "$gadget/functions/ncm.usb0" "$gadget/configs/c.1/ncm.usb0" 2>/dev/null ||
 
 # Use the external controller only. The internal controller is a host.
 attempt=0
-while [ "$attempt" -lt 50 ] && [ ! -e "/sys/class/udc/$controller" ]; do
+while [ "$attempt" -lt 250 ] && [ ! -e "/sys/class/udc/$controller" ]; do
   attempt=$((attempt + 1))
-  sleep 0.1
+  sleep 0.02
 done
 [ -e "/sys/class/udc/$controller" ] || { echo 'NCM: no USB device controller appeared' >&2; exit 1; }
 
@@ -39,9 +39,9 @@ if [ -z "$(cat "$gadget/UDC")" ]; then
 fi
 
 attempt=0
-while [ "$attempt" -lt 30 ] && [ ! -d /sys/class/net/usb0 ]; do
+while [ "$attempt" -lt 150 ] && [ ! -d /sys/class/net/usb0 ]; do
   attempt=$((attempt + 1))
-  sleep 0.1
+  sleep 0.02
 done
 ip address replace 192.168.42.2/24 dev usb0
 ip link set usb0 up

@@ -175,8 +175,8 @@ exec_as_root depmod -b "$ROOTFS_DIR" -a "$KVER"
 # Trim the complete frozen runtime and check the system graphics libraries.
 echo "Trimming runtime dependencies"
 exec_as_root python3 "$DIR/userspace/trim.py" "$ROOTFS_DIR" --strip /usr/lib/llvm21/bin/llvm-strip
-echo "Deduplicating immutable Python environment files"
-exec_as_root hardlink -X -s 4096 "$ROOTFS_DIR/usr/local/venv"
+echo "Deduplicating immutable Python environment and system binaries"
+exec_as_root hardlink -X -s 4096 "$ROOTFS_DIR/usr/local/venv" "$ROOTFS_DIR/usr/bin" "$ROOTFS_DIR/usr/libexec/git-core"
 
 # Profile rootfs (before unmount)
 echo "Profiling rootfs"

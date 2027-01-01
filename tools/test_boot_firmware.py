@@ -50,9 +50,14 @@ class BootFirmwareTests(unittest.TestCase):
     self.soc_serial = root / "soc_serial"
     self.lock = root / "lock/vamos-boot-firmware.lock"
     self.reboot = root / "vamos-hypervisor-reboot-required"
+    self.trial = root / "vamos-trial-boot"
+    self.healthy = root / "vamos-boot-healthy"
+    self.healthy.touch()
     for name, value in (
       ("LOCK_FILE", self.lock),
       ("HYPERVISOR_REBOOT_MARKER", self.reboot),
+      ("TRIAL_MARKER", self.trial),
+      ("HEALTHY_MARKER", self.healthy),
       ("UPDATE_PUBLIC_KEY", self.public_key),
       ("SOC_SERIAL", self.soc_serial),
     ):
@@ -192,6 +197,97 @@ class BootFirmwareTests(unittest.TestCase):
     self.assertFalse(self.state.exists())
     self.reboot.unlink()
     self.assertEqual(self.install()["state"], "installed")
+
+  def test_trial_or_unhealthy_boot_defers_without_probing_or_writing(self):
+    self.trial.touch()
+    with mock.patch.object(firmware, "find_mtd", side_effect=AssertionError("unexpected MTD probe")):
+      result = firmware.install(None, self.recipe, self.state, busy=self.busy)
+    self.assertEqual(result, {"state": "deferred", "reason": "trial boot pending"})
+    self.assertEqual(self.device.read_bytes(), self.before)
+    self.trial.unlink()
+
+    self.healthy.unlink()
+    with mock.patch.object(firmware, "find_mtd", side_effect=AssertionError("unexpected MTD probe")):
+      result = firmware.install(None, self.recipe, self.state, busy=self.busy)
+    self.assertEqual(result, {"state": "deferred", "reason": "boot not healthy"})
+    self.assertEqual(self.device.read_bytes(), self.before)
+    self.healthy.touch()
+    self.assertEqual(self.install()["state"], "installed")
+
+  def test_write_loop_masks_termination_signals_and_restores_handlers(self):
+    import signal
+    observed: list[dict[int, object]] = []
+    write = os.pwrite
+    original_term = signal.getsignal(signal.SIGTERM)
+    original_int = signal.getsignal(signal.SIGINT)
+    original_hup = signal.getsignal(signal.SIGHUP)
+
+    def pwrite_check_signals(fd, data, offset):
+      observed.append({
+        signal.SIGTERM: signal.getsignal(signal.SIGTERM),
+        signal.SIGINT: signal.getsignal(signal.SIGINT),
+        signal.SIGHUP: signal.getsignal(signal.SIGHUP),
+      })
+      # Delivering SIGTERM mid-write must not terminate or interrupt the SPI NOR write loop.
+      os.kill(os.getpid(), signal.SIGTERM)
+      return write(fd, data, offset)
+
+    with mock.patch.object(firmware.os, "pwrite", side_effect=pwrite_check_signals):
+      result = self.install()
+    self.assertEqual(result["state"], "installed")
+    self.assertEqual(len(observed), result["sectors"])
+    for snapshot in observed:
+      self.assertEqual(snapshot, {signal.SIGTERM: signal.SIG_IGN, signal.SIGINT: signal.SIG_IGN, signal.SIGHUP: signal.SIG_IGN})
+    self.assertEqual(signal.getsignal(signal.SIGTERM), original_term)
+    self.assertEqual(signal.getsignal(signal.SIGINT), original_int)
+    self.assertEqual(signal.getsignal(signal.SIGHUP), original_hup)
+
+    # Handlers are also restored if write_sector fails mid-loop.
+    self.device.write_bytes(self.before)
+    with mock.patch.object(firmware.os, "pwrite", return_value=0), self.assertRaises(firmware.FirmwareError):
+      self.install()
+    self.assertEqual(signal.getsignal(signal.SIGTERM), original_term)
+    self.assertEqual(signal.getsignal(signal.SIGINT), original_int)
+    self.assertEqual(signal.getsignal(signal.SIGHUP), original_hup)
+
+  def test_boot_firmware_service_waits_for_trial_marker_to_clear(self):
+    root = Path(self.temporary.name)
+    bin_dir = root / "bin_trial"
+    run_dir = root / "run_trial"
+    recipe_dir = root / "share_trial"
+    data_dir = root / "data_trial"
+    for directory in (bin_dir, run_dir, recipe_dir, data_dir):
+      directory.mkdir(parents=True)
+    (recipe_dir / "uboot.json").write_text("{}\n")
+    (run_dir / "vamos-boot-healthy").touch()
+    trial_file = run_dir / "vamos-trial-boot"
+    trial_file.touch()
+    calls = root / "trial.calls"
+    installer = bin_dir / "vamos-boot-firmware"
+    installer.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\nexit 0\n')
+    sv_bin = bin_dir / "sv"
+    sv_bin.write_text('#!/bin/sh\nexit 0\n')
+    for tool in (installer, sv_bin):
+      tool.chmod(0o755)
+    script = self._prepare_service("userspace/root/etc/sv/vamos-boot-firmware/run", {
+      "/usr/share/vamos/boot-firmware/": f"{recipe_dir}/",
+      "/run/": f"{run_dir}/",
+      "/data/": f"{data_dir}/",
+      "/usr/bin/vamos-boot-firmware": str(installer),
+    })
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}")
+    proc = subprocess.Popen(["sh", str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+      time.sleep(0.3)
+      self.assertFalse(calls.exists(), "service ran while vamos-trial-boot was present")
+      trial_file.unlink()
+      out, _ = proc.communicate(timeout=5)
+      self.assertEqual(proc.returncode, 0, out)
+      self.assertTrue(calls.exists(), "service did not proceed after vamos-trial-boot cleared")
+    finally:
+      if proc.poll() is None:
+        proc.terminate()
+        proc.wait(timeout=5)
 
   def test_busy_lock_defers_without_probing_or_writing(self):
     self.lock.parent.mkdir(parents=True, exist_ok=True)

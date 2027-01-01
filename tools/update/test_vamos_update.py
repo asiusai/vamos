@@ -591,6 +591,12 @@ class ActivationSafetyTest(unittest.TestCase):
     self.directory = Path(self.temporary.name)
     self.state_file = self.directory / "state.json"
     self.history_file = self.directory / "history.jsonl"
+    self.trial_marker = self.directory / "vamos-trial-boot"
+    self.healthy_marker = self.directory / "vamos-boot-healthy"
+    self.healthy_marker.touch()
+    self.cmdline_file = self.directory / "cmdline"
+    self.cmdline_file.write_text("root=PARTLABEL=rootfs_a vamos.slot=a\n")
+    self.stable_control = {"generation": 1, "active": "a", "pending": "", "phase": "stable"}
     self.manifest = update.Manifest(
       "test-2",
       (
@@ -603,6 +609,9 @@ class ActivationSafetyTest(unittest.TestCase):
       mock.patch.object(update, "STATE_DIR", self.directory),
       mock.patch.object(update, "STATE_FILE", self.state_file),
       mock.patch.object(update, "HISTORY_FILE", self.history_file),
+      mock.patch.object(update, "TRIAL_MARKER", self.trial_marker),
+      mock.patch.object(update, "HEALTHY_MARKER", self.healthy_marker),
+      mock.patch.object(update, "CMDLINE_FILE", self.cmdline_file),
     )
     for patcher in self.state_patches:
       patcher.start()
@@ -619,7 +628,7 @@ class ActivationSafetyTest(unittest.TestCase):
       mock.patch.object(update, "verify_layout"),
       mock.patch.object(update, "current_slot", return_value="a"),
       mock.patch.object(update, "partition_path", side_effect=lambda slot, name: Path(f"/{slot}/{name}")),
-      mock.patch.object(update, "selected_boot_control", return_value={"generation": 1}),
+      mock.patch.object(update, "selected_boot_control", return_value=self.stable_control),
       mock.patch.object(update, "rollback_boot", return_value=2) as rollback,
       mock.patch.object(update, "write_image", side_effect=lambda spec, destination, progress_callback=None: writes.append(spec.name)),
       mock.patch.object(update, "read_esp_payload_hashes", return_value={"EFI/vamos/Image": "a" * 64}),
@@ -642,7 +651,7 @@ class ActivationSafetyTest(unittest.TestCase):
       mock.patch.object(update, "verify_layout"),
       mock.patch.object(update, "current_slot", return_value="a"),
       mock.patch.object(update, "partition_path", side_effect=lambda slot, name: Path(f"/{slot}/{name}")),
-      mock.patch.object(update, "selected_boot_control", return_value={"generation": 1}),
+      mock.patch.object(update, "selected_boot_control", return_value=self.stable_control),
       mock.patch.object(update, "rollback_boot", return_value=2),
       mock.patch.object(update, "write_image"),
       mock.patch.object(update, "read_esp_payload_hashes", return_value={"EFI/vamos/Image": "a" * 64}),
@@ -669,7 +678,7 @@ class ActivationSafetyTest(unittest.TestCase):
       mock.patch.object(update, "verify_layout"),
       mock.patch.object(update, "current_slot", return_value="a"),
       mock.patch.object(update, "partition_path", side_effect=lambda slot, name: Path(f"/{slot}/{name}")),
-      mock.patch.object(update, "selected_boot_control", return_value={"generation": 1}),
+      mock.patch.object(update, "selected_boot_control", return_value=self.stable_control),
       mock.patch.object(update, "rollback_boot", return_value=2),
       mock.patch.object(update, "write_image"),
       mock.patch.object(update, "read_esp_payload_hashes", return_value={"EFI/vamos/Image": "a" * 64}),
@@ -700,6 +709,7 @@ class ActivationSafetyTest(unittest.TestCase):
       mock.patch.object(update.os, "geteuid", return_value=0),
       mock.patch.object(update, "verify_layout"),
       mock.patch.object(update, "current_slot", return_value="a"),
+      mock.patch.object(update, "selected_boot_control", return_value=self.stable_control),
       mock.patch.object(update, "partition_path", side_effect=lambda slot, name: Path(f"/{slot}/{name}")),
       mock.patch.object(update, "verify_installed", side_effect=lambda: calls.append("hash") or True),
       mock.patch.object(update, "verify_system_contents", side_effect=lambda *args: calls.append("system")),
@@ -721,7 +731,7 @@ class ActivationSafetyTest(unittest.TestCase):
       mock.patch.object(update, "verify_layout"),
       mock.patch.object(update, "current_slot", return_value="a"),
       mock.patch.object(update, "partition_path", side_effect=lambda slot, name: Path(f"/{slot}/{name}")),
-      mock.patch.object(update, "selected_boot_control", return_value={"generation": 1}),
+      mock.patch.object(update, "selected_boot_control", return_value=self.stable_control),
       mock.patch.object(update, "rollback_boot", return_value=2) as rollback,
       mock.patch.object(update, "write_image", side_effect=fail_esp),
       mock.patch.object(update, "activate_staged") as activate,
@@ -732,6 +742,211 @@ class ActivationSafetyTest(unittest.TestCase):
     activate.assert_not_called()
     self.assertEqual(rollback.call_count, 2)
     self.assertEqual(json.loads(self.state_file.read_text())["state"], "failed")
+
+  def test_install_and_activate_refuse_trial_unhealthy_or_unstable_boot_control(self) -> None:
+    self.state_file.write_text(json.dumps({
+      "state": "verified",
+      "version": "test-2",
+      "active_slot": "a",
+      "target_slot": "b",
+      "images": {
+        "esp": {"size": 32, "sha256": "a" * 64},
+        "system": {"size": 64, "sha256": "b" * 64},
+      },
+      "esp_payload_sha256": {"EFI/vamos/Image": "c" * 64},
+    }))
+    cases = (
+      ("trial_marker", True, True, "vamos.slot=a", self.stable_control),
+      ("trial_cmdline", False, True, "vamos.slot=a vamos.trial=1", self.stable_control),
+      ("not_healthy", False, False, "vamos.slot=a", self.stable_control),
+      ("no_boot_control", False, True, "vamos.slot=a", None),
+      ("armed_phase", False, True, "vamos.slot=a", {"generation": 2, "active": "a", "pending": "b", "phase": "armed"}),
+      ("attempted_phase", False, True, "vamos.slot=a", {"generation": 2, "active": "a", "pending": "b", "phase": "attempted"}),
+      ("wrong_active_slot", False, True, "vamos.slot=a", {"generation": 2, "active": "b", "pending": "", "phase": "stable"}),
+    )
+    for label, has_trial, has_healthy, cmdline_text, control in cases:
+      with self.subTest(case=label):
+        self.trial_marker.unlink(missing_ok=True)
+        self.healthy_marker.unlink(missing_ok=True)
+        if has_trial:
+          self.trial_marker.touch()
+        if has_healthy:
+          self.healthy_marker.touch()
+        self.cmdline_file.write_text(cmdline_text + "\n")
+        with (
+          mock.patch.object(update.os, "geteuid", return_value=0),
+          mock.patch.object(update, "verify_layout"),
+          mock.patch.object(update, "current_slot", return_value="a"),
+          mock.patch.object(update, "selected_boot_control", return_value=control),
+          mock.patch.object(update, "rollback_boot") as rollback,
+          mock.patch.object(update, "write_image") as write_img,
+          mock.patch.object(update, "prepare_trial_boot") as arm,
+        ):
+          with self.assertRaises(update.UpdateError):
+            update.install(self.manifest)
+          with self.assertRaises(update.UpdateError):
+            update.activate_staged()
+        rollback.assert_not_called()
+        write_img.assert_not_called()
+        arm.assert_not_called()
+
+  def test_install_verifies_target_before_mutating_active_selector(self) -> None:
+    order: list[str] = []
+    with (
+      mock.patch.object(update.os, "geteuid", return_value=0),
+      mock.patch.object(update, "verify_layout"),
+      mock.patch.object(update, "current_slot", return_value="a"),
+      mock.patch.object(update, "partition_path", side_effect=lambda slot, name: Path(f"/{slot}/{name}")),
+      mock.patch.object(update, "selected_boot_control", return_value=self.stable_control),
+      mock.patch.object(update, "rollback_boot", return_value=2),
+      mock.patch.object(update, "write_image"),
+      mock.patch.object(update, "read_esp_payload_hashes", return_value={"EFI/vamos/Image": "a" * 64}),
+      mock.patch.object(update, "verify_system_contents", side_effect=lambda *args: order.append("verify_system") or "test-2"),
+      mock.patch.object(update, "verify_esp_contents", side_effect=lambda *args: order.append("verify_esp")),
+      mock.patch.object(update, "prepare_disk_selector", side_effect=lambda *args: order.append("prepare_selector") or 3),
+    ):
+      update.install(self.manifest, activate=False)
+    self.assertEqual(order, ["verify_system", "verify_esp", "prepare_selector", "verify_esp"])
+
+    # If target verification fails, active selector must never be modified.
+    with (
+      mock.patch.object(update.os, "geteuid", return_value=0),
+      mock.patch.object(update, "verify_layout"),
+      mock.patch.object(update, "current_slot", return_value="a"),
+      mock.patch.object(update, "partition_path", side_effect=lambda slot, name: Path(f"/{slot}/{name}")),
+      mock.patch.object(update, "selected_boot_control", return_value=self.stable_control),
+      mock.patch.object(update, "rollback_boot", return_value=2),
+      mock.patch.object(update, "write_image"),
+      mock.patch.object(update, "read_esp_payload_hashes", return_value={"EFI/vamos/Image": "a" * 64}),
+      mock.patch.object(update, "verify_system_contents", side_effect=update.UpdateError("corrupt erofs")),
+      mock.patch.object(update, "prepare_disk_selector") as prepare_selector,
+    ):
+      with self.assertRaisesRegex(update.UpdateError, "corrupt erofs"):
+        update.install(self.manifest, activate=False)
+    prepare_selector.assert_not_called()
+
+  def test_mount_point_never_deletes_mounted_files_on_umount_failure(self) -> None:
+    created: list[Path] = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def track_mkdtemp(prefix=""):
+      path = Path(real_mkdtemp(prefix=prefix, dir=self.directory))
+      created.append(path)
+      return str(path)
+
+    def fail_umount(command, **kwargs):
+      if command[0] == "umount":
+        raise subprocess.CalledProcessError(1, command)
+      return subprocess.CompletedProcess(command, 0, "", "")
+
+    with (
+      mock.patch.object(update.tempfile, "mkdtemp", side_effect=track_mkdtemp),
+      mock.patch.object(update, "run", side_effect=fail_umount),
+      mock.patch.object(update.os.path, "ismount", return_value=True),
+    ):
+      with self.assertRaises(subprocess.CalledProcessError):
+        with update.mounted_esp(Path("/dev/sda1"), read_only=False) as mount_path:
+          (mount_path / "precious").write_text("keep")
+
+    self.assertEqual(len(created), 1)
+    self.assertEqual((created[0] / "precious").read_text(), "keep")
+
+    # When umount succeeds (ismount False), the empty temporary mount dir is removed.
+    created.clear()
+    with (
+      mock.patch.object(update.tempfile, "mkdtemp", side_effect=track_mkdtemp),
+      mock.patch.object(update, "run", return_value=subprocess.CompletedProcess([], 0, "", "")),
+      mock.patch.object(update.os.path, "ismount", return_value=False),
+    ):
+      with update.mounted_esp(Path("/dev/sda1"), read_only=True):
+        pass
+    self.assertFalse(created[0].exists())
+
+  def test_download_delta_bounds_oversized_expansion_and_lzma_memory(self) -> None:
+    # A highly-compressible bomb expanding past delta.size is rejected before hashing/writing past size.
+    bomb_raw = b"\x00" * (2 * 1024 * 1024)
+    bomb_xz = lzma.compress(bomb_raw, format=lzma.FORMAT_XZ)
+    source = self.directory / "bomb.hdiff.xz"
+    source.write_bytes(bomb_xz)
+    destination = self.directory / "bomb.hdiff"
+    declared_size = 4096
+    spec = update.DeltaSpec(
+      source=source.as_uri(),
+      from_sha256="a" * 64,
+      from_size=64,
+      size=declared_size,
+      sha256="b" * 64,
+      compressed_size=len(bomb_xz),
+      compressed_sha256=hashlib.sha256(bomb_xz).hexdigest(),
+    )
+    with self.assertRaisesRegex(update.UpdateError, "expands beyond"):
+      update.download_delta(spec, destination)
+    self.assertLessEqual(destination.stat().st_size, declared_size)
+
+    # Valid xz -9 delta succeeds within DELTA_LZMA_MEMLIMIT and trailing bytes fail.
+    valid_raw = bytes(range(256)) * 64
+    valid_xz = subprocess.check_output(["xz", "-9", "--check=crc64", "--stdout"], input=valid_raw)
+    valid_src = self.directory / "valid.hdiff.xz"
+    valid_src.write_bytes(valid_xz)
+    valid_dst = self.directory / "valid.hdiff"
+    valid_spec = update.DeltaSpec(
+      source=valid_src.as_uri(),
+      from_sha256="a" * 64,
+      from_size=64,
+      size=len(valid_raw),
+      sha256=hashlib.sha256(valid_raw).hexdigest(),
+      compressed_size=len(valid_xz),
+      compressed_sha256=hashlib.sha256(valid_xz).hexdigest(),
+    )
+    update.download_delta(valid_spec, valid_dst)
+    self.assertEqual(valid_dst.read_bytes(), valid_raw)
+
+    trailing_xz = valid_xz + b"trailing"
+    trailing_src = self.directory / "trailing.hdiff.xz"
+    trailing_src.write_bytes(trailing_xz)
+    trailing_spec = update.DeltaSpec(
+      source=trailing_src.as_uri(),
+      from_sha256="a" * 64,
+      from_size=64,
+      size=len(valid_raw),
+      sha256=hashlib.sha256(valid_raw).hexdigest(),
+      compressed_size=len(trailing_xz),
+      compressed_sha256=hashlib.sha256(trailing_xz).hexdigest(),
+    )
+    with self.assertRaises(update.UpdateError):
+      update.download_delta(trailing_spec, self.directory / "trailing.hdiff")
+
+  def test_reboot_waits_for_boot_firmware_lock_and_respects_timeout(self) -> None:
+    import fcntl
+    import threading
+    lock_path = self.directory / "lock/vamos-boot-firmware.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    self.addCleanup(os.close, fd)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+
+    released = threading.Event()
+    def release_soon() -> None:
+      time.sleep(0.15)
+      fcntl.flock(fd, fcntl.LOCK_UN)
+      released.set()
+
+    with mock.patch.object(update, "BOOT_FIRMWARE_LOCK", lock_path):
+      t = threading.Thread(target=release_soon)
+      t.start()
+      with update._hold_boot_firmware_lock(timeout=2.0):
+        self.assertTrue(released.is_set())
+      t.join(2.0)
+
+      # Timeout returns cleanly instead of hanging indefinitely.
+      fcntl.flock(fd, fcntl.LOCK_EX)
+      try:
+        started = time.monotonic()
+        with update._hold_boot_firmware_lock(timeout=0.15):
+          pass
+        self.assertLess(time.monotonic() - started, 1.5)
+      finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 class BootControlSafetyTest(unittest.TestCase):

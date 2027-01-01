@@ -2,7 +2,7 @@
 exec 2>&1
 
 while [ ! -d /sys/class/net/usb0 ]; do
-  sleep 0.1
+  sleep 0.02
 done
 mkdir -p /var/lib/misc
 exec dnsmasq --keep-in-foreground --conf-dir=/etc/dnsmasq.d

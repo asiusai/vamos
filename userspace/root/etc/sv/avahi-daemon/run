@@ -1,0 +1,14 @@
+#!/bin/sh
+exec 2>&1
+
+# Wait for dbus before starting avahi-daemon without paying runit's restart delay.
+if [ -e /var/service/dbus ]; then
+  i=0
+  while [ ! -S /run/dbus/system_bus_socket ] && [ "$i" -lt 200 ]; do
+    sleep 0.025
+    i=$((i + 1))
+  done
+  sv check dbus >/dev/null || exit 1
+fi
+
+exec avahi-daemon -s

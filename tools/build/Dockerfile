@@ -124,7 +124,7 @@ RUN for svc in \
 RUN rm -f /etc/runit/runsvdir/default/udevd /etc/runit/runsvdir/default/cronie
 
 # Set executable permissions
-RUN chmod +x /usr/lib/vamos/stack-prepare /usr/lib/vamos/stack-remove /usr/lib/vamos/factory-reset /usr/lib/vamos/rotate-log /etc/sv/stack/run /usr/lib/vamos/get-serial.sh /usr/lib/vamos/set_ssh.sh /usr/lib/vamos/set_ncm.sh /usr/bin/journalctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /usr/bin/vamos-stack-overlay /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware
+RUN chmod +x /usr/lib/vamos/stack-prepare /usr/lib/vamos/stack-remove /usr/lib/vamos/factory-reset /usr/lib/vamos/rotate-log /etc/sv/stack/run /usr/lib/vamos/get-serial.sh /usr/lib/vamos/set_ssh.sh /usr/lib/vamos/set_ncm.sh /usr/bin/journalctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /usr/bin/vamos-stack-overlay /etc/sv/NetworkManager/run /etc/sv/wpa_supplicant/run /etc/sv/avahi-daemon/run /etc/sv/avahi-ssh-publish/run /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware
 RUN chmod +x /etc/runit/1 /etc/runit/2 /etc/runit/3
 RUN chmod +x /usr/lib/vamos/root-init && \
     ln -sfn /usr/lib/vamos/root-init /usr/bin/init
@@ -165,14 +165,57 @@ RUN find /usr/share/locale -maxdepth 1 -mindepth 1 ! -name en_US ! -name en -exe
           /usr/lib/llvm/*/lib/clang/*/include/opencl-c.h \
           /usr/lib/llvm/*/lib/clang/*/lib/*/libflang_rt.runtime.a \
           /usr/local/venv/lib/python*/site-packages/ffmpeg/install/include/libavutil/hwcontext_opencl.h \
-          /usr/lib/libstdc++.a /usr/lib/libc.a /usr/lib/libm.a \
-          /usr/bin/run /usr/bin/lto-dump && \
+          /usr/lib/libstdc++.a /usr/lib/libc.a /usr/lib/libm.a /usr/lib/libm-*.a \
+          /usr/lib/libstdc++exp.a /usr/lib/libstdc++fs.a /usr/lib/libmvec.a /usr/lib/libresolv.a \
+          /usr/lib/gcc/*/*/libgcov.a \
+          /usr/bin/run /usr/bin/lto-dump /usr/bin/nghttpx \
+          /usr/bin/git-shell \
+          /usr/libexec/git-core/git-imap-send \
+          /usr/libexec/git-core/git-http-backend \
+          /usr/libexec/git-core/git-daemon \
+          /usr/libexec/git-core/git-http-push \
+          /usr/libexec/git-core/git-shell \
+          /usr/libexec/git-core/git-p4 \
+          /usr/libexec/git-core/git-send-email && \
+    rm -rf /usr/share/gitweb \
+           /usr/lib/xbps-db/https___* \
+           /usr/bin/gprofng* /usr/bin/gp-* /usr/lib/gprofng /usr/lib/libgprofng* /etc/gprofng.rc \
+           /usr/lib/udev/hwdb.d \
+           /usr/libexec/nss/* \
+           /usr/share/alsa/ucm2 && \
+    find /usr/lib/gconv -maxdepth 1 -type f \
+      ! -name 'gconv-modules*' \
+      ! -name 'UTF-*' \
+      ! -name 'UNICODE*' \
+      ! -name 'ISO8859-1.so' \
+      ! -name 'ISO8859-15.so' \
+      ! -name 'CP1252.so' \
+      -delete && \
+    find /usr/lib/ldscripts -maxdepth 1 -type f ! -name 'aarch64*' -delete && \
+    find /usr/lib/llvm/*/lib/clang/*/include -maxdepth 1 -type f \( \
+      -name '*intrin*.h' ! -name 'intrin*.h' ! -name 'arm*' ! -name 'hexagon_*' ! -name 'hvx_*' \
+      -o -name 'altivec.h' -o -name 'arm_mve.h' -o -name 'arm_sme.h' -o -name 'arm_cde.h' -o -name 'arm_cmse.h' \
+      -o -name 'andes_vector.h' -o -name 'amo.h' -o -name 'cpuid.h' \
+      -o -name 'mm3dnow.h' -o -name 'mm_malloc.h' -o -name 'msa.h' \
+      -o -name 'riscv_*.h' -o -name 'sifive_vector.h' -o -name 'wasm_simd128.h' \
+      -o -name '__clang_cuda_*.h' -o -name '__clang_hip_*.h' -o -name '__clang_spirv_*.h' \
+    \) -delete && \
+    rm -rf /usr/lib/llvm/*/lib/clang/*/include/cuda_wrappers \
+           /usr/lib/llvm/*/lib/clang/*/include/ppc_wrappers \
+           /usr/lib/llvm/*/lib/clang/*/include/zos_wrappers && \
     rm -rf /usr/local/uv/python/*/lib/libpython3.12.so* \
            /usr/local/uv/python/*/lib/libtcl* \
            /usr/local/uv/python/*/lib/libtk* \
            /usr/local/uv/python/*/lib/tcl* \
            /usr/local/uv/python/*/lib/tk* \
-           /usr/local/uv/python/*/share/terminfo && \
+           /usr/local/uv/python/*/share/terminfo \
+           /usr/local/uv/python/*/lib/python3.12/site-packages/pip \
+           /usr/local/uv/python/*/lib/python3.12/site-packages/pip-*.dist-info && \
+    for py in /usr/lib/python3.14 /usr/local/uv/python/*/lib/python3.12; do \
+      rm -rf "$py/ensurepip" "$py/idlelib" "$py/pydoc_data" "$py/tkinter" "$py/lib2to3" "$py/turtle.py" "$py/turtledemo"; \
+    done && \
+    find /usr/lib/python3.14 -type d -name '__pycache__' -exec rm -rf {} + && \
+    rm -f /usr/lib/python3.14/lib-dynload/_test*.so /usr/lib/python3.14/lib-dynload/_ctypes_test*.so && \
     find /usr/local/venv -type d -name CMakeFiles -exec rm -rf {} + && \
     rm -rf /usr/local/venv/lib/python*/site-packages/SCons/Tool/docbook/docbook-xsl-* && \
     rm -rf /var/cache/xbps /root/.cache /tmp/vamos
@@ -210,10 +253,10 @@ RUN ldconfig
 # Build and developer tools (sympy and mpmath for code generation, Cython, pip, setuptools,
 # the IDE and REPL) stay source only: no device process imports them at run time.
 # Time-based bytecode left by build steps is removed: in the image it can never be valid.
-RUN for python in /usr/local/venv/bin/python3 /usr/bin/python3; do \
-      dirs=$($python -c 'import sysconfig; print(*sorted({sysconfig.get_path(k) for k in ("stdlib", "purelib", "platlib")}))') && \
-      { $python -m compileall -f -q -j0 --invalidation-mode unchecked-hash -x '/(tests?|sympy|mpmath|Cython|pip|setuptools|idlelib|pydoc_data|_pyrepl|lib2to3|ensurepip|tkinter|turtledemo)/' $dirs /usr/lib/vamos > /tmp/compileall.log 2>&1 || true; } && \
-      echo "$python: $(grep -c '^\*\*\*' /tmp/compileall.log) files stay source only" && \
-      $python -c 'import importlib.util, os; cached = importlib.util.find_spec("json.decoder").cached; assert os.path.exists(cached), cached; assert int.from_bytes(open(cached, "rb").read(8)[4:8], "little") == 1, "not unchecked-hash bytecode"' || exit 1; \
-    done && rm -f /tmp/compileall.log && \
-    /usr/local/venv/bin/python3 -c 'import os, sys; removed = 0; [(os.remove(path), removed := removed + 1) for top in ("/usr/local", "/usr/lib") for root, _, files in os.walk(top) for name in files if name.endswith(".pyc") and os.path.basename(root) == "__pycache__" for path in [os.path.join(root, name)] if open(path, "rb").read(8)[4:8] != (1).to_bytes(4, "little")]; print(removed, "time-based bytecode files removed: always stale in the image")'
+RUN python=/usr/local/venv/bin/python3 && \
+    dirs=$($python -c 'import sysconfig; print(*sorted({sysconfig.get_path(k) for k in ("stdlib", "purelib", "platlib")}))') && \
+    { $python -m compileall -f -q -j0 --invalidation-mode unchecked-hash -x '/(tests?|sympy|mpmath|Cython|pip|setuptools|idlelib|pydoc_data|_pyrepl|lib2to3|ensurepip|tkinter|turtledemo)/' $dirs /usr/lib/vamos > /tmp/compileall.log 2>&1 || true; } && \
+    echo "$python: $(grep -c '^\*\*\*' /tmp/compileall.log) files stay source only" && \
+    $python -c 'import importlib.util, os; cached = importlib.util.find_spec("json.decoder").cached; assert os.path.exists(cached), cached; assert int.from_bytes(open(cached, "rb").read(8)[4:8], "little") == 1, "not unchecked-hash bytecode"' && \
+    rm -f /tmp/compileall.log && \
+    $python -c 'import os; removed = 0; [(os.remove(path), removed := removed + 1) for top in ("/usr/local", "/usr/lib") for root, _, files in os.walk(top) for name in files if name.endswith(".pyc") and os.path.basename(root) == "__pycache__" for path in [os.path.join(root, name)] if open(path, "rb").read(8)[4:8] != (1).to_bytes(4, "little")]; print(removed, "time-based bytecode files removed: always stale in the image")'

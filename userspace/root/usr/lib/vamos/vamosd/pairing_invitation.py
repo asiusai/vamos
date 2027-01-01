@@ -8,10 +8,12 @@ import os
 from pathlib import Path
 import re
 import secrets
+import threading
 import time
 
 ROOT = Path('/run/vamos/vamosd/invitations')
 _empty_dir_cache: dict[Path, tuple[int, int]] = {}
+_cache_lock = threading.Lock()
 
 
 @contextmanager
@@ -41,7 +43,8 @@ def issue(recipient: str, lifetime: int, root: Path = ROOT, now: float | None = 
     fd = os.open(root / f'{token_id}.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w') as f:
       json.dump({'recipient': recipient, 'created': now, 'expires': now + lifetime}, f)
-    _empty_dir_cache.pop(root, None)
+    with _cache_lock:
+      _empty_dir_cache.pop(root, None)
     return token_id
 
 
@@ -59,6 +62,8 @@ def consume(token_id: str, recipient: str, root: Path = ROOT, now: float | None 
       f.seek(0)
       f.truncate()
       path.unlink(missing_ok=True)
+    with _cache_lock:
+      _empty_dir_cache.pop(root, None)
     return value['recipient'] == recipient and value['created'] <= now < value['expires'] <= value['created'] + 300
   except (OSError, ValueError, KeyError, TypeError):
     return False
@@ -76,11 +81,13 @@ def active_admissions(recipient: str, root: Path = ROOT, now: float | None = Non
   try:
     st = os.stat(root)
   except OSError:
-    _empty_dir_cache.pop(root, None)
+    with _cache_lock:
+      _empty_dir_cache.pop(root, None)
     return frozenset()
   sig = (st.st_ino, st.st_mtime_ns)
-  if _empty_dir_cache.get(root) == sig:
-    return frozenset()
+  with _cache_lock:
+    if _empty_dir_cache.get(root) == sig:
+      return frozenset()
   now = time.monotonic() if now is None else now
   hashes: set[str] = set()
   any_remaining = False
@@ -97,12 +104,15 @@ def active_admissions(recipient: str, root: Path = ROOT, now: float | None = Non
       any_remaining = True
       if value.get('recipient') == recipient and value.get('created', 0) <= now < value['expires'] <= value['created'] + 300:
         hashes.add(hashlib.sha256(path.stem.encode()).hexdigest())
-  if not any_remaining:
-    try:
-      after = os.stat(root)
-      _empty_dir_cache[root] = (after.st_ino, after.st_mtime_ns)
-    except OSError:
-      _empty_dir_cache.pop(root, None)
-  else:
-    _empty_dir_cache.pop(root, None)
+    if not any_remaining:
+      try:
+        after = os.stat(root)
+        with _cache_lock:
+          _empty_dir_cache[root] = (after.st_ino, after.st_mtime_ns)
+      except OSError:
+        with _cache_lock:
+          _empty_dir_cache.pop(root, None)
+    else:
+      with _cache_lock:
+        _empty_dir_cache.pop(root, None)
   return frozenset(hashes)

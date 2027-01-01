@@ -1,3 +1,4 @@
+#!/usr/local/venv/bin/python3 -IS
 """Apply the manual default USB/UART password setting."""
 import argparse
 import os

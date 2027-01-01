@@ -1,0 +1,12 @@
+#!/bin/sh
+exec 2>&1
+
+# Wait for dbus before starting NetworkManager without paying runit's restart delay.
+i=0
+while [ ! -S /run/dbus/system_bus_socket ] && [ "$i" -lt 200 ]; do
+  sleep 0.025
+  i=$((i + 1))
+done
+sv check dbus >/dev/null || exit 1
+
+exec NetworkManager -n >/dev/null 2>&1

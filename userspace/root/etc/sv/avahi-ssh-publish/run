@@ -1,2 +1,10 @@
 #!/bin/sh
+exec 2>&1
+
+# Wait for avahi-daemon before publishing without paying runit's restart delay.
+i=0
+while [ ! -S /run/avahi-daemon/socket ] && [ "$i" -lt 200 ]; do
+  sleep 0.05
+  i=$((i + 1))
+done
 exec /usr/lib/vamos/avahi-publish-service.sh

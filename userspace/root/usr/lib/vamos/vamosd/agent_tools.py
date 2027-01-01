@@ -286,20 +286,99 @@ def _owner_env() -> dict[str, str]:
   }
 
 
-def _kill_process_group(process: subprocess.Popen) -> None:
+def _shell_command(workdir: str, command: str) -> list[str]:
+  if AS_OWNER:
+    return _owner_command("setsid", "-w", "bash", "-lc", f"cd -- {shlex.quote(workdir)} && {command}")
+  return ["bash", "-lc", command]
+
+
+def _descendant_pgids(root_pid: int) -> set[int]:
+  children: dict[int, list[int]] = {}
+  pgrps: dict[int, int] = {}
   try:
-    os.killpg(process.pid, signal.SIGTERM)
-  except ProcessLookupError:
+    entries = os.listdir("/proc")
+  except OSError:
+    return set()
+  for name in entries:
+    if not name.isdigit():
+      continue
+    pid = int(name)
+    try:
+      stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+    except OSError:
+      continue
+    end = stat_text.rfind(")")
+    if end < 0:
+      continue
+    fields = stat_text[end + 2:].split()
+    if len(fields) < 3:
+      continue
+    try:
+      ppid = int(fields[1])
+      pgrp = int(fields[2])
+    except ValueError:
+      continue
+    children.setdefault(ppid, []).append(pid)
+    pgrps[pid] = pgrp
+  root_pgrp = pgrps.get(root_pid, root_pid)
+  own_pgrp = os.getpgrp()
+  pgids: set[int] = set()
+  stack = list(children.get(root_pid, ()))
+  seen: set[int] = {root_pid}
+  while stack:
+    pid = stack.pop()
+    if pid in seen:
+      continue
+    seen.add(pid)
+    pgid = pgrps.get(pid, 0)
+    if pgid > 1 and pgid != own_pgrp and pgid != root_pgrp:
+      pgids.add(pgid)
+    stack.extend(children.get(pid, ()))
+  return pgids
+
+
+def _signal_owner_pgid(pgid: int, sig: signal.Signals) -> None:
+  if pgid <= 1:
     return
-  except PermissionError:
-    process.terminate()
+  sig_name = "KILL" if sig == signal.SIGKILL else "TERM"
+  try:
+    subprocess.run(
+      _owner_command("kill", f"-{sig_name}", "--", f"-{pgid}"),
+      env=_owner_env(),
+      stdin=subprocess.DEVNULL,
+      stdout=subprocess.DEVNULL,
+      stderr=subprocess.DEVNULL,
+      timeout=5,
+      check=False,
+    )
+  except (OSError, subprocess.TimeoutExpired):
+    pass
+
+
+def _signal_process_group(process: subprocess.Popen, sig: signal.Signals, pgids: set[int] | None = None) -> set[int]:
+  targets: set[int] = set()
+  if AS_OWNER:
+    targets = _descendant_pgids(process.pid)
+    if pgids:
+      targets |= pgids
+    for pgid in sorted(targets or {process.pid}):
+      _signal_owner_pgid(pgid, sig)
+  try:
+    os.killpg(process.pid, sig)
+  except (ProcessLookupError, PermissionError):
+    try:
+      process.send_signal(sig)
+    except (ProcessLookupError, PermissionError):
+      pass
+  return targets
+
+
+def _kill_process_group(process: subprocess.Popen) -> None:
+  seen_pgids = _signal_process_group(process, signal.SIGTERM)
   try:
     process.wait(timeout=1.0)
   except subprocess.TimeoutExpired:
-    try:
-      os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-      process.kill()
+    _signal_process_group(process, signal.SIGKILL, seen_pgids)
     try:
       process.wait(timeout=1.0)
     except subprocess.TimeoutExpired:
@@ -370,7 +449,7 @@ def exec_command(command: str, cwd: str | None = None, timeout_ms: int | None = 
   if "\x00" in workdir or "\x00" in command:
     raise ValueError("Invalid null byte in command")
   _validate_cwd(workdir)
-  shell_cmd = _owner_command("bash", "-lc", f"cd -- {shlex.quote(workdir)} && {command}" if AS_OWNER else command)
+  shell_cmd = _shell_command(workdir, command)
   process = subprocess.Popen(
     shell_cmd,
     cwd=None if AS_OWNER else workdir,
@@ -489,7 +568,7 @@ class CommandManager:
       if running >= MAX_BG_COMMANDS:
         raise ValueError("Too many running background commands")
       session_id = secrets.token_hex(12)
-      shell_cmd = _owner_command("bash", "-lc", f"cd -- {shlex.quote(workdir)} && {command}" if AS_OWNER else command)
+      shell_cmd = _shell_command(workdir, command)
       process = subprocess.Popen(
         shell_cmd,
         cwd=None if AS_OWNER else workdir,
@@ -570,6 +649,12 @@ class CommandManager:
   def has_sessions(self) -> bool:
     return bool(self._sessions)
 
+  def reap(self) -> None:
+    if not self._sessions:
+      return
+    with self._lock:
+      self._reap_locked()
+
   def close_unauthorized(self, is_allowed) -> None:
     if not self._sessions:
       return
@@ -608,6 +693,14 @@ def _drain(queue: deque[bytes], cap: int) -> tuple[bytes, bool]:
 
 
 commands = CommandManager()
+
+
+def watch_commands(stop: threading.Event, is_allowed, interval_s: float = 1.0) -> None:
+  """Periodically kill background commands whose owner lost write permission, expired, or hit busy/TTL."""
+  while not stop.wait(interval_s):
+    if commands.has_sessions():
+      commands.close_unauthorized(is_allowed)
+      commands.reap()
 
 
 def list_files(path: str, max_entries: int | None = None, offset: int | None = None) -> dict[str, Any]:

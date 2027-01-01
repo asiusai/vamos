@@ -11,7 +11,7 @@ import time
 
 from websocket import ABNF, WebSocket, WebSocketTimeoutException
 
-from vamos.vamosd import agent_tools, methods
+from vamos.vamosd import methods
 from vamos.vamosd.device_name import get_device_name
 from vamos.vamosd.device_type import device_type
 from vamos.vamosd.identity import get_device_private_key
@@ -104,9 +104,15 @@ def handle_peer_message(connection: str, sender: str, body: dict, sid: str, owne
   if room is None:
     return
   try:
+    if room.is_ssh_connection(connection):
+      if body.get("type") == "event" and body.get("name") == "ssh":
+        # Remote SSH: the room admitted this connection with an SSH admission, never as an app.
+        remote_ssh.handle(room, connection, sender, sid, owner, body.get("payload"))
+      else:
+        room.remove(connection)
+      return
     if body.get("type") == "event" and body.get("name") == "ssh":
-      # Remote SSH: the room admitted this connection with an SSH admission, never as an app.
-      remote_ssh.handle(room, connection, sender, sid, owner, body.get("payload"))
+      room.remove(connection)
       return
     if body.get("type") == "pair-request":
       verified = verify_pair_token(body.get("pairToken"), owner) if body.get("publicKey") == sender else None
@@ -321,8 +327,7 @@ def handle_long_poll(ws: WebSocket, relay_host: str, owner: str) -> None:
   for thread in threads:
     thread.start()
   try:
-    while not end_event.wait(1.0 if agent_tools.commands.has_sessions() else 30.0):
-      agent_tools.commands.close_unauthorized(lambda peer: bool((app_permissions(peer) or {}).get("write")))
+    while not end_event.wait(30.0):
       if params.get("ApiHost", return_default=True) != relay_host:
         end_event.set()
   finally:

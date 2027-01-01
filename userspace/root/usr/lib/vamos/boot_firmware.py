@@ -15,9 +15,11 @@ import fcntl
 import hashlib
 import json
 import os
+import signal
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Iterator
@@ -35,6 +37,8 @@ MTD_NAME = "qcom_scm_storage"
 BUSY = Path("/run/vamos/vamosd/busy")
 LOCK_FILE = Path("/run/lock/vamos-boot-firmware.lock")
 HYPERVISOR_REBOOT_MARKER = Path("/run/vamos-hypervisor-reboot-required")
+TRIAL_MARKER = Path("/run/vamos-trial-boot")
+HEALTHY_MARKER = Path("/run/vamos-boot-healthy")
 MEMERASE = 0x40084D02
 ATTEMPTS = 4
 # The first backup holds the firmware from before any installation by VamOS.
@@ -222,14 +226,31 @@ def status(device: Path, recipe_dir: Path) -> dict:
           "result_sha256": expected, "core_sha256": manifest["core_sha256"]}
 
 
-def _defer_reason(busy: Path, hypervisor_reboot: Path, force: bool) -> str | None:
+def _defer_reason(busy: Path, hypervisor_reboot: Path, trial: Path, healthy: Path, force: bool) -> str | None:
   if force:
     return None
   if hypervisor_reboot.exists():
     return "hypervisor reboot pending"
+  if trial.exists():
+    return "trial boot pending"
+  if not healthy.exists():
+    return "boot not healthy"
   if busy.exists():
     return "program busy"
   return None
+
+
+@contextlib.contextmanager
+def _mask_termination_signals() -> Iterator[None]:
+  if threading.current_thread() is not threading.main_thread():
+    yield
+    return
+  previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+  try:
+    yield
+  finally:
+    for sig, handler in previous.items():
+      signal.signal(sig, handler)
 
 
 def _cached_current(state_dir: Path, recipe_sha: str, serial: str, manifest: dict) -> dict | None:
@@ -256,15 +277,18 @@ def _cached_current(state_dir: Path, recipe_sha: str, serial: str, manifest: dic
 
 
 def install(device: Path | None, recipe_dir: Path, state_dir: Path, busy: Path = BUSY, force: bool = False,
-            lock_file: Path | None = None, hypervisor_reboot: Path | None = None) -> dict:
+            lock_file: Path | None = None, hypervisor_reboot: Path | None = None,
+            trial_marker: Path | None = None, healthy_marker: Path | None = None) -> dict:
   reboot_marker = HYPERVISOR_REBOOT_MARKER if hypervisor_reboot is None else hypervisor_reboot
-  reason = _defer_reason(busy, reboot_marker, force)
+  trial = TRIAL_MARKER if trial_marker is None else trial_marker
+  healthy = HEALTHY_MARKER if healthy_marker is None else healthy_marker
+  reason = _defer_reason(busy, reboot_marker, trial, healthy, force)
   if reason is not None:
     return {"state": "deferred", "reason": reason}
   with firmware_lock(lock_file) as acquired:
     if not acquired:
       return {"state": "deferred", "reason": "busy"}
-    reason = _defer_reason(busy, reboot_marker, force)
+    reason = _defer_reason(busy, reboot_marker, trial, healthy, force)
     if reason is not None:
       return {"state": "deferred", "reason": reason}
     manifest, recipe_sha = load_manifest(recipe_dir)
@@ -292,7 +316,7 @@ def install(device: Path | None, recipe_dir: Path, state_dir: Path, busy: Path =
         save_state(state_dir, **result)
         return result
       backup = save_backup(state_dir, nor)
-      reason = _defer_reason(busy, reboot_marker, force)
+      reason = _defer_reason(busy, reboot_marker, trial, healthy, force)
       if reason is not None:
         return {"state": "deferred", "reason": reason}
       save_state(state_dir, state="writing", backup=backup.name, **result)
@@ -301,17 +325,18 @@ def install(device: Path | None, recipe_dir: Path, state_dir: Path, busy: Path =
       del nor
       started = time.monotonic()
       # The plan lists XBL first. DEVCFG follows: a device with only one of them still starts.
-      for offset, data in sectors:
-        write_sector(fd, offset, data)
-      result["write_seconds"] = round(time.monotonic() - started, 2)
-      after = flash_sha(fd)
-      if after != expected:
-        result.update(state="failed", after_sha256=after, backup=backup.name,
-                      reason="complete SPI flash check failed after the write")
+      with _mask_termination_signals():
+        for offset, data in sectors:
+          write_sector(fd, offset, data)
+        result["write_seconds"] = round(time.monotonic() - started, 2)
+        after = flash_sha(fd)
+        if after != expected:
+          result.update(state="failed", after_sha256=after, backup=backup.name,
+                        reason="complete SPI flash check failed after the write")
+          save_state(state_dir, **result)
+          raise FirmwareError(result["reason"])
+        result.update(state="installed", backup=backup.name)
         save_state(state_dir, **result)
-        raise FirmwareError(result["reason"])
-      result.update(state="installed", backup=backup.name)
-      save_state(state_dir, **result)
       return result
     finally:
       os.close(fd)

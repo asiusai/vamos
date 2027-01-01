@@ -62,7 +62,6 @@ fi
 
 mountpoint -q /dev/pts || mount -t devpts devpts /dev/pts -o mode=0620,gid=5,nosuid,noexec
 mountpoint -q /dev/shm || mount -t tmpfs shm /dev/shm -o mode=1777,nosuid,nodev,nr_inodes=1M
-mount -o remount,nr_inodes=1M /dev/shm
 
 # Mount /var, /tmp, /rwtmp as tmpfs early (from fstab, but we need it before services start)
 mountpoint -q /var || mount -t tmpfs tmpfs /var -o rw,nosuid,nodev,size=128M,mode=755
@@ -94,8 +93,7 @@ mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup -o nosui
 
 # Void's 05-misc.sh brings up loopback, but this stage skips it.
 ip link set dev lo up || echo "WARN: loopback up failed"
-sysctl -q -p /etc/sysctl.d/50-vamos-users.conf || echo "ERROR: user isolation sysctl settings failed"
-sysctl -q -p /etc/sysctl.d/60-vamos-runtime.conf || echo "WARN: runtime sysctl settings failed"
+sysctl -q -p /etc/sysctl.d/50-vamos-users.conf /etc/sysctl.d/60-vamos-runtime.conf || echo "ERROR: sysctl settings failed"
 
 # The external DWC3 controller starts as a USB device. Bind NCM at once, so
 # recovery networking comes up in parallel with storage initialization.
@@ -274,8 +272,6 @@ if mountpoint -q /data; then
         printf '%s\n' "$machine_id_value" > "$machine_id.tmp"
         chmod 0644 "$machine_id.tmp"
         mv -f "$machine_id.tmp" "$machine_id"
-    else
-        chmod 0644 "$machine_id"
     fi
 fi
 
@@ -303,7 +299,7 @@ fi
 python_step data-dirs /usr/local/venv/bin/python3 -I -m vamos.boot_setup data-dirs || echo "ERROR: cannot prepare /data/vamos directories"
 python_step password /usr/lib/vamos/persist-password restore || exit 1
 python_step identity /usr/bin/vamos-identity initialize || echo "ERROR: identity unavailable; service stack will not start"
-python_step login /usr/bin/python3 /usr/lib/vamos/physical_login.py || echo "ERROR: physical password policy unavailable"
+python_step login /usr/local/venv/bin/python3 -IS /usr/lib/vamos/physical_login.py || echo "ERROR: physical password policy unavailable"
 python_step hostname /usr/lib/vamos/set-hostname.sh || echo "WARN: hostname setup failed"
 
 for f in /etc/runit/core-services/*.sh; do
