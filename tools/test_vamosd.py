@@ -777,6 +777,17 @@ class ProgramProtocolTest(unittest.TestCase):
     for purpose, document in documents.items():
       signature = self.request("sign", {"purpose": purpose, "document": document})["result"]["signature"]
       self.verify(canonical(document), signature)
+    # Access documents up to 1 MiB (matching storage server limit) must sign; over 1 MiB must fail.
+    large_access = {
+      "v": 2, "owner": own["identity"], "signingKey": own["signingKey"], "version": 4, "updatedAt": 2,
+      "activeKey": "k_a", "authorizedApps": [], "keys": [{"id": "k_a", "pad": "x" * (300 * 1024)}],
+    }
+    signature = self.request("sign", {"purpose": "storage-access", "document": large_access})["result"]["signature"]
+    self.verify(canonical(large_access), signature)
+    oversized = {**large_access, "keys": [{"id": "k_a", "pad": "x" * (1024 * 1024 + 64)}]}
+    reply = self.request("sign", {"purpose": "storage-access", "document": oversized})
+    self.assertEqual(reply["error"]["code"], -32602)
+    self.assertIn("too large", reply["error"]["message"])
 
   def test_unwraps_own_recording_grant(self):
     from cryptography.hazmat.primitives import hashes

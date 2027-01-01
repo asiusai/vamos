@@ -20,7 +20,7 @@ from vamos.vamosd.log import log
 from vamos.vamosd import methods
 from vamos.vamosd.bluez_startup import wait_for_owned_adapter
 from vamos.vamosd.device_name import get_device_name
-from vamos.vamosd.program import program
+from vamos.vamosd.program import BusyError, program
 from vamos.vamosd.identity import get_device_identity, is_identity, get_device_private_key
 from vamos.vamosd.session import SecureSession, wrap_peer, unwrap_peer
 from vamos.vamosd.bluetooth_wire import BLUETOOTH_PROTOCOL, MAX_BYTES, encode_message, decode_message
@@ -944,7 +944,10 @@ async def run_bluez(stop: asyncio.Event) -> None:
       log.event("asius.bluetooth.ready", adapter=adapter, service_uuid=BLE_SERVICE_UUID)
 
       def _open_pairing(event: asyncio.Event = wake) -> None:
-        enable_pairing_mode()
+        try:
+          enable_pairing_mode()
+        except BusyError:
+          return
         event.set()
 
       engine_task = asyncio.create_task(engine.run(stop))
