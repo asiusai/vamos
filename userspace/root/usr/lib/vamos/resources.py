@@ -20,8 +20,11 @@ SERVICE = {"memory.max": str(128 * 1024 * 1024), "memory.oom.group": "1", "pids.
 # Supervisors stay outside service groups. Recovery and explicitly enabled builds
 # must also survive a background service exhausting its budget; vamosd runs app terminal sessions and stack installs. A kill of the
 # boot firmware writer in the middle of its write leaves a device that starts in EDL.
-UNLIMITED = {"stack", "vamosd", "github-runner", "agetty-ttyMSM0", "agetty-ttyAMA0",
-             "vamos-boot-commit", "vamos-hypervisor-reboot", "vamos-boot-firmware"}
+UNLIMITED = {
+  "stack", "vamosd", "github-runner", "agetty-ttyMSM0", "agetty-ttyAMA0",
+  "vamos-boot-commit", "vamos-hypervisor-reboot", "vamos-boot-firmware",
+  "mcud", "powerd", "lightd", "audiod", "gnssd", "imud", "camd", "encd",
+}
 TOOL = "/usr/bin/vamos-resources"
 IONICE = "ionice"
 # Each service start ran this module: about 40 Python starts at stage 2, 0.2 s

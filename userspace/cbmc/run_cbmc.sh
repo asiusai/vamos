@@ -53,12 +53,6 @@ run_proof proof_varwatch.c proof_varwatch_threshold_math
 run_proof proof_varwatch.c proof_varwatch_extreme_values
 run_proof proof_varwatch.c proof_varwatch_dot_filter
 
-echo "== VamOS power-monitor =="
-run_proof proof_power_monitor.c proof_power_monitor_max2
-run_proof proof_power_monitor.c proof_power_monitor_valid_config
-run_proof proof_power_monitor.c proof_power_monitor_shutdown_logic
-run_proof proof_power_monitor.c proof_power_monitor_ssh_port_match
-
 echo "== VamOS usb-role =="
 run_proof proof_usb_role.c proof_usb_role_is_usb_device
 run_proof proof_usb_role.c proof_usb_role_netlink_match

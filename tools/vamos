@@ -68,9 +68,11 @@ case "${1:-}" in
   setup)    setup ;;
   build)
     case "${2:-}" in
-      kernel) exec "$DIR/tools/build/build_kernel.sh" ;;
-      uboot)  exec "$DIR/tools/build/build_uboot.sh" ;;
-      system) exec "$DIR/tools/build/build_system.sh" ;;
+      kernel)  exec "$DIR/tools/build/build_kernel.sh" ;;
+      uboot)   exec "$DIR/tools/build/build_uboot.sh" ;;
+      panda)   exec "$DIR/tools/build/build_panda.sh" ;;
+      daemons) exec "$DIR/tools/build/build_daemons.sh" ;;
+      system)  exec "$DIR/tools/build/build_system.sh" ;;
       esp)    exec "$DIR/tools/build/build_esp.sh" ;;
       ota)    "$DIR/tools/build/build_esp.sh" && exec python3 "$DIR/tools/build/package_ota.py" ;;
       disk)

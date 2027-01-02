@@ -47,11 +47,6 @@ def trim(root: Path, strip: str) -> None:
   ):
     _remove(leftover)
 
-  arm_gcc = site / "gcc_arm_none_eabi"
-  if arm_gcc.is_dir():
-    for header in arm_gcc.rglob("arm_mve.h"):
-      _remove(header)
-
   # Strip unneeded symbols + DWARF from Python venv shared libs, t_renderer, and libtinymesa.so.
   # Use LLVM strip so patched layouts stay intact; skip symlinks and linker scripts.
   unneeded_elfs = []

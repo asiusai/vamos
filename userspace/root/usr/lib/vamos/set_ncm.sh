@@ -46,8 +46,8 @@ done
 ip address replace 192.168.42.2/24 dev usb0
 ip link set usb0 up
 
-# Start the first host probe now. A Chestnut bridge then reaches SuperSpeed
-# before a program looks for it. vamos-usb-role continues from this role.
+# Start the first host probe now so an attached USB peripheral enumerates early.
+# vamos-usb-role continues from this role.
 if [ -w "$role" ]; then
   printf 'host' > "$role"
 fi

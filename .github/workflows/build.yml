@@ -35,18 +35,22 @@ jobs:
         run: |
           python3 -m unittest \
             tools.test_resources \
-            tools.test_hardware \
             tools.test_boot_led_pattern \
             tools.test_camera_led_recovery \
             tools.test_physical_login \
-             tools.test_trim \
-             tools.update.test_vamos_update \
-             tools.test_usb_role \
-             tools.test_wifi_scan \
-             tools.test_boot_firmware \
-             tools.test_boot_firmware_release \
-             tools.test_stage1_helper \
+            tools.test_trim \
+            tools.update.test_vamos_update \
+            tools.test_usb_role \
+            tools.test_wifi_scan \
+            tools.test_boot_firmware \
+            tools.test_boot_firmware_release \
+            tools.test_stage1_helper \
             tools.build.test_package_ota
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: test native Rust daemons
+        run: cargo test --manifest-path daemons/Cargo.toml --locked
 
   cbmc:
     runs-on: ubuntu-24.04
@@ -135,10 +139,14 @@ jobs:
       - name: unpack matching kernel modules
         run: tar -C build -xzf build/system-kernel-inputs.tar.gz
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
       - name: install system image tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y e2fsprogs grub2-common jq
+          sudo apt-get install -y e2fsprogs gcc-arm-none-eabi grub2-common jq musl-tools
 
       - name: build system image
         run: ./vamos build system

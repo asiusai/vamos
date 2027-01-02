@@ -27,7 +27,7 @@ install -m000 /dev/null /run/runit/stopit
 install -m000 /dev/null /run/runit/reboot
 
 # A PSCI restart is a PMIC hard reset on Dragon and drops USB VBUS. The warm mode
-# releases PS_HOLD directly: the regulators stay on and a Chestnut keeps running.
+# releases PS_HOLD directly so regulators and USB peripherals stay powered.
 if [ -f /ASIUS ] && [ -w /sys/kernel/reboot/mode ]; then
     echo warm > /sys/kernel/reboot/mode || echo "WARN: cannot select the warm restart mode"
 fi

@@ -18,15 +18,29 @@ It contains no stack. The user installs a stack from the app.
 - SSH needs a key in the setting `GithubSshKeys`. `SshEnabled` off (the default) limits SSH to USB NCM. With it on, SSH also works over the network and through the relay ([vamosd.md](vamosd.md), "Remote SSH").
 - Shared folders (`/data`, `/tmp`): the kernel blocks link, FIFO, and file planting (`fs.protected_*`) and terminal input injection (`dev.tty.legacy_tiocsti = 0`).
 
+### Hardware daemons
+
+VamOS runs eight native static Rust musl hardware daemons under runit, each exposing a framed binary Unix domain socket in `/run/vamos/`:
+
+| Daemon | Socket | Hardware owned |
+| --- | --- | --- |
+| `mcud` | `/run/vamos/mcud.sock` | `/dev/spidev0.0`, `GPIO28`/`GPIO31`, bundled Panda H7 firmware (`/usr/share/vamos/panda/`), `BOOT_BOOTKICK` clear, fan mediation, safety-mode access (flash/reset blocked) |
+| `powerd` | `/run/vamos/powerd.sock` | Boot hardware init, CPU frequency/hotplug profiles (`offroad`, `onroad`, `build`), thermal/voltage/fan telemetry, 1 h idle shutdown watchdog |
+| `lightd` | `/run/vamos/lightd.sock` | AW21024 RGB/IR sysfs, startup comet, system overrides, thermal RGB derating, 500 mA CN1 current cap |
+| `audiod` | `/run/vamos/audiod.sock` | Single ALSA MI2S playback/capture stream, 8 kHz A-weighted SPL, chime/speech DSP shaping, pairing speech |
+| `gnssd` | `/run/vamos/gnssd.sock` | `GPIO56` (`GNSS_PWR_EN`), `/dev/gnss` (UBX-M10050 115200 baud), `/data/gnss/onboard*.ubx`, AssistNow ephemeris, `vamos-clock` GPS sync |
+| `imud` | `/run/vamos/imud.sock` | `/dev/i2c-1` `0x6a` LSM6DS3TR-C 16-byte `I2C_RDWR` burst reads, `GPIO0`/`GPIO1` DRDY timestamps |
+| `camd` | `/run/vamos/camd.sock` | `/dev/media0`, CAMSS V4L2, OS04C10 I2C, 20 Hz software frame-clock lock, AE histogram, zero-copy DMA-BUF ring export |
+| `encd` | `/run/vamos/encd.sock` | Qualcomm Venus V4L2 M2M H.264/HEVC encoding, sticky DMA-BUF input import, 8-byte-aligned `memfd` output ring |
+
 ### VamOS helpers
 
-Stacks invoke these VamOS helpers with `sudo -n`:
+Stacks invoke these VamOS helpers (no `sudo` needed for `vamos-hardware`; `sudo -n` for system maintenance helpers):
 
 | Command | Effect |
 | --- | --- |
-| `vamos-hardware initialize` | IRQ placement, kernel log write access, GPU clock, thermal limits, external USB runtime PM. |
-| `vamos-hardware panda-reset [--bootloader]` | Reset the Panda (optionally into its ROM bootloader). |
-| `vamos-hardware power-save on\|off\|full` | Offroad power save (`on`), onroad performance (`off`, capped at 1.69 GHz), or uncapped build speed (`full`). |
+| `vamos-hardware status` | Print JSON hardware state from `powerd.sock` (thermals, Panda voltage/current/fan, profile, serial). |
+| `vamos-hardware power-save on\|off\|full` | Request offroad power save (`on`), onroad performance (`off`, capped at 1.69 GHz), or uncapped build speed (`full`) from `powerd.sock`. |
 | `vamos-clock sync --source gps --unix-ms <ms> --sample-mono <s>` | GPS time. |
 | `vamos-update install /data/<path> --defer-activation`, `vamos-update activate` | Stage a signed VamOS image (18.18 or newer), then activate it. |
 | `vamos-local-video` | Local Wi-Fi hotspot lease (JSON on standard input). |
@@ -66,10 +80,8 @@ VamOS has no `/data/params`.
 | Stop | `sv down stack` kills the complete cgroup. |
 | Start-up | `/usr/lib/vamos/stack-prepare` runs first: it empties `/data/tmp`. |
 | Busy lock | `/run/vamos/vamosd/busy` exists while the stack holds the lock through the `vamosd` socket. Boot firmware installation waits. |
-| Stay awake | `vamos-power-monitor` turns the device off after 1 h without activity: a heartbeat in `/var/tmp/power_watchdog` (CLOCK_MONOTONIC seconds), the busy lock, or an SSH connection. It runs only while `/data/launch.sh` exists at boot. |
+| Stay awake | `powerd` turns the device off after 1 h without activity: a heartbeat in `/var/tmp/power_watchdog` (CLOCK_MONOTONIC seconds), the busy lock, or an SSH connection. It enforces the timeout only while `/data/launch.sh` exists at boot. |
 | `vamosd` socket | `/run/vamos/vamosd/vamosd.sock`, protocol 1. See [`vamosd`](vamosd.md). |
-
-VamOS never uses the cameras or the Panda.
 
 ## Factory reset
 

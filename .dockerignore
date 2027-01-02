@@ -3,6 +3,11 @@ build
 !build/downloads
 !build/BOOTAA64.EFI
 !build/EDLAA64.EFI
+!build/daemons
+!build/panda
+daemons
+panda
+opendbc
 firmware
 kernel
 !kernel/firmware

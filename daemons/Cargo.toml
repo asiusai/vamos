@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vamos-ipc",
+    "crates/mcud",
+    "crates/powerd",
+    "crates/lightd",
+    "crates/audiod",
+    "crates/imud",
+    "crates/gnssd",
+    "crates/camd",
+    "crates/encd",
+    "crates/vamosd",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+libc = "=0.2.192"
+vamos-ipc = { path = "crates/vamos-ipc" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

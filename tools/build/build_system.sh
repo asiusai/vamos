@@ -17,6 +17,8 @@ for module in aic_load_fw/aic_load_fw aic8800_fdrv/aic8800_fdrv; do
   fi
 done
 "$DIR/tools/build/build_bootloader.sh"
+"$DIR/tools/build/build_panda.sh"
+"$DIR/tools/build/build_daemons.sh"
 
 # The image installs these templates into the SPI flash. A Git LFS pointer in their place must stop the build.
 for template in "$DIR"/bootloader/release/uboot-*.bin; do

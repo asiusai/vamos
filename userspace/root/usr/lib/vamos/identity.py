@@ -126,11 +126,9 @@ def fix_key_access(uid, gid):
     os.close(directory)
 
 
-def device_identity(seed):
+def device_identity(seed_path=KEY):
   """The device address of a root secret (Base58 of the ML-DSA-65 public key hash)."""
-  sys.path.insert(0, "/usr/lib")
-  from vamos.vamosd.pqc import RootIdentity
-  return RootIdentity(seed).identity()
+  return command("/usr/bin/vamosd", "--print-identity", str(seed_path))
 
 
 def _identity_device_sysfs():
@@ -244,8 +242,9 @@ def main(argv=None):
     fcntl.flock(lock, fcntl.LOCK_EX)
     mount_identity()
     if args.action == "status":
+      load_key(KEY)
       print(json.dumps({"key": str(KEY), "mount": command("findmnt", "-n", "-o", "OPTIONS", str(PERSIST)),
-                        "ready": READY.exists(), "identity": device_identity(load_key(KEY))}))
+                        "ready": READY.exists(), "identity": device_identity(KEY)}))
       return 0
     READY.unlink(missing_ok=True)
     replacement = (load_key(args.from_file) if args.from_file else secure_key()) if args.action == "replace" else None

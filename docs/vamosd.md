@@ -1,17 +1,17 @@
 # `vamosd`
 
-`vamosd` is an always-on VamOS service. It keeps the device reachable and owned with or without an installed program. It runs as user `vamosd`. Only it (and root) can read the device root secret. Its system changes use `sudo -n` with the allowlist in `/etc/sudoers.d/vamosd`.
+`vamosd` is an always-on native Rust VamOS service (`/usr/bin/vamosd`, `vamos/daemons/crates/vamosd`). It keeps the device reachable and owned with or without an installed program. It runs as user `vamosd`. Only it (and root) can read the device root secret. Its system changes use `sudo -n` with the allowlist in `/etc/sudoers.d/vamosd`.
 
 ## Responsibilities
 
-- App transports: relay room (`wss://` relay, post-quantum session) and Bluetooth LE (BlueZ GATT).
+- App transports: relay room (`wss://` relay, post-quantum session) and Bluetooth LE (BlueZ GATT via `zbus`).
 - Device identity (`/persist/asius/identity.seed`), pairing, pairing confirmation with the device button, authorized apps.
 - Device RPC methods (table below), the live-state stream, terminal sessions, remote SSH over the relay.
-- Button and LEDs (`/dev/input/event*`, `/sys/class/leds`).
+- Button input (`/dev/input/event*`), LED overrides via `lightd` (`/run/vamos/lightd.sock`), pairing speech via `audiod` (`/run/vamos/audiod.sock`), and power/thermal status via `powerd` (`/run/vamos/powerd.sock`).
 - Stack install and uninstall (`/data/launch.sh`).
 - Program hooks over a local socket.
 
-`vamosd` never uses the cameras or the Panda.
+`vamosd` never accesses cameras, Panda SPI, ALSA, or AW21024 sysfs directly; those belong to the VamOS hardware daemons (`camd`, `mcud`, `audiod`, `lightd`).
 
 ## State
 
@@ -42,8 +42,8 @@ Program to agent:
 | `{"type":"state","state":{…}}` | Program part of the live state. The agent merges these top-level keys into each snapshot until the next `state` message. Send at most 5 times a second. |
 | `{"type":"send","to":"<app public key>","body":{…}}` | Send a payload to one connected app. The agent refuses its own frame types (`hello`, `pair-response`, `status-key`, `ble-error`, `ble-session`, `ble-pong`) and the events `terminal`, `ssh`, and `liveState`. |
 | `{"type":"busy","busy":true,"reason":"engaged"}` | Busy lock (for example while engaged). While set, the agent refuses pairing, OS update install, reboot, factory reset, stack install/uninstall, terminal sessions, and SSH/access changes, and closes any open pairing window or terminal. Closing the connection clears it. |
-| `{"type":"leds","colors":[[r,g,b], …]}` | Take the 8 RGB LEDs (LED 1 first): values 0-255, written as given. `{"type":"leds","colors":null}` releases them. System states (pairing, OS update, error) override the program. |
-| `{"type":"subscribe","events":["button", "pairing-speech"]}` | `button`: receive button events. `pairing-speech`: the program speaks the pairing outcomes and the comparison code itself (it owns the speaker); the agent stays quiet. Without it the agent plays them with `aplay`. Clips: `/usr/share/vamos/sounds/pairing/pairing_<key>.wav` (keys `0`-`9`, `compare`, `confirm_button`, `started`, `success`, `failed`, `busy`). The speaker has one playback stream: do not play while a program owns it. |
+| `{"type":"leds","colors":[[r,g,b], …]}` | Legacy LED hook forwarded to `lightd` (LED 1 first, values 0-255); `{"type":"leds","colors":null}` releases them. Programs with high-rate LED updates talk directly to `/run/vamos/lightd.sock`. System states (pairing, OS update, error) override the program. |
+| `{"type":"subscribe","events":["button"]}` | `button`: receive button events. `vamosd` speaks pairing outcomes and comparison codes directly through `audiod` (`OP_PLAY_PAIRING`, clips in `/usr/share/vamos/sounds/pairing/pairing_<key>.wav`). |
 
 Agent to program:
 
@@ -145,9 +145,9 @@ The current versions are final for 1.0. Each codebase has one named constant per
 
 | Protocol | Version | Owner (VamOS) | Other implementations |
 | --- | --- | --- | --- |
-| App session (`v` in session messages) | 7 | `vamosd/session.py` `SESSION_PROTOCOL` | app `src/device/session.ts`, Android/iOS session, openpilot `system/asius/session.py` |
-| Bluetooth wire (frame header, status characteristic, plain `hello`) | 1 | `vamosd/bluetooth_wire.py` `BLUETOOTH_PROTOCOL` | app `src/bluetooth-wire.ts`, Android/iOS `BleLink` |
-| Live-state status stream (`v` in status packets) | 1 | `vamosd/status_stream.py` `STATUS_PROTOCOL` | app `src/device/status.ts`, Android/iOS status |
+| App session (`v` in session messages) | 7 | `daemons/crates/vamosd/src/session.rs` `SESSION_PROTOCOL` | app `src/device/session.ts`, Android/iOS session, openpilot `system/asius/session.py` |
+| Bluetooth wire (frame header, status characteristic, plain `hello`) | 1 | `daemons/crates/vamosd/src/bluetooth.rs` `BLUETOOTH_PROTOCOL` | app `src/bluetooth-wire.ts`, Android/iOS `BleLink` |
+| Live-state status stream (`v` in status packets) | 1 | `daemons/crates/vamosd/src/state.rs` `STATUS_PROTOCOL` | app `src/device/status.ts`, Android/iOS status |
 | Storage (route data, key grants) | 2 | openpilot `system/loggerd/storage_api.py` `PROTOCOL_VERSION` | `api/storage`, app `src/storage` |
 | Flash manifest | 3 | `tools/build/package_flash.py` `MANIFEST_VERSION` | `tools/flash/prepare_rawprogram.py`, `flash/src/lib/manifest.ts` |
 

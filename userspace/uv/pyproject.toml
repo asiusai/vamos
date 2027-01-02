@@ -10,10 +10,7 @@ dependencies = [
   "certifi==2026.10.19",
   "pip==26.2.2",
 
-  # bled.py
-  "dbus-fast==5.0.22",
-
-  # Post-quantum sessions, recording access, and release verification
+  # Post-quantum recording access and release verification
   "cryptography==50.0.2",
 
   # WebRTC device streaming
@@ -24,7 +21,6 @@ dependencies = [
 
   # Common robotics libraries and build tools for programs. Keep these pinned
   # in VamOS so image builds do not fetch program source, models, or build metadata.
-  "sounddevice==0.5.6",
   "requests==2.34.2",
   "tqdm==4.70.1",
   "scons==4.11.1",
@@ -37,19 +33,15 @@ dependencies = [
   "comma-deps-ffmpeg==7.1.0.post103",
   "comma-deps-zstd==1.5.6.post103",
   "comma-deps-json11==20170411.0.post103",
-  "comma-deps-gcc-arm-none-eabi==13.2.1.post103",
   # Build scripts import this even when optional tools are disabled.
   "comma-deps-ncurses==6.5.post103",
   "PyJWT[crypto]==2.15.1",
-  "websocket-client==1.9.2",
-  "inputs==0.5",
   "setproctitle==1.3.7",
   "jeepney==0.9.0",
   "zstandard==0.25.0",
-  # USB devices, authentication, and native program builds.
-  "libusb1==3.4.0",
-  "libusb-package==1.0.30.0",
+  # Car SecOC crypto (opendbc), joystick debug tool, and native program builds.
   "pycryptodome==3.23.0",
+  "inputs==0.5",
   "sympy==1.14.0",
   "comma-deps-eigen==3.4.0.post103",
   "nanobind==3.1.0",

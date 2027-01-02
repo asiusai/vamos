@@ -37,7 +37,6 @@ class TrimTest(unittest.TestCase):
         site / "sympy/core/tests/test_numbers.py",
         site / "sympy/benchmarks/bench_discrete_log.py",
         site / "eigen/install/eigen3/unsupported/Eigen/FFT",
-        site / "gcc_arm_none_eabi/toolchain/lib/gcc/arm-none-eabi/13.2.1/include/arm_mve.h",
       )
       for path in (*keep, *remove, root / "ASIUS"):
         path.parent.mkdir(parents=True, exist_ok=True)

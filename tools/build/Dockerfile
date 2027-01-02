@@ -38,11 +38,6 @@ COPY ./userspace/varwatch/varwatch.c /tmp/vamos/varwatch.c
 RUN clang -Wall -Wextra -Werror -O2 -o /usr/bin/vamos-varwatch /tmp/vamos/varwatch.c && \
     rm /tmp/vamos/varwatch.c
 
-# Native low-overhead idle power watchdog replacing Python power_monitor.py.
-COPY ./userspace/power-monitor/power-monitor.c /tmp/vamos/power-monitor.c
-RUN clang -Wall -Wextra -Werror -O2 -o /usr/bin/vamos-power-monitor /tmp/vamos/power-monitor.c -lm && \
-    rm /tmp/vamos/power-monitor.c
-
 # Select the external USB port role at run time: host for a USB device, NCM
 # device for a PC.
 COPY ./userspace/usb-role/usb-role.c /tmp/vamos/usb-role.c
@@ -69,8 +64,8 @@ COPY ./userspace/uv /tmp/vamos/uv
 RUN cd /tmp/vamos/uv && \
     MAKEFLAGS="-j$(nproc)" UV_CONCURRENT_BUILDS=4 UV_NO_CACHE=1 UV_PROJECT_ENVIRONMENT=$XDG_DATA_HOME/venv \
     uv sync --frozen --inexact && \
-    python -c 'import acados, capnproto, certifi, dbus_fast, fastcapnp, ffmpeg, json11, libdatachannel, ncurses, PIL, pip, zstd' && \
-    python -c 'import setuptools, eigen, libusb_package, nanobind, sympy, usb1; from Crypto.Cipher import AES'
+    python -c 'import acados, capnproto, certifi, cryptography, fastcapnp, ffmpeg, json11, libdatachannel, ncurses, PIL, pip, zstd' && \
+    python -c 'import setuptools, eigen, nanobind, sympy'
 
 # Install AIC8800 USB WiFi/BT firmware.
 COPY ./kernel/firmware/aic8800_fw/USB /lib/firmware/aic8800_fw/USB
@@ -80,13 +75,14 @@ RUN ln -sf aic8800_fw/USB/aic8800D80 /lib/firmware/aic8800D80
 # kernel via CONFIG_EXTRA_FIRMWARE; keep their license notices on the rootfs.
 COPY ./kernel/firmware/LICENSES/LICENSE.qcom ./kernel/firmware/LICENSES/NOTICE.qcom /usr/share/licenses/linux-firmware/
 
-COPY ./kernel/firmware/LICENSES/LICENSE.amdgpu /usr/share/licenses/linux-firmware/
-
 # Kernel modules are installed after Docker export in build_system.sh
 # (in-tree and AIC8800 modules built together in build/modules_install)
 
 # Root filesystem overlay — all userspace files at their final paths
 COPY ./userspace/root/ /
+# Native static Rust hardware and platform daemons + VamOS-built Panda firmware
+COPY ./build/daemons/ /usr/bin/
+COPY ./build/panda/ /usr/share/vamos/panda/
 COPY ./userspace/install_resource_policy.sh /tmp/vamos/
 RUN sh /tmp/vamos/install_resource_policy.sh && rm /tmp/vamos/install_resource_policy.sh
 
@@ -112,10 +108,11 @@ RUN mkdir -p /root/.config
 # Enable the minimal Dragon services.
 RUN for svc in \
   sshd rsyslogd chronyd vamos-clock nftables dnsmasq vamos-usb-role vamos-boot-firmware vamos-wifi-scan vamos-ethernet \
-  avahi-ssh-publish vamos-ssh-settings varwatch power_monitor \
+  avahi-ssh-publish vamos-ssh-settings varwatch \
+  mcud powerd lightd audiod gnssd imud camd encd \
   bluetoothd \
   github-runner \
-  stack vamosd init-qcom sound vamos-boot-commit vamos-hypervisor-reboot \
+  stack vamosd init-qcom vamos-boot-commit vamos-hypervisor-reboot \
   agetty-ttyMSM0 agetty-ttyAMA0; do \
     ln -sf /etc/sv/$svc /etc/runit/runsvdir/default/; \
   done
@@ -124,7 +121,7 @@ RUN for svc in \
 RUN rm -f /etc/runit/runsvdir/default/udevd /etc/runit/runsvdir/default/cronie
 
 # Set executable permissions
-RUN chmod +x /usr/lib/vamos/stack-prepare /usr/lib/vamos/stack-remove /usr/lib/vamos/factory-reset /usr/lib/vamos/rotate-log /etc/sv/stack/run /usr/lib/vamos/get-serial.sh /usr/lib/vamos/set_ssh.sh /usr/lib/vamos/set_ncm.sh /usr/bin/journalctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /usr/bin/vamos-stack-overlay /etc/sv/NetworkManager/run /etc/sv/wpa_supplicant/run /etc/sv/avahi-daemon/run /etc/sv/avahi-ssh-publish/run /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware
+RUN chmod +x /usr/lib/vamos/stack-prepare /usr/lib/vamos/stack-remove /usr/lib/vamos/factory-reset /usr/lib/vamos/rotate-log /etc/sv/stack/run /usr/lib/vamos/get-serial.sh /usr/lib/vamos/set_ssh.sh /usr/lib/vamos/set_ncm.sh /usr/bin/journalctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /usr/bin/vamos-stack-overlay /etc/sv/NetworkManager/run /etc/sv/wpa_supplicant/run /etc/sv/avahi-daemon/run /etc/sv/avahi-ssh-publish/run /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware /etc/sv/mcud/run /etc/sv/powerd/run /etc/sv/lightd/run /etc/sv/audiod/run /etc/sv/gnssd/run /etc/sv/imud/run /etc/sv/camd/run /etc/sv/encd/run /usr/bin/mcud /usr/bin/powerd /usr/bin/lightd /usr/bin/audiod /usr/bin/gnssd /usr/bin/imud /usr/bin/camd /usr/bin/encd /usr/bin/vamosd
 RUN chmod +x /etc/runit/1 /etc/runit/2 /etc/runit/3
 RUN chmod +x /usr/lib/vamos/root-init && \
     ln -sfn /usr/lib/vamos/root-init /usr/bin/init

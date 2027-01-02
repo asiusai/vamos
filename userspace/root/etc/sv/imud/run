@@ -1,0 +1,4 @@
+#!/bin/sh
+exec 2>&1
+install -d -o root -g root -m 0755 /run/vamos
+exec /usr/bin/imud

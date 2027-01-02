@@ -12,3 +12,9 @@
 [submodule "kernel/aic8800"]
 	path = kernel/aic8800
 	url = https://github.com/radxa-pkg/aic8800.git
+[submodule "panda"]
+	path = panda
+	url = https://github.com/asiusai/panda.git
+[submodule "opendbc"]
+	path = opendbc
+	url = https://github.com/asiusai/opendbc.git

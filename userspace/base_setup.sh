@@ -73,7 +73,6 @@ xbps-install -y \
   nano \
   NetworkManager \
   nftables \
-  portaudio \
   rsync \
   rsyslog \
   sqlite \

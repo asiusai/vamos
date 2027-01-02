@@ -73,6 +73,7 @@ def data_dirs() -> None:
     ("clock", 0, 0, 0o755),
     ("hypervisor", 0, 0, 0o755),
     ("wifi", 0, 0, 0o700),
+    ("gnss", 0, 0, 0o755),
     ("settings", vamosd_pw.pw_uid, vamos_gid, 0o2750),
   )
   for rel, uid, gid, mode in entries:
@@ -323,9 +324,6 @@ def prepare_services() -> None:
     if dst.exists() or dst.is_symlink():
       shutil.rmtree(dst, ignore_errors=True)
     shutil.copytree(svc.resolve(), dst, symlinks=True)
-
-  if not os.access("/data/launch.sh", os.X_OK):
-    shutil.rmtree(RUNIT_SERVICE_DIR / "power_monitor", ignore_errors=True)
 
   if Path("/data/github-runner/.runner").is_file():
     (RUNIT_SERVICE_DIR / "github-runner/down").unlink(missing_ok=True)

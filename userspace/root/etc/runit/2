@@ -33,10 +33,6 @@ else
     fi
     [ $# -eq 0 ] || cp -a "$@" /run/runit/service/
 
-    if [ ! -x /data/launch.sh ]; then
-        rm -rf /run/runit/service/power_monitor
-    fi
-
     if [ -f /data/github-runner/.runner ]; then
         rm -f /run/runit/service/github-runner/down
     fi

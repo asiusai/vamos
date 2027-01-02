@@ -1,0 +1,8 @@
+#!/bin/sh
+exec 2>&1
+install -d -o root -g root -m 0755 /run/vamos
+EXTRA=""
+if [ ! -x /data/launch.sh ] && [ ! -x /data/vamos/stack/launch ]; then
+  EXTRA="--no-shutdown"
+fi
+exec /usr/bin/powerd --init $EXTRA

@@ -1,7 +1,7 @@
 /*
  * vamos-usb-role: select the role of the external USB port.
  *
- * The port serves a USB device (Chestnut) as a host and a PC as an NCM device.
+ * The port serves an attached USB peripheral as a host and a PC as an NCM device.
  * No signal tells the Dragon which side is attached, so this service probes.
  *
  * - Host role, device found: keep the host role until the device is gone.
@@ -32,8 +32,7 @@ enum state { HOST_PROBE, HOST_HOLD, DEVICE };
 static const char *root = "";
 static long tick_ms = 500;
 /*
- * A Chestnut bridge that starts at USB 2 is on the bus for only 70 ms before
- * it restarts for SuperSpeed. A probe that misses it leaves the bridge at USB 2.
+ * A USB bridge that starts at USB 2 can re-enumerate for SuperSpeed quickly.
  * Kernel events report each new device, also when this service runs late.
  */
 static long probe_tick_ms = 10;
