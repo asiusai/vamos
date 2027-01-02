@@ -408,9 +408,9 @@ pub fn consume_invitation(token_id: &str, recipient: &str) -> bool {
     let created = v["created"].as_f64().unwrap_or(f64::INFINITY);
     let expires = v["expires"].as_f64().unwrap_or(0.0);
     v["recipient"].as_str() == Some(recipient)
-        && created <= now
+        && created <= now + 1e-3
         && now < expires
-        && expires <= created + 300.0
+        && expires <= created + 300.001
 }
 
 pub fn active_invitation_admissions(recipient: &str) -> HashSet<String> {
@@ -436,7 +436,10 @@ pub fn active_invitation_admissions(recipient: &str) -> HashSet<String> {
             let _ = fs::remove_file(&p);
             continue;
         }
-        if v["recipient"].as_str() == Some(recipient) && created <= now && expires <= created + 300.0 {
+        if v["recipient"].as_str() == Some(recipient)
+            && created <= now + 1e-3
+            && expires <= created + 300.001
+        {
             if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
                 out.insert(hex_encode(&sha256(stem.as_bytes())));
             }
