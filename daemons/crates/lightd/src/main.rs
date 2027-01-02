@@ -4,7 +4,6 @@
 //! `/sys/class/leds/asius:cam{2,3}:ir` endpoints with cached sysfs FDs, enforcing:
 //!   - RGB LED thermal derating (30 mA @ 25 C -> 6 mA @ 80 C, capped at 18.52 mA full scale)
 //!   - IR emitter max 81% (150 mA/board) + 1 s stale timeout
-//!   - Combined CN1 0.5 A per-board current budget (sensor + IR + RGB <= 480 mA)
 //!   - Kernel boot comet trigger restoration and system pairing/fault overrides
 //!   - AW21024 hardware auto power-save (never rewrites unchanged zeros)
 
@@ -42,10 +41,7 @@ pub const OVERRIDE_FAULT: u8 = 4;
 
 // Hardware ratings from docs/leds.md
 const RGB_FULL_SCALE_MA: f32 = 18.52;
-const IR_FULL_SCALE_MA: f32 = 184.5;
 const IR_MAX_PCT: u8 = 81; // 150 mA per board (300 mA across cam2 + cam3)
-const BOARD_BASE_MA: f32 = 70.0; // sensor + AW21024 controller quiescent budget
-const BOARD_CN1_BUDGET_MA: f32 = 480.0; // safe margin under 500 mA CN1 contact rating
 const IR_TIMEOUT_MS: f64 = 1000.0;
 const DEFAULT_FALLBACK_TEMP_C: f32 = 80.0; // conservative 80 C derating without fresh thermal data
 
@@ -64,9 +60,8 @@ pub fn thermal_rgb_limit(max_temp_c: f32) -> f32 {
     ((allowed_ma * 255.0 / RGB_FULL_SCALE_MA) + 1e-6).floor().clamp(0.0, 255.0)
 }
 
-/// Apply thermal cap and CN1 per-board 0.5 A combined current budget (IR + RGB) to 12 channels.
-/// Preserves exact RGB color ratios when scaling down.
-pub fn clamp_board_rgb(channels: &[f32; 12], ir_pct: u8, max_temp_c: f32) -> [f32; 12] {
+/// Apply thermal cap to 12 RGB channels while preserving exact color ratios.
+pub fn clamp_board_rgb(channels: &[f32; 12], max_temp_c: f32) -> [f32; 12] {
     let limit = thermal_rgb_limit(max_temp_c);
     let mut out = [0.0f32; 12];
     let mut peak = 0.0f32;
@@ -77,16 +72,6 @@ pub fn clamp_board_rgb(channels: &[f32; 12], ir_pct: u8, max_temp_c: f32) -> [f3
     }
     if peak > limit && peak > 0.0 {
         let s = limit / peak;
-        for v in &mut out {
-            *v *= s;
-        }
-    }
-
-    let ir_ma = (ir_pct.min(IR_MAX_PCT) as f32 / 100.0) * IR_FULL_SCALE_MA;
-    let rgb_budget_ma = (BOARD_CN1_BUDGET_MA - BOARD_BASE_MA - ir_ma).max(0.0);
-    let rgb_ma: f32 = out.iter().map(|&v| (v / 255.0) * RGB_FULL_SCALE_MA).sum();
-    if rgb_ma > rgb_budget_ma && rgb_ma > 0.0 {
-        let s = rgb_budget_ma / rgb_ma;
         for v in &mut out {
             *v *= s;
         }
@@ -551,8 +536,8 @@ fn main() -> io::Result<()> {
                 cam3.restore_comet();
             } else if let Some(leds) = desired_leds {
                 let (c2_raw, c3_raw) = map_leds_to_boards(&leds);
-                let c2 = clamp_board_rgb(&c2_raw, ir_pct, max_temp_c);
-                let c3 = clamp_board_rgb(&c3_raw, ir_pct, max_temp_c);
+                let c2 = clamp_board_rgb(&c2_raw, max_temp_c);
+                let c3 = clamp_board_rgb(&c3_raw, max_temp_c);
                 cam2.write_rgb(&c2);
                 cam3.write_rgb(&c3);
             }
@@ -620,15 +605,12 @@ mod tests {
     }
 
     #[test]
-    fn cn1_current_cap_enforced_with_full_ir() {
-        // Full white RGB (12 * 18.52 = 222.2 mA) + full IR 81% (149.4 mA) + base (70 mA) = 441.6 mA < 480 mA
+    fn thermal_rgb_clamp_scales_channels() {
         let full = [255.0f32; 12];
-        let clamped = clamp_board_rgb(&full, 81, 40.0);
-        let rgb_ma: f32 = clamped.iter().map(|&v| v / 255.0 * RGB_FULL_SCALE_MA).sum();
-        let total_ma = BOARD_BASE_MA + (81.0 / 100.0) * IR_FULL_SCALE_MA + rgb_ma;
-        assert!(total_ma <= BOARD_CN1_BUDGET_MA + 0.1);
+        let cool = clamp_board_rgb(&full, 40.0);
+        assert!(cool.iter().all(|&v| (v - 255.0).abs() < 0.01));
         // At 80 C, thermal limit scales all channels down to <= 82
-        let hot = clamp_board_rgb(&full, 81, 80.0);
+        let hot = clamp_board_rgb(&full, 80.0);
         assert!(hot.iter().all(|&v| v <= 82.1));
     }
 }

@@ -17,7 +17,7 @@ Each board also exposes one IR output, from 0 to 100 percent. All three boards u
 Ten joined sinks reach BR 255 at 100 percent, giving 184.5 mA nominal total with RSET 4.32 kohm.
 This is the controller limit. The XYC-IRC18C-24 emitter allows 500 mA continuous.
 Only the road boards have boot triggers. RSET limits each RGB sink to 18.52 mA nominal. The RGB LED allows 30 mA at 25 C and about 6 mA at 80 C.
-The kernel exposes the controller limits. Userspace applies temperature derating and the 0.5 A connector budget.
+The kernel exposes the controller limits. Userspace applies temperature derating.
 RGB and IR updates share a mutex and the hardware UPDATE latch.
 A brightness request only records the value and queues one work item per board. The work writes every changed
 register, then one UPDATE latches them: all LEDs of a board change together, and the two road boards update in parallel.

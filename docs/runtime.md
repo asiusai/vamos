@@ -26,7 +26,7 @@ VamOS runs eight native static Rust musl hardware daemons under runit, each expo
 | --- | --- | --- |
 | `mcud` | `/run/vamos/mcud.sock` | `/dev/spidev0.0`, `GPIO28`/`GPIO31`, bundled Panda H7 firmware (`/usr/share/vamos/panda/`), `BOOT_BOOTKICK` clear, fan mediation, safety-mode access (flash/reset blocked) |
 | `powerd` | `/run/vamos/powerd.sock` | Boot hardware init, CPU frequency/hotplug profiles (`offroad`, `onroad`, `build`), thermal/voltage/fan telemetry, 1 h idle shutdown watchdog |
-| `lightd` | `/run/vamos/lightd.sock` | AW21024 RGB/IR sysfs, startup comet, system overrides, thermal RGB derating, 500 mA CN1 current cap |
+| `lightd` | `/run/vamos/lightd.sock` | AW21024 RGB/IR sysfs, startup comet, system overrides, thermal RGB derating |
 | `audiod` | `/run/vamos/audiod.sock` | Single ALSA MI2S playback/capture stream, 8 kHz A-weighted SPL, chime/speech DSP shaping, pairing speech |
 | `gnssd` | `/run/vamos/gnssd.sock` | `GPIO56` (`GNSS_PWR_EN`), `/dev/gnss` (UBX-M10050 115200 baud), `/data/gnss/onboard*.ubx`, AssistNow ephemeris, `vamos-clock` GPS sync |
 | `imud` | `/run/vamos/imud.sock` | `/dev/i2c-1` `0x6a` LSM6DS3TR-C 16-byte `I2C_RDWR` burst reads, `GPIO0`/`GPIO1` DRDY timestamps |
