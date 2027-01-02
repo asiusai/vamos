@@ -34,23 +34,19 @@ jobs:
           PYTHONPATH: .:tools
         run: |
           python3 -m unittest \
-            tools.test_resources \
             tools.test_boot_led_pattern \
             tools.test_camera_led_recovery \
-            tools.test_physical_login \
             tools.test_trim \
             tools.update.test_vamos_update \
             tools.test_usb_role \
-            tools.test_wifi_scan \
             tools.test_boot_firmware \
             tools.test_boot_firmware_release \
-            tools.test_stage1_helper \
             tools.build.test_package_ota
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: test native Rust daemons
-        run: cargo test --manifest-path daemons/Cargo.toml --locked
+        run: cargo test --manifest-path daemons/Cargo.toml --target x86_64-unknown-linux-gnu --locked
 
   cbmc:
     runs-on: ubuntu-24.04

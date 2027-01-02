@@ -762,6 +762,14 @@ impl RemoteSshManager {
         }
     }
 
+    #[cfg(test)]
+    pub fn insert_for_test(&self, connection: &str, sid: &str, stream: Arc<ByteStream>) {
+        self.streams
+            .lock()
+            .unwrap()
+            .insert(connection.to_string(), (stream, sid.to_string()));
+    }
+
     pub fn close_all(&self) {
         let all: Vec<Arc<ByteStream>> = self
             .streams

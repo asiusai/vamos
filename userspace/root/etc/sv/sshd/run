@@ -2,7 +2,7 @@
 set -eu
 exec 2>&1
 umask 077
-[ -f /run/vamos-physical-ssh.conf ] || /usr/local/venv/bin/python3 -IS /usr/lib/vamos/physical_login.py || exit 1
+[ -f /run/vamos-physical-ssh.conf ] || /usr/lib/vamos/physical-login || exit 1
 mkdir -p /data/vamos/etc/ssh /var/chroot/ssh
 
 # Install the interface guard before accepting any connections.

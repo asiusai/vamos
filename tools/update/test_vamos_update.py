@@ -1110,7 +1110,7 @@ class BootSafetyTest(unittest.TestCase):
     }
     self.patchers = [mock.patch.object(boot, name, path) for name, path in self.paths.items()]
     self.patchers += [mock.patch.object(bootdiag, "BOOTSTATUS", self.directory / "bootstatus"),
-                      mock.patch.object(bootdiag, "diagnose"), mock.patch.object(boot.resources, "healthy")]
+                      mock.patch.object(bootdiag, "diagnose"), mock.patch.object(boot, "check_resources_healthy")]
     for patcher in self.patchers:
       patcher.start()
     self.paths["TRIAL_MARKER"].touch()
@@ -1132,7 +1132,7 @@ class BootSafetyTest(unittest.TestCase):
     self.paths["WATCHDOG_READY_MARKER"].touch()
     with (
       mock.patch.object(boot.os.path, "ismount", return_value=True),
-      mock.patch.object(boot.resources, "healthy", side_effect=RuntimeError("missing CPU controller")),
+      mock.patch.object(boot, "check_resources_healthy", side_effect=RuntimeError("missing CPU controller")),
       mock.patch.object(boot, "commit_boot") as commit_boot,
     ):
       with self.assertRaisesRegex(update.UpdateError, "resource policy"):
@@ -1301,7 +1301,7 @@ class BootSafetyTest(unittest.TestCase):
     ):
       boot.commit()
     commit_boot.assert_not_called()
-    boot.resources.healthy.assert_called_once_with()
+    boot.check_resources_healthy.assert_called_once_with()
     bootdiag.diagnose.assert_called_once_with("healthy")
     self.assertTrue(self.paths["HEALTHY_MARKER"].exists())
     self.assertFalse(self.paths["WATCHDOG_DISARMED_MARKER"].exists())
@@ -1322,7 +1322,7 @@ class BootSafetyTest(unittest.TestCase):
         with (
           mock.patch.object(boot, "cmdline", return_value=stock_cmdline),
           mock.patch.object(boot.os.path, "ismount", return_value=ismount),
-          mock.patch.object(boot.resources, "healthy", side_effect=res_side_effect),
+          mock.patch.object(boot, "check_resources_healthy", side_effect=res_side_effect),
         ):
           with self.assertRaises(update.UpdateError):
             boot.commit()

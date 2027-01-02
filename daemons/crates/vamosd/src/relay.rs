@@ -1212,8 +1212,8 @@ fn handle_ssh_event(
         return;
     }
     match hub.remote_ssh.handle_existing(connection, sid, payload) {
-        Ok(keep_open) => {
-            if !keep_open {
+        Ok(closed) => {
+            if closed {
                 room.remove(connection);
             }
         }
@@ -1240,11 +1240,16 @@ fn handle_peer_message(
             && body.get("name").and_then(Value::as_str) == Some("ssh")
         {
             let payload = body.get("payload").cloned().unwrap_or(Value::Null);
-            let h = Arc::clone(hub);
-            let r = Arc::clone(room);
-            tokio::task::spawn_blocking(move || {
-                handle_ssh_event(&h, &r, &connection, &sender, &sid, &owner, &payload);
-            });
+            let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
+            if action == "open" {
+                let h = Arc::clone(hub);
+                let r = Arc::clone(room);
+                tokio::task::spawn_blocking(move || {
+                    handle_ssh_event(&h, &r, &connection, &sender, &sid, &owner, &payload);
+                });
+            } else {
+                handle_ssh_event(hub, room, &connection, &sender, &sid, &owner, &payload);
+            }
         } else {
             room.remove(&connection);
         }
@@ -1310,12 +1315,17 @@ fn handle_peer_message(
     if body.get("type").and_then(Value::as_str) == Some("event") {
         if body.get("name").and_then(Value::as_str) == Some("terminal") && perms.write {
             let payload = body.get("payload").cloned().unwrap_or(Value::Null);
-            let tm = Arc::clone(&hub.terminal_manager);
-            let conn_c = connection.clone();
-            let snd_c = sender.clone();
-            tokio::task::spawn_blocking(move || {
-                tm.handle(&conn_c, &payload, &snd_c);
-            });
+            let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
+            if action == "open" || action == "close" {
+                let tm = Arc::clone(&hub.terminal_manager);
+                let conn_c = connection.clone();
+                let snd_c = sender.clone();
+                tokio::task::spawn_blocking(move || {
+                    tm.handle(&conn_c, &payload, &snd_c);
+                });
+            } else {
+                hub.terminal_manager.handle(&connection, &payload, &sender);
+            }
         }
         return;
     }

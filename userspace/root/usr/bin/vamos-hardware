@@ -1,8 +1,0 @@
-#!/usr/local/venv/bin/python3 -IS
-import sys
-
-sys.path.insert(0, "/usr/lib")
-
-from vamos.hardware import main
-
-raise SystemExit(main())

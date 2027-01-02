@@ -14,7 +14,12 @@ import time
 from pathlib import Path
 from typing import Sequence
 
-from vamos import resources
+
+def check_resources_healthy() -> None:
+  result = subprocess.run(["/usr/bin/vamos-resources", "health"], capture_output=True, text=True)
+  if result.returncode != 0:
+    detail = (result.stderr or result.stdout).strip() or f"exit status {result.returncode}"
+    raise RuntimeError(detail)
 
 
 HEALTHY_MARKER = Path("/run/vamos-boot-healthy")
@@ -275,7 +280,7 @@ def commit() -> None:
   if not os.path.ismount("/data"):
     raise _update_error("persistent userdata is not mounted")
   try:
-    resources.healthy()
+    check_resources_healthy()
   except (OSError, RuntimeError) as exc:
     raise _update_error(f"resource policy is not healthy: {exc}") from exc
 

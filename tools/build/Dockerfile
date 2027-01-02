@@ -82,6 +82,19 @@ COPY ./kernel/firmware/LICENSES/LICENSE.qcom ./kernel/firmware/LICENSES/NOTICE.q
 COPY ./userspace/root/ /
 # Native static Rust hardware and platform daemons + VamOS-built Panda firmware
 COPY ./build/daemons/ /usr/bin/
+RUN ln -sfn /usr/bin/vamos-sys /usr/bin/vamos-clock && \
+    ln -sfn /usr/bin/vamos-sys /usr/bin/vamos-resources && \
+    ln -sfn /usr/bin/vamos-sys /usr/bin/vamos-hardware && \
+    ln -sfn /usr/bin/vamos-sys /usr/bin/vamos-identity && \
+    ln -sfn /usr/bin/vamos-sys /usr/bin/vamos-stack-overlay && \
+    ln -sfn /usr/bin/vamos-sys /usr/bin/vamos-local-video && \
+    ln -sfn /usr/bin/vamos-sys /usr/bin/journalctl && \
+    ln -sfn /usr/bin/vamos-sys /usr/bin/vamos-boot-watchdog && \
+    ln -sfn /usr/bin/vamos-sys /usr/lib/vamos/boot-setup && \
+    ln -sfn /usr/bin/vamos-sys /usr/lib/vamos/persist-password && \
+    ln -sfn /usr/bin/vamos-sys /usr/lib/vamos/physical-login && \
+    ln -sfn /usr/bin/vamos-sys /usr/lib/vamos/stack-remove && \
+    ln -sfn /usr/bin/vamos-sys /usr/lib/vamos/usb-performance
 COPY ./build/panda/ /usr/share/vamos/panda/
 COPY ./userspace/install_resource_policy.sh /tmp/vamos/
 RUN sh /tmp/vamos/install_resource_policy.sh && rm /tmp/vamos/install_resource_policy.sh
@@ -121,7 +134,7 @@ RUN for svc in \
 RUN rm -f /etc/runit/runsvdir/default/udevd /etc/runit/runsvdir/default/cronie
 
 # Set executable permissions
-RUN chmod +x /usr/lib/vamos/stack-prepare /usr/lib/vamos/stack-remove /usr/lib/vamos/factory-reset /usr/lib/vamos/rotate-log /etc/sv/stack/run /usr/lib/vamos/get-serial.sh /usr/lib/vamos/set_ssh.sh /usr/lib/vamos/set_ncm.sh /usr/bin/journalctl /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-hardware /usr/bin/vamos-stack-overlay /etc/sv/NetworkManager/run /etc/sv/wpa_supplicant/run /etc/sv/avahi-daemon/run /etc/sv/avahi-ssh-publish/run /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware /etc/sv/mcud/run /etc/sv/powerd/run /etc/sv/lightd/run /etc/sv/audiod/run /etc/sv/gnssd/run /etc/sv/imud/run /etc/sv/camd/run /etc/sv/encd/run /usr/bin/mcud /usr/bin/powerd /usr/bin/lightd /usr/bin/audiod /usr/bin/gnssd /usr/bin/imud /usr/bin/camd /usr/bin/encd /usr/bin/vamosd
+RUN chmod +x /usr/lib/vamos/stack-prepare /usr/lib/vamos/factory-reset /usr/lib/vamos/rotate-log /etc/sv/stack/run /usr/lib/vamos/get-serial.sh /usr/lib/vamos/set_ssh.sh /usr/lib/vamos/set_ncm.sh /usr/bin/vamos-update /usr/bin/vamos-boot /usr/bin/vamos-hypervisor /usr/bin/vamos-wifi /usr/bin/vamos-wifi-scan /usr/bin/vamos-sys /etc/sv/NetworkManager/run /etc/sv/wpa_supplicant/run /etc/sv/avahi-daemon/run /etc/sv/avahi-ssh-publish/run /etc/sv/bluetoothd/run /etc/sv/dnsmasq/run /etc/sv/vamos-boot-commit/run /etc/sv/vamos-hypervisor-reboot/run /etc/sv/vamos-usb-role/run /etc/sv/vamos-wifi-scan/run /etc/sv/vamos-ethernet/run /etc/sv/vamos-boot-firmware/run /usr/bin/vamos-boot-firmware /etc/sv/mcud/run /etc/sv/powerd/run /etc/sv/lightd/run /etc/sv/audiod/run /etc/sv/gnssd/run /etc/sv/imud/run /etc/sv/camd/run /etc/sv/encd/run /usr/bin/mcud /usr/bin/powerd /usr/bin/lightd /usr/bin/audiod /usr/bin/gnssd /usr/bin/imud /usr/bin/camd /usr/bin/encd /usr/bin/vamosd
 RUN chmod +x /etc/runit/1 /etc/runit/2 /etc/runit/3
 RUN chmod +x /usr/lib/vamos/root-init && \
     ln -sfn /usr/lib/vamos/root-init /usr/bin/init

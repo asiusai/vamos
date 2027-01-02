@@ -11,6 +11,8 @@ members = [
     "crates/camd",
     "crates/encd",
     "crates/vamosd",
+    "crates/vamos-wifi-scan",
+    "crates/vamos-sys",
 ]
 
 [workspace.package]

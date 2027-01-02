@@ -1240,6 +1240,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "vamos-sys"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "getrandom 0.2.16",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "vamos-ipc",
+]
+
+[[package]]
+name = "vamos-wifi-scan"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "libc",
+ "serde_json",
+ "tokio",
+ "vamos-ipc",
+ "zbus",
+]
+
+[[package]]
 name = "vamosd"
 version = "0.1.0"
 dependencies = [

@@ -404,4 +404,102 @@ mod tests {
         assert_eq!(verify_pair_token(token, dev.identity()), None);
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn remote_ssh_data_ack_ping_keep_connection_open_and_close_removes() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+
+        // Bind a local echo server to test ByteStream + RemoteSshManager without sshd.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 64];
+                if let Ok(n) = s.read(&mut buf) {
+                    let _ = s.write_all(&buf[..n]);
+                }
+            }
+        });
+
+        let sock = std::net::TcpStream::connect(addr).unwrap();
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
+        let mut r_sock = sock.try_clone().unwrap();
+        let mut w_sock = sock.try_clone().unwrap();
+
+        let (tx, rx) = mpsc::channel::<Value>();
+        let send_fn: crate::stream::StreamSendFn = Arc::new(move |v| {
+            let _ = tx.send(v);
+        });
+        let bs = crate::stream::ByteStream::start(
+            "sess1".into(),
+            32 * 1024,
+            384 * 1024,
+            send_fn,
+            Box::new(move |sz| {
+                let mut b = vec![0u8; sz];
+                match r_sock.read(&mut b) {
+                    Ok(n) => {
+                        b.truncate(n);
+                        Some(b)
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        None
+                    }
+                    Err(_) => Some(Vec::new()),
+                }
+            }),
+            Box::new(move |d| w_sock.write_all(d).is_ok()),
+            Box::new(move || {
+                let _ = sock.shutdown(std::net::Shutdown::Both);
+                None
+            }),
+            Box::new(|| true),
+            None,
+            Box::new(|| {}),
+        );
+
+        let mgr = crate::stream::RemoteSshManager::new();
+        mgr.insert_for_test("conn1", "sid1", Arc::clone(&bs));
+
+        // data / ping / ack must return Ok(false) (keep connection open!)
+        let keep_data = mgr
+            .handle_existing("conn1", "sid1", &json!({ "action": "data", "sessionId": "sess1", "data": "aGVsbG8=" }))
+            .expect("data");
+        assert!(!keep_data, "data must not signal close");
+
+        let keep_ping = mgr
+            .handle_existing("conn1", "sid1", &json!({ "action": "ping", "sessionId": "sess1" }))
+            .expect("ping");
+        assert!(!keep_ping, "ping must not signal close");
+
+        // Wait for echoed bytes from server
+        let mut saw_echo = false;
+        for _ in 0..10 {
+            if let Ok(msg) = rx.recv_timeout(Duration::from_millis(200)) {
+                if msg["action"] == "data" && msg["data"] == "aGVsbG8=" {
+                    let keep_ack = mgr
+                        .handle_existing("conn1", "sid1", &json!({ "action": "ack", "sessionId": "sess1", "bytes": 5 }))
+                        .expect("ack");
+                    assert!(!keep_ack, "ack must not signal close");
+                    saw_echo = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_echo, "expected echoed SSH payload");
+
+        // close must return Ok(true) (signal room removal)
+        let should_close = mgr
+            .handle_existing("conn1", "sid1", &json!({ "action": "close", "sessionId": "sess1" }))
+            .expect("close");
+        assert!(should_close, "close must signal close");
+        let _ = srv.join();
+    }
 }

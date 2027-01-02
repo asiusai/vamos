@@ -32,22 +32,6 @@ if [ -f /ASIUS ] && [ -w /sys/kernel/reboot/mode ]; then
     echo warm > /sys/kernel/reboot/mode || echo "WARN: cannot select the warm restart mode"
 fi
 
-# One Python process runs the Python steps of this stage. Start it before the
-# remaining mounts and background launches so its interpreter cold-start runs
-# in parallel on another big core.
-if [ -f /ASIUS ] && [ -x /usr/lib/vamos/stage1.py ]; then
-    coproc STAGE1 { exec /usr/lib/vamos/stage1.py; }
-fi
-python_step() {
-    step=$1
-    shift
-    if [ -n "${STAGE1_PID:-}" ] && echo "$step" >&"${STAGE1[1]}" 2>/dev/null && read -r reply <&"${STAGE1[0]}"; then
-        [ "$reply" = ok ]
-    else
-        "$@"
-    fi
-}
-
 # The radio modules take 0.3 s to load. Start them immediately in the background
 # so Wi-Fi/BT firmware download overlaps with stage 1 and stage 2.
 if [ -x /etc/runit/core-services/02-kmods.sh ]; then
@@ -127,15 +111,15 @@ fi
 
 # Take ownership before filesystem checks, migrations, or firmware work.
 # U-Boot's timer and watchdog.open_timeout cover failures before this point.
-if [ -f /ASIUS ] && [ -x /usr/bin/vamos-boot ]; then
-    if ! python_step watchdog /usr/bin/vamos-boot early; then
+if [ -f /ASIUS ] && [ -x /usr/bin/vamos-boot-watchdog ]; then
+    if ! /usr/bin/vamos-boot-watchdog early; then
         echo "ERROR: failed to take over the boot watchdog"
         sync
         reboot -f
         while true; do sleep 60; done
     fi
 fi
-python_step resources /usr/bin/vamos-resources initialize || echo "ERROR: resource isolation failed; boot health will reject this image"
+/usr/bin/vamos-resources initialize || echo "ERROR: resource isolation failed; boot health will reject this image"
 
 if [ -f /run/vamos-root-device ]; then
     read -r storage_root < /run/vamos-root-device
@@ -276,12 +260,25 @@ if mountpoint -q /data; then
 fi
 
 # Restore time after mounting persistent storage and before starting workloads.
-python_step clock /usr/bin/vamos-clock restore || echo "WARN: failed to restore persistent clock"
+/usr/bin/vamos-clock restore || echo "WARN: failed to restore persistent clock"
 
 if [ -f /ASIUS ] && [ -x /usr/bin/vamos-boot ]; then
-    # One Python start for both steps. A failed step does not stop the next one.
-    python_step boot-state /usr/bin/vamos-boot diagnose reconcile ||
-        echo "WARN: failed to persist boot diagnostics or to reconcile vamOS boot state"
+    case " $(cat /proc/cmdline 2>/dev/null || true) " in
+        *" vamos.trial=1 "*)
+            /usr/bin/vamos-boot stage1-state ||
+                echo "WARN: failed to persist boot diagnostics or to reconcile vamOS boot state"
+            ;;
+        *)
+            rm -f /run/vamos-boot-state-ready
+            touch /run/vamos-boot-state-async
+            (
+                taskset -pc "$all_cpus" $$ >/dev/null 2>&1 || true
+                /usr/bin/vamos-boot diagnose reconcile ||
+                    echo "WARN: failed to persist boot diagnostics or to reconcile vamOS boot state" >&2
+                touch /run/vamos-boot-state-ready
+            ) >/dev/null 2>&1 &
+            ;;
+    esac
 fi
 
 # Ephemeral /home overlay over image defaults in /rwtmp (only /data persists).
@@ -295,12 +292,12 @@ if [ -f /ASIUS ] && [ -d /usr/default/home/vamos ] && ! mountpoint -q /home; the
 fi
 
 # /data scaffolding, legacy migrations, password restore, identity, login policy,
-# hostname, and stage 2 service preparation all run in-process inside stage1.py.
-python_step data-dirs /usr/local/venv/bin/python3 -I -m vamos.boot_setup data-dirs || echo "ERROR: cannot prepare /data/vamos directories"
-python_step password /usr/lib/vamos/persist-password restore || exit 1
-python_step identity /usr/bin/vamos-identity initialize || echo "ERROR: identity unavailable; service stack will not start"
-python_step login /usr/local/venv/bin/python3 -IS /usr/lib/vamos/physical_login.py || echo "ERROR: physical password policy unavailable"
-python_step hostname /usr/lib/vamos/set-hostname.sh || echo "WARN: hostname setup failed"
+# hostname, and stage 2 service preparation all run in native static Rust (vamos-sys).
+/usr/lib/vamos/boot-setup data-dirs || echo "ERROR: cannot prepare /data/vamos directories"
+/usr/lib/vamos/persist-password restore || exit 1
+/usr/bin/vamos-identity initialize || echo "ERROR: identity unavailable; service stack will not start"
+/usr/lib/vamos/physical-login || echo "ERROR: physical password policy unavailable"
+/usr/lib/vamos/boot-setup hostname || echo "WARN: hostname setup failed"
 
 for f in /etc/runit/core-services/*.sh; do
     [ -x "$f" ] || continue
@@ -315,11 +312,7 @@ for f in /etc/runit/core-services/*.sh; do
     "$f" || echo "WARN: $f failed"
 done
 
-python_step prepare-services /usr/local/venv/bin/python3 -I -m vamos.boot_setup prepare-services || echo "WARN: service pre-staging failed; stage 2 will run fallback"
-# The Python steps are complete. The helper stops when its input closes.
-if [ -n "${STAGE1_PID:-}" ]; then
-    exec {STAGE1[1]}>&-
-fi
+/usr/lib/vamos/boot-setup prepare-services || echo "WARN: service pre-staging failed; stage 2 will run fallback"
 
 touch /run/vamos-stage1-ready
 echo "=> Stage 1 complete, entering stage 2"

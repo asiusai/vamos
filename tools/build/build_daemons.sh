@@ -12,7 +12,7 @@ echo "Building VamOS native Rust daemons (aarch64-unknown-linux-musl)..."
     cargo build --locked --release --target aarch64-unknown-linux-musl
 )
 
-BINS=(mcud powerd lightd audiod gnssd imud camd encd vamosd)
+BINS=(mcud powerd lightd audiod gnssd imud camd encd vamosd vamos-wifi-scan vamos-sys)
 for bin in "${BINS[@]}"; do
   install -m 0755 "$DIR/daemons/target/aarch64-unknown-linux-musl/release/$bin" "$OUT/$bin"
 done
