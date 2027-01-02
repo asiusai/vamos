@@ -41,7 +41,6 @@ Stacks invoke these VamOS helpers (no `sudo` needed for `vamos-hardware`; `sudo 
 | --- | --- |
 | `vamos-hardware status` | Print JSON hardware state from `powerd.sock` (thermals, Panda voltage/current/fan, profile, serial). |
 | `vamos-hardware power-save on\|off\|full` | Request offroad power save (`on`), onroad performance (`off`, capped at 1.69 GHz), or uncapped build speed (`full`) from `powerd.sock`. |
-| `vamos-clock sync --source gps --unix-ms <ms> --sample-mono <s>` | GPS time. |
 | `vamos-update install /data/<path> --defer-activation`, `vamos-update activate` | Stage a signed VamOS image (18.18 or newer), then activate it. |
 | `vamos-local-video` | Local Wi-Fi hotspot lease (JSON on standard input). |
 | `vamos-stack-overlay mount <folder>\|unmount\|clean` | Update staging: OverlayFS `/data/safe_staging/merged` over `/data/<folder>`, upper `upper`, work `metadata`. All paths must belong to `vamos`. |
@@ -50,7 +49,7 @@ Stacks invoke these VamOS helpers (no `sudo` needed for `vamos-hardware`; `sudo 
 ## Data folder
 
 - Root owns `/data` (group `vamos`, mode `1775`). `vamos` and the installed stack may add and manage their own entries. The sticky bit stops non-root code from renaming or deleting root-owned OS folders.
-- All VamOS OS and agent state lives under `/data/vamos/` (`root:vamosd 1775`): root-owned OS folders (`root`, `etc`, `bluetooth`, `chrony`, `update`, `boot`, `boot-firmware`, `clock`, `hypervisor`, `wifi`, `power-monitor.log`, `.userdata`, `.ab-ready`, `.userdata-geometry`) plus `vamosd`-owned `settings/` (`vamosd:vamos 2750`) and `authorized-apps.json` (`0644`).
+- All VamOS OS and agent state lives under `/data/vamos/` (`root:vamosd 1775`): root-owned OS folders (`root`, `etc`, `bluetooth`, `chrony`, `update`, `boot`, `boot-firmware`, `hypervisor`, `wifi`, `gnss`, `power-monitor.log`, `.userdata`, `.ab-ready`, `.userdata-geometry`) plus `vamosd`-owned `settings/` (`vamosd:vamos 2750`) and `authorized-apps.json` (`0644`).
 - `/home` is an ephemeral OverlayFS over `/usr/default/home` in `/rwtmp` (reset on reboot; only `/data` persists). Client SSH keys and `known_hosts` persist in `/data/ssh`, and remote editor servers persist in `/data/tmp/vscode-server`.
 - Stack files belong to `vamos`. `vamosd` clones, installs, and removes them as `vamos`.
 - Upgrades from VamOS 18.18-18.21 automatically migrate legacy `/data/vamos-*`, `/data/etc`, `/data/bluetooth`, `/data/chrony`, `/data/vamos/stack.json`, and UID 1010 (`stack`) files during `root-init` and stage 1.

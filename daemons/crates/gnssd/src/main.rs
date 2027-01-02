@@ -1,9 +1,9 @@
 //! `gnssd`: VamOS onboard UART14 UBX-M10050 GNSS daemon.
 //!
-//! Replaces `openpilot/system/ubloxd/m10d.py` hardware transport and `v0/timed.py` GPS clock sync.
+//! Owns onboard GNSS hardware transport and GPS UTC clock sync via `vamos-clock`.
 //! Holds `GPIO56` (`GNSS_PWR_EN`) high only while subscribers are active, configures the M10 at
 //! 38400 -> 115200 baud in RAM with full `UBX-CFG-VALGET` verification, saves/restores
-//! `/data/vamos/gnss/onboard.{ubx,position.ubx}`, syncs fresh confirmed GPS UTC to `vamos-clock`,
+//! `/data/vamos/gnss/onboard.{ubx,position.ubx}`, syncs fresh GPS UTC to `vamos-clock`,
 //! and broadcasts parsed `GnssFix` + raw UBX frames over `/run/vamos/gnssd.sock`.
 
 use std::collections::VecDeque;
@@ -202,6 +202,21 @@ fn unix_s_to_utc(unix_s: i64) -> (u16, u8, u8, u8, u8, u8) {
     (year, m as u8, d as u8, hour, min, sec)
 }
 
+fn json_number_field(raw: &str, key: &str) -> Option<f64> {
+    let needle = format!("\"{key}\"");
+    raw.split(&needle)
+        .nth(1)
+        .and_then(|s| s.split(':').nth(1))
+        .and_then(|s| {
+            let tok = s
+                .trim_start()
+                .split(|c: char| c == ',' || c == '}' || c.is_whitespace())
+                .next()?;
+            tok.parse::<f64>().ok()
+        })
+        .filter(|v| v.is_finite())
+}
+
 /// Build UBX-MGA-INI-TIME_UTC from the system clock if VamOS synced it this boot.
 fn build_time_packet() -> Option<Vec<u8>> {
     let raw = fs::read_to_string(CLOCK_STATE_PATH).ok()?;
@@ -209,16 +224,7 @@ fn build_time_packet() -> Option<Vec<u8>> {
         return None;
     }
     let pending = if raw.contains("\"slew\"") {
-        // Parse `"offset": <num>` without a JSON crate.
-        raw.split("\"offset\"")
-            .nth(1)
-            .and_then(|s| s.split(':').nth(1))
-            .and_then(|s| {
-                let tok = s.trim_start().split(|c: char| c == ',' || c == '}' || c.is_whitespace()).next()?;
-                tok.parse::<f64>().ok()
-            })
-            .map(f64::abs)
-            .unwrap_or(0.0)
+        json_number_field(&raw, "offset").map(f64::abs).unwrap_or(0.0)
     } else {
         0.0
     };
@@ -380,11 +386,14 @@ fn parse_nav_pvt(payload: &[u8], mono_ns: u64) -> Option<(GnssFix, u8, u8, u8, i
     let flags3 = u16::from_le_bytes([payload[78], payload[79]]);
 
     let has_fix = (flags & 1) != 0 && fix_type == 3 && (flags3 & 1) == 0;
-    let confirmed = has_fix || (flags2 & 0xC0) == 0xC0;
     let raw_unix_ms = utc_to_unix_s(year, month, day, hour, min, sec)
         .map(|s| s * 1000 + (nano as i64) / 1_000_000)
         .unwrap_or(0);
-    let time_valid = (valid_bits & 7) == 7 && raw_unix_ms > 0 && confirmed;
+    // On a 3D fix, M10 already applies its built-in 18 s GPS-UTC offset without waiting for
+    // the leap-second subframe (fullyResolved). Without a fix, require satellite confirmation.
+    let time_valid = ((has_fix && (valid_bits & 3) == 3)
+        || ((valid_bits & 7) == 7 && (flags2 & 0xC0) == 0xC0))
+        && raw_unix_ms > 0;
 
     let fix = GnssFix {
         mono_ns,
@@ -629,10 +638,21 @@ fn configure_m10(port: &SerialPort, framer: &mut UbxFramer) -> io::Result<()> {
     Ok(())
 }
 
+fn should_load_assistance(clock_synced: bool, age_s: Option<f64>, max_age_s: Option<f64>) -> bool {
+    let Some(limit) = max_age_s else {
+        return true;
+    };
+    if !clock_synced {
+        return true;
+    }
+    age_s.is_some_and(|age| age < limit)
+}
+
 fn load_assistance(pending: &mut VecDeque<Vec<u8>>) {
+    let clock_synced = Path::new(TIME_SYNCED_PATH).exists();
     for (fname, cls, mid, max_age_s) in [
-        ("onboard.position.ubx", 0x13u8, 0x40u8, 7.0 * 86400.0),
-        ("onboard.ubx", 0x13u8, 0x80u8, f64::INFINITY),
+        ("onboard.position.ubx", 0x13u8, 0x40u8, Some(7.0 * 86400.0)),
+        ("onboard.ubx", 0x13u8, 0x80u8, None),
     ] {
         let primary = Path::new(ASSIST_DIR).join(fname);
         let p = if primary.exists() {
@@ -641,12 +661,12 @@ fn load_assistance(pending: &mut VecDeque<Vec<u8>>) {
             Path::new("/data/gnss").join(fname)
         };
         let Ok(meta) = fs::metadata(&p) else { continue };
-        let Ok(mtime) = meta.modified() else { continue };
-        let age_s = SystemTime::now()
-            .duration_since(mtime)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(f64::INFINITY);
-        if age_s >= max_age_s {
+        let age_s = meta.modified().ok().and_then(|mtime| match SystemTime::now().duration_since(mtime) {
+            Ok(d) => Some(d.as_secs_f64()),
+            Err(e) if e.duration() < Duration::from_secs(60) => Some(0.0),
+            Err(_) => None,
+        });
+        if !should_load_assistance(clock_synced, age_s, max_age_s) {
             continue;
         }
         if let Ok(data) = fs::read(&p) {
@@ -675,14 +695,20 @@ fn maybe_sync_clock(unix_ms: i64, sample_mono_s: f64, last_sync_s: &mut f64) {
         return;
     }
     let now_s = monotonic_ms() / 1000.0;
-    if (now_s - sample_mono_s) > 2.0 {
+    if !(0.0..=2.0).contains(&(now_s - sample_mono_s)) {
+        return;
+    }
+    let since_last = now_s - *last_sync_s;
+    if since_last < 10.0 {
         return;
     }
     // Skip if NTS synced within the last 10 minutes
     if let Ok(raw) = fs::read_to_string(CLOCK_STATE_PATH) {
         if raw.contains("\"source\":\"nts\"") || raw.contains("\"source\": \"nts\"") {
-            if now_s - *last_sync_s < 600.0 {
-                return;
+            if let Some(nts_mono) = json_number_field(&raw, "monotonic") {
+                if (0.0..600.0).contains(&(now_s - nts_mono)) {
+                    return;
+                }
             }
         }
     }
@@ -691,9 +717,11 @@ fn maybe_sync_clock(unix_ms: i64, sample_mono_s: f64, last_sync_s: &mut f64) {
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
     let gps_s = unix_ms as f64 / 1000.0;
+    // Step immediately if never synced or behind GPS by >= 0.5 s; otherwise refresh every 300 s
+    // (including when ahead of GPS while kernel adjtimex slews backward).
     let needs = !Path::new(TIME_SYNCED_PATH).exists()
-        || (wall_s - gps_s).abs() >= 0.5
-        || (now_s - *last_sync_s) >= 300.0;
+        || (gps_s - wall_s) >= 0.5
+        || since_last >= 300.0;
     if needs {
         let _ = Command::new("/usr/bin/vamos-clock")
             .args([
@@ -775,13 +803,6 @@ fn gnss_worker(
                 if n > 0 {
                     let frames = framer.push(&rx[..n]);
                     for frame in frames {
-                        // Broadcast raw UBX frame for logging
-                        {
-                            let mut guard = subs.lock().unwrap();
-                            guard.retain_mut(|s| write_frame(s, OP_RAW_UBX, 0, &frame).is_ok());
-                            sub_count.store(guard.len(), Ordering::Relaxed);
-                        }
-
                         if frame[2] == 0x01 && frame[3] == 0x07 && frame.len() == 100 {
                             let mono_ns = vamos_ipc::clock::monotonic_ns();
                             if let Some((fix, valid_bits, _flags, _flags3, lat, lon, alt_mm)) =
@@ -795,12 +816,7 @@ fn gnss_worker(
                                 if !dup {
                                     last_epoch = Some((fix.itow_ms, time_known));
                                     last_sample_ms = now_ms;
-                                    *latest.lock().unwrap() = fix;
-                                    let bytes = fix.to_bytes();
-                                    let mut guard = subs.lock().unwrap();
-                                    guard.retain_mut(|s| write_frame(s, OP_FIX, 0, &bytes).is_ok());
-                                    sub_count.store(guard.len(), Ordering::Relaxed);
-
+                                    // Sync the system clock before forwarding the frame to clients.
                                     if fix.unix_time_ms > 0 {
                                         maybe_sync_clock(
                                             fix.unix_time_ms,
@@ -808,6 +824,18 @@ fn gnss_worker(
                                             &mut last_clock_sync_s,
                                         );
                                     }
+                                    *latest.lock().unwrap() = fix;
+                                    let bytes = fix.to_bytes();
+                                    let mut guard = subs.lock().unwrap();
+                                    guard.retain_mut(|s| {
+                                        write_frame(s, OP_RAW_UBX, 0, &frame).is_ok()
+                                            && write_frame(s, OP_FIX, 0, &bytes).is_ok()
+                                    });
+                                    sub_count.store(guard.len(), Ordering::Relaxed);
+                                } else {
+                                    let mut guard = subs.lock().unwrap();
+                                    guard.retain_mut(|s| write_frame(s, OP_RAW_UBX, 0, &frame).is_ok());
+                                    sub_count.store(guard.len(), Ordering::Relaxed);
                                 }
 
                                 // Assistance save/restore state machine
@@ -854,7 +882,17 @@ fn gnss_worker(
                                     }
                                 }
                             }
-                        } else if frame[2] == 0x13 && frame[3] == 0x80 {
+                            continue;
+                        }
+
+                        // Broadcast raw UBX frame for logging
+                        {
+                            let mut guard = subs.lock().unwrap();
+                            guard.retain_mut(|s| write_frame(s, OP_RAW_UBX, 0, &frame).is_ok());
+                            sub_count.store(guard.len(), Ordering::Relaxed);
+                        }
+
+                        if frame[2] == 0x13 && frame[3] == 0x80 {
                             if let Some(ref mut d) = dump_frames {
                                 d.push(frame);
                             }
@@ -1026,5 +1064,61 @@ mod tests {
         // Leap day 2024-02-29 23:59:59 UTC
         let leap = utc_to_unix_s(2024, 2, 29, 23, 59, 59).unwrap();
         assert_eq!(unix_s_to_utc(leap), (2024, 2, 29, 23, 59, 59));
+    }
+
+    #[test]
+    fn nav_pvt_time_valid_rules() {
+        let make_pvt = |valid_bits: u8, fix_type: u8, flags: u8, flags2: u8| {
+            let mut p = [0u8; 92];
+            p[4..6].copy_from_slice(&2027u16.to_le_bytes());
+            p[6] = 1;
+            p[7] = 2;
+            p[8] = 12;
+            p[9] = 0;
+            p[10] = 0;
+            p[11] = valid_bits;
+            p[20] = fix_type;
+            p[21] = flags;
+            p[22] = flags2;
+            p
+        };
+
+        // 3D fix with date+time valid (without fullyResolved) produces valid UTC immediately.
+        let (fix, ..) = parse_nav_pvt(&make_pvt(0x03, 3, 0x01, 0x00), 1000).unwrap();
+        assert_eq!(fix.has_fix, 1);
+        assert_eq!(fix.valid, 1);
+        assert_eq!(fix.unix_time_ms, 1_798_891_200_000);
+
+        // No fix with only date+time valid (could be injected assistance) keeps unix_time_ms = 0.
+        let (fix, ..) = parse_nav_pvt(&make_pvt(0x03, 0, 0x00, 0x00), 1000).unwrap();
+        assert_eq!(fix.has_fix, 0);
+        assert_eq!(fix.valid, 0);
+        assert_eq!(fix.unix_time_ms, 0);
+
+        // No fix with satellite-confirmed fullyResolved UTC is accepted.
+        let (fix, ..) = parse_nav_pvt(&make_pvt(0x07, 0, 0x00, 0xC0), 1000).unwrap();
+        assert_eq!(fix.has_fix, 0);
+        assert_eq!(fix.valid, 1);
+        assert_eq!(fix.unix_time_ms, 1_798_891_200_000);
+    }
+
+    #[test]
+    fn json_number_field_parses_clock_state() {
+        let raw = r#"{"bootId":"abc","correction":"slew","monotonic":421.5,"offset":-1.25,"source":"nts"}"#;
+        assert_eq!(json_number_field(raw, "monotonic"), Some(421.5));
+        assert_eq!(json_number_field(raw, "offset"), Some(-1.25));
+        assert_eq!(json_number_field(raw, "missing"), None);
+    }
+
+    #[test]
+    fn assistance_loads_on_unsynced_boot_clock() {
+        // Unsynced boot clock (2024-01-01 < mtime) still loads both position and orbits.
+        assert!(should_load_assistance(false, None, Some(7.0 * 86400.0)));
+        assert!(should_load_assistance(false, None, None));
+        // Synced boot clock enforces 7-day limit on position but never expires orbits.
+        assert!(should_load_assistance(true, Some(3600.0), Some(7.0 * 86400.0)));
+        assert!(!should_load_assistance(true, Some(8.0 * 86400.0), Some(7.0 * 86400.0)));
+        assert!(!should_load_assistance(true, None, Some(7.0 * 86400.0)));
+        assert!(should_load_assistance(true, None, None));
     }
 }

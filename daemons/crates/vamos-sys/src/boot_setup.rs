@@ -156,7 +156,6 @@ fn data_dirs() -> Result<(), String> {
         ("update", 0, 0, 0o755),
         ("boot", 0, 0, 0o755),
         ("boot-firmware", 0, 0, 0o700),
-        ("clock", 0, 0, 0o755),
         ("hypervisor", 0, 0, 0o755),
         ("wifi", 0, 0, 0o700),
         ("gnss", 0, 0, 0o755),

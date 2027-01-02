@@ -259,8 +259,8 @@ if mountpoint -q /data; then
     fi
 fi
 
-# Restore time after mounting persistent storage and before starting workloads.
-/usr/bin/vamos-clock restore || echo "WARN: failed to restore persistent clock"
+# Initialize the unsynced boot clock before starting workloads.
+/usr/bin/vamos-clock restore || echo "WARN: failed to initialize boot clock"
 
 if [ -f /ASIUS ] && [ -x /usr/bin/vamos-boot ]; then
     case " $(cat /proc/cmdline 2>/dev/null || true) " in

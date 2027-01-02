@@ -186,7 +186,7 @@ A Python start costs 0.07 s on Dragon, and an import of `vamos.update` 0.3 s mor
 - Boot commands do not import the HTTP client. `tools.update.test_vamos_update` tests this.
 - Stage 1 skips `vamos-update expand` while `/data/vamos/.userdata-geometry` matches the disk and userdata sizes.
 - `vamos-identity` reads the persist partition via sysfs and verifies its ext4 superblock magic and label in Python before falling back to `blkid`, and skips the redundant `remount,ro` when `/persist` was never remounted read-write.
-- `vamos-clock restore` skips checkpointing `/data/vamos/clock/state.json` when it already matches the restored floor.
+- `vamos-clock restore` initializes each boot at `2024-01-01T00:00:00Z` without writing to `/data`.
 - `03-hypervisor.sh` is skipped in shell when `/dev/kvm` exists.
 - Each service enters its resource group through a shell wrapper that `vamos-resources prepare` writes. Service `stack` uses the same shell check to enter `/sys/fs/cgroup/stack` directly on boot without `sudo`, `bash -l`, or a Python start (falling back to `vamos-resources stack` if an existing tmux server runs or policy checks fail). Python handles failures only.
 
@@ -201,7 +201,7 @@ Other rules:
 - The kernel has drivers for the Qualcomm family only. `kernel/configs/vamos.config` turns the other 50 SoC families off:
   the image is 10 MB smaller, loads 0.07 s faster in U-Boot, and init starts 0.17 s earlier.
 - Shutdown makes userdata read-only after the root overlay. The next boot then mounts it without a journal replay.
-- `vamos-clock serve` waits on a `threading.Event` so `SIGTERM` wakes it immediately at shutdown (avoiding PEP 475 `time.sleep` retries), and `shutdown.d/70-pkill.sh` polls `pgrep` every 50 ms instead of sleeping a fixed 1 s.
+- `vamos-clock serve` waits in `poll()` so `SIGTERM` exits immediately at shutdown without disk writes, and `shutdown.d/70-pkill.sh` polls `pgrep` every 50 ms instead of sleeping a fixed 1 s.
 
 Find the next cost with a command trace: add `exec 9>/dev/kmsg; BASH_XTRACEFD=9; PS4='+s1 '; set -x` to a stage script and set
 `/proc/sys/kernel/printk_devkmsg` to `on`. The kernel log then gives a time for each command.
@@ -245,20 +245,20 @@ name remains unchanged in the app and Bluetooth.
 
 ## Dragon hardware policy
 
-`vamos-clock` restores the later of the image build time and the timestamp in
-`/data/vamos/clock/state.json` before workloads start. Asius v0 does not depend
-on an RTC or GPS. Board-supplied boot time is ignored, and no RTC is read or
-written. The service checkpoints every 30 seconds and at shutdown. An abrupt
-power cut can lose roughly the last checkpoint interval of running time.
-While switched off, elapsed time is unknown. Chrony uses public NTS services to recover authenticated internet time.
-An authorized app can also supply time through Bluetooth or the network.
+`vamos-clock` initializes the system clock to `2024-01-01T00:00:00Z` at boot
+before workloads start (below openpilot's `MIN_DATE`, so `system_time_valid()`
+and `clocks.valid` stay false until time syncs). Asius v0 does not depend
+on an RTC. Board-supplied boot time is ignored, and no RTC or disk checkpoint is read or
+written. Chrony uses public NTS services to recover authenticated internet time,
+`gnssd` supplies onboard GPS UTC once a 3D fix locks, and an authorized app can
+supply time through Bluetooth or the network. All sync samples must fall within
+`[/etc/vamos-build-time, build + 10 years]`.
 NTS bootstrap skips certificate dates until the first clock update. It still checks certificate chains, signatures and hostnames.
 Normal TLS connections always check certificate dates. Runtime
 corrections step forward or slow the clock when it is ahead; they never step
-backward. A recent NTS fix takes precedence over phone time.
-`sudo vamos-clock status` shows the last source, correction and saved timestamp.
-The runit service retains its `busybox-ntpd` name but runs `vamos-clock serve`.
-Validate the policy with `python3 -m unittest discover -s tools -p test_time_sync.py`.
+backward. Priority order is NTS, then GPS (at most 2 s old), then an authorized app (10-minute hold per source).
+`vamos-clock status` shows the current Unix time, synced flag, and last source and correction.
+The runit service `vamos-clock` runs `vamos-clock serve`.
 
 `vamos-hardware` owns Dragon-specific IRQ routing, GPU clocks and runtime power,
 thermal trip overrides, and diagnostic device permissions. A program calls

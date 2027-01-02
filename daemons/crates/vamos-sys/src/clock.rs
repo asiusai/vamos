@@ -1,5 +1,7 @@
-//! Persistent clock floor and forward-only runtime synchronization (`vamos-clock`).
-//! Replaces `/usr/lib/vamos/clock.py` and the resident Python `vamos-clock serve` daemon.
+//! Boot clock initialization and forward-only runtime synchronization (`vamos-clock`).
+//!
+//! Initializes each boot at `2024-01-01T00:00:00Z` (matching comma four so `system_time_valid()`
+//! and `clocks.valid` stay false until real time syncs from NTS, GPS, or an authorized app).
 
 use std::fs;
 use std::io;
@@ -17,15 +19,14 @@ fn monotonic_s() -> f64 {
 
 use crate::util::{atomic_write_bytes, realtime_s, touch_file, FileLock};
 
-const STATE: &str = "/data/vamos/clock/state.json";
 const RUNTIME: &str = "/run/vamos-clock.json";
 const SYNCED: &str = "/run/vamos-time-synced";
-const CHECKPOINTED: &str = "/run/vamos-clock-checkpointed";
 const LOCK_PATH: &str = "/run/vamos-clock.lock";
 const BUILD: &str = "/etc/vamos-build-time";
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+/// 2024-01-01T00:00:00Z: matches comma four's boot clock (below openpilot MIN_DATE).
+pub const BOOT_EPOCH: f64 = 1_704_067_200.0;
 const TEN_YEARS: f64 = 315_576_000.0;
-const MAX_APP_CHECKPOINT_JUMP: f64 = 86_400.0;
 const NTS_RETRY_BACKOFF: &[f64] = &[2.0, 5.0, 15.0, 30.0];
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -51,13 +52,6 @@ fn write_json_map(path: &Path, map: &Map<String, Value>) -> io::Result<()> {
 
 pub fn valid_epoch(value: f64, build: f64) -> bool {
     value.is_finite() && value >= build && value <= build + TEN_YEARS
-}
-
-pub fn boot_floor(build: f64, saved: Option<f64>) -> f64 {
-    match saved {
-        Some(s) if valid_epoch(s, build) => build.max(s),
-        _ => build,
-    }
 }
 
 fn set_realtime(target: f64) -> io::Result<()> {
@@ -98,69 +92,20 @@ fn read_build_time() -> io::Result<f64> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid /etc/vamos-build-time"))
 }
 
-fn checkpoint(source: Option<&str>, authenticated_target: Option<f64>) -> io::Result<()> {
-    let build = read_build_time()?;
-    if source == Some("nts") {
-        if let Some(target) = authenticated_target {
-            if !valid_epoch(target, build) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Refusing to checkpoint an implausible clock",
-                ));
-            }
-            let mut m = Map::new();
-            m.insert("unixTime".into(), json!(target));
-            return write_json_map(Path::new(STATE), &m);
-        }
-    }
-    let now = realtime_s();
-    let state = read_json_map(Path::new(STATE));
-    let saved = state.get("unixTime").and_then(|v| v.as_f64());
-    if !valid_epoch(now, build) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Refusing to checkpoint an implausible clock",
-        ));
-    }
-    let base = match saved {
-        Some(s) if valid_epoch(s, build) => s,
-        _ => build,
-    };
-    let runtime = read_json_map(Path::new(RUNTIME));
-    let effective_source = source.or_else(|| runtime.get("source").and_then(|v| v.as_str()));
-    if effective_source == Some("app") && now > base + MAX_APP_CHECKPOINT_JUMP {
-        return Ok(());
-    }
-    let new_time = now.max(base);
-    if Path::new(STATE).exists() && saved == Some(new_time) {
-        return Ok(());
-    }
-    let mut m = Map::new();
-    m.insert("unixTime".into(), json!(new_time));
-    write_json_map(Path::new(STATE), &m)
-}
-
 fn restore() -> io::Result<()> {
     let boot = fs::read_to_string(BOOT_ID)?.trim().to_string();
     let runtime = read_json_map(Path::new(RUNTIME));
     if runtime.get("bootId").and_then(|v| v.as_str()) == Some(boot.as_str()) {
         return Ok(());
     }
-    let build = read_build_time()?;
     let now = realtime_s();
-    let state = read_json_map(Path::new(STATE));
-    let saved_raw = state.get("unixTime").and_then(|v| v.as_f64());
-    let target = boot_floor(build, saved_raw);
-    if (target - now).abs() > 1e-9 {
-        set_realtime(target)?;
+    if (BOOT_EPOCH - now).abs() > 1e-9 {
+        set_realtime(BOOT_EPOCH)?;
     }
     let mut rt = Map::new();
     rt.insert("bootId".into(), json!(boot));
     write_json_map(Path::new(RUNTIME), &rt)?;
-    if !Path::new(STATE).exists() || saved_raw != Some(target) {
-        checkpoint(None, None)?;
-    }
-    println!("clock: restored {target:.3}");
+    println!("clock: initialized {BOOT_EPOCH:.3}");
     Ok(())
 }
 
@@ -217,10 +162,6 @@ fn synchronize(mut target: f64, source: &str, sample_mono: Option<f64>) -> io::R
     runtime.insert("offset".into(), json!(offset));
     runtime.insert("correction".into(), json!(correction));
     write_json_map(Path::new(RUNTIME), &runtime)?;
-    checkpoint(
-        Some(source),
-        if source == "nts" { Some(target) } else { None },
-    )?;
     touch_file(Path::new(SYNCED), 0o644)?;
     eprintln!("clock: {source} {correction} {offset:+.3}s");
     Ok(json!({"accepted": true, "correction": correction}))
@@ -297,10 +238,8 @@ fn install_signals() {
 }
 
 fn serve() -> io::Result<()> {
-    let _ = fs::remove_file(CHECKPOINTED);
     install_signals();
     let mut next_poll = 0.0f64;
-    let mut next_save = 0.0f64;
     let mut failures = 0usize;
     let mut last_error: Option<String> = None;
 
@@ -331,17 +270,8 @@ fn serve() -> io::Result<()> {
             };
             next_poll = monotonic_s() + delay;
         }
-        if now >= next_save {
-            if let Ok(_lk) = FileLock::lock(Path::new(LOCK_PATH), false) {
-                if let Err(e) = checkpoint(None, None) {
-                    println!("clock: checkpoint: {e}");
-                }
-            }
-            next_save = monotonic_s() + 300.0;
-        }
-        let wait = next_poll.min(next_save) - monotonic_s();
+        let wait = next_poll - monotonic_s();
         if wait > 0.0 {
-            // Sleep in <=1s chunks or interrupt immediately on signal via poll(NULL, 0, ms)
             let ms = ((wait * 1000.0).ceil() as i32).clamp(1, 5000);
             unsafe {
                 libc::poll(std::ptr::null_mut(), 0, ms);
@@ -351,28 +281,21 @@ fn serve() -> io::Result<()> {
         }
     }
 
-    if let Ok(_lk) = FileLock::lock(Path::new(LOCK_PATH), false) {
-        let _ = checkpoint(None, None);
-        let _ = touch_file(Path::new(CHECKPOINTED), 0o644);
-    }
     Ok(())
 }
 
 pub fn run(args: &[String]) -> i32 {
     let Some(cmd) = args.first().map(|s| s.as_str()) else {
-        eprintln!("usage: vamos-clock <restore|serve|checkpoint|status|sync>");
+        eprintln!("usage: vamos-clock <restore|serve|status|sync>");
         return 2;
     };
     let res: io::Result<()> = match cmd {
         "serve" => serve(),
         "restore" => FileLock::lock(Path::new(LOCK_PATH), false).and_then(|_| restore()),
-        "checkpoint" => {
-            FileLock::lock(Path::new(LOCK_PATH), false).and_then(|_| checkpoint(None, None))
-        }
         "status" => {
             let out = json!({
                 "unixTime": realtime_s(),
-                "saved": read_json_map(Path::new(STATE)),
+                "synced": Path::new(SYNCED).exists(),
                 "sync": read_json_map(Path::new(RUNTIME)),
             });
             println!("{out}");
@@ -436,12 +359,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn boot_floor_and_epoch_validation() {
+    fn boot_epoch_and_validation() {
+        // 2024-01-01T00:00:00Z is below openpilot C++ (2024-08-26) and Python (2025-02-21) thresholds.
+        assert_eq!(BOOT_EPOCH, 1_704_067_200.0);
         let build = 1_790_000_000.0;
-        assert_eq!(boot_floor(build, None), build);
-        assert_eq!(boot_floor(build, Some(build - 10.0)), build);
-        assert_eq!(boot_floor(build, Some(build + 500.0)), build + 500.0);
-        assert_eq!(boot_floor(build, Some(build + TEN_YEARS + 1.0)), build);
+        assert!(!valid_epoch(BOOT_EPOCH, build));
+        assert!(!valid_epoch(build - 10.0, build));
+        assert!(valid_epoch(build, build));
+        assert!(valid_epoch(build + 500.0, build));
+        assert!(!valid_epoch(build + TEN_YEARS + 1.0, build));
         assert!(!valid_epoch(f64::NAN, build));
     }
 
@@ -451,6 +377,11 @@ mod tests {
         let csv = "A29FC87B,time.cloudflare.com,3,1790000990.0,0.0125,-0.01,0.001,0.0,0.1,0.0,0.02,0.01,64.0,Normal";
         let target = parse_chrony_tracking(csv, now).unwrap();
         assert!((target - (now + 0.0125)).abs() < 1e-6);
+
+        // Large forward jump from unsynced 2024-01-01 boot clock to real 2027 UTC.
+        let boot_csv = "A29FC87B,time.cloudflare.com,3,1798886395.0,94819200.0,0.0,0.001,0.0,0.1,0.0,0.02,0.01,16.0,Normal";
+        let target = parse_chrony_tracking(boot_csv, BOOT_EPOCH).unwrap();
+        assert!((target - 1_798_886_400.0).abs() < 1e-6);
 
         let unsync = "00000000,,0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,Not synchronised";
         assert!(parse_chrony_tracking(unsync, now).is_err());
