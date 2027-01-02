@@ -11,4 +11,8 @@ vamosd ALL=(root) NOPASSWD: \
   /usr/bin/vamos-wifi, \
   /usr/bin/touch /data/__system_reset__, \
   /usr/lib/vamos/stack-remove ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$, \
-  /usr/local/sbin/reboot ""
+  /usr/local/sbin/reboot "", \
+  /usr/local/sbin/poweroff "", \
+  /usr/bin/vamos-local-video "", \
+  /usr/bin/vamos-update ^install /data/[A-Za-z0-9._/-]+/vamos\.json --defer-activation$, \
+  /usr/bin/vamos-update ^activate$

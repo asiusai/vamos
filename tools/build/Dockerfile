@@ -86,7 +86,6 @@ RUN ln -sfn /usr/bin/vamos-sys /usr/bin/vamos-clock && \
     ln -sfn /usr/bin/vamos-sys /usr/bin/vamos-resources && \
     ln -sfn /usr/bin/vamos-sys /usr/bin/vamos-hardware && \
     ln -sfn /usr/bin/vamos-sys /usr/bin/vamos-identity && \
-    ln -sfn /usr/bin/vamos-sys /usr/bin/vamos-stack-overlay && \
     ln -sfn /usr/bin/vamos-sys /usr/bin/vamos-local-video && \
     ln -sfn /usr/bin/vamos-sys /usr/bin/journalctl && \
     ln -sfn /usr/bin/vamos-sys /usr/bin/vamos-boot-watchdog && \

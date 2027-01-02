@@ -7,7 +7,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -125,6 +126,77 @@ pub struct ProgramBridge {
     led_owner_id: AtomicU64,
     peer_sender: Mutex<Option<PeerSenderFn>>,
     on_busy_change: Mutex<Option<OnBusyFn>>,
+}
+
+fn valid_manifest_chars(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 512
+        && path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
+}
+
+fn validate_manifest_under(raw: &str, allowed_root: &Path) -> Result<String, (i32, String)> {
+    if !valid_manifest_chars(raw) || !raw.ends_with("/vamos.json") {
+        return Err((-32602, "Invalid manifest path".into()));
+    }
+    let p = Path::new(raw);
+    if !p.is_absolute()
+        || p.components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return Err((-32602, "Invalid manifest path".into()));
+    }
+    let canonical_root = fs::canonicalize(allowed_root)
+        .map_err(|_| (-32000, "Data directory is unavailable".to_string()))?;
+    let canonical = fs::canonicalize(p)
+        .map_err(|_| (-32602, "Manifest file not found".to_string()))?;
+    if !canonical.starts_with(&canonical_root)
+        || canonical.file_name().and_then(|n| n.to_str()) != Some("vamos.json")
+        || !canonical.is_file()
+    {
+        return Err((-32602, "Manifest must reside under /data and be named vamos.json".into()));
+    }
+    let out = canonical
+        .to_str()
+        .ok_or_else(|| (-32602, "Invalid UTF-8 manifest path".to_string()))?
+        .to_string();
+    if !valid_manifest_chars(&out) {
+        return Err((-32602, "Invalid manifest path".into()));
+    }
+    Ok(out)
+}
+
+fn parse_local_video_params(params: &Value) -> Result<(String, String, String), (i32, String)> {
+    let Some(obj) = params.as_object() else {
+        return Err((-32602, "localVideo params must be an object".into()));
+    };
+    let owner = obj
+        .get("owner")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let action = obj
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let lease = obj
+        .get("lease")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let safe_str = |s: &str, max_len: usize| {
+        s.len() <= max_len && s.bytes().all(|b| (0x20..=0x7e).contains(&b))
+    };
+    if owner.is_empty() || !safe_str(&owner, 128) {
+        return Err((-32602, "Invalid localVideo owner".into()));
+    }
+    if !matches!(action.as_str(), "start" | "renew" | "stop" | "check") {
+        return Err((-32602, "Invalid localVideo action".into()));
+    }
+    if !safe_str(&lease, 128) {
+        return Err((-32602, "Invalid localVideo lease".into()));
+    }
+    Ok((owner, action, lease))
 }
 
 impl ProgramBridge {
@@ -332,6 +404,201 @@ impl ProgramBridge {
         }
     }
 
+    fn handle_system_request(
+        &self,
+        conn: &Arc<Conn>,
+        req_id: i64,
+        method: &str,
+        params: &Value,
+    ) -> Option<Result<Value, (i32, String)>> {
+        match method {
+            "reboot" | "poweroff" => {
+                if let Some(reason) = self.busy() {
+                    return Some(Err((-32001, format!("Device is busy: {reason}"))));
+                }
+                let bin = if method == "reboot" {
+                    "/usr/local/sbin/reboot"
+                } else {
+                    "/usr/local/sbin/poweroff"
+                };
+                match Command::new("sudo")
+                    .args(["-n", bin])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    Ok(_) => Some(Ok(json!({ "ok": true }))),
+                    Err(e) => Some(Err((-32000, format!("{method} failed: {e}")))),
+                }
+            }
+            "localVideo" => {
+                let (owner, action, lease) = match parse_local_video_params(params) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                let mut child = match Command::new("sudo")
+                    .args(["-n", "/usr/bin/vamos-local-video"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                {
+                    Ok(c) => c,
+                    Err(e) => return Some(Err((-32000, format!("The device hotspot failed: {e}")))),
+                };
+                if let Some(mut stdin) = child.stdin.take() {
+                    let payload = json!({ "owner": owner, "action": action, "lease": lease });
+                    let _ = writeln!(stdin, "{payload}");
+                }
+                let out = match child.wait_with_output() {
+                    Ok(o) => o,
+                    Err(e) => return Some(Err((-32000, format!("The device hotspot failed: {e}")))),
+                };
+                let parsed: Value = match serde_json::from_slice(&out.stdout) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                        let msg = if stderr.is_empty() {
+                            "The device hotspot did not respond".to_string()
+                        } else {
+                            stderr
+                        };
+                        return Some(Err((-32000, msg)));
+                    }
+                };
+                if !out.status.success() || parsed.get("error").is_some() {
+                    let msg = parsed
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("The device hotspot failed")
+                        .to_string();
+                    return Some(Err((-32000, msg)));
+                }
+                Some(Ok(parsed))
+            }
+            "osUpdate" => {
+                if let Some(reason) = self.busy() {
+                    return Some(Err((-32001, format!("Device is busy: {reason}"))));
+                }
+                let Some(obj) = params.as_object() else {
+                    return Some(Err((-32602, "osUpdate params must be an object".into())));
+                };
+                let action = obj.get("action").and_then(Value::as_str).unwrap_or("");
+                match action {
+                    "activate" => {
+                        let out = match Command::new("sudo")
+                            .args(["-n", "/usr/bin/vamos-update", "activate"])
+                            .output()
+                        {
+                            Ok(o) => o,
+                            Err(e) => return Some(Err((-32000, format!("vamos-update activate failed: {e}")))),
+                        };
+                        let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
+                        let err_s = String::from_utf8_lossy(&out.stderr);
+                        if !err_s.is_empty() {
+                            combined.push_str(&err_s);
+                        }
+                        if !out.status.success() {
+                            let msg = combined.trim().to_string();
+                            return Some(Err((
+                                -32000,
+                                if msg.is_empty() {
+                                    "vamos-update activate failed".into()
+                                } else {
+                                    msg
+                                },
+                            )));
+                        }
+                        Some(Ok(json!({ "output": combined })))
+                    }
+                    "install" => {
+                        let raw_manifest = obj.get("manifest").and_then(Value::as_str).unwrap_or("");
+                        let manifest = match validate_manifest_under(raw_manifest, Path::new("/data")) {
+                            Ok(m) => m,
+                            Err(e) => return Some(Err(e)),
+                        };
+                        let mut child = match Command::new("sudo")
+                            .args([
+                                "-n",
+                                "/usr/bin/vamos-update",
+                                "install",
+                                &manifest,
+                                "--defer-activation",
+                            ])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::piped())
+                            .spawn()
+                        {
+                            Ok(c) => c,
+                            Err(e) => return Some(Err((-32000, format!("vamos-update install failed: {e}")))),
+                        };
+                        let stdout = child.stdout.take();
+                        let stderr = child.stderr.take();
+                        let output_buf = Arc::new(Mutex::new(String::new()));
+
+                        let err_thread = stderr.map(|se| {
+                            let conn_c = Arc::clone(conn);
+                            let buf_c = Arc::clone(&output_buf);
+                            thread::spawn(move || {
+                                let mut r = BufReader::new(se);
+                                let mut line = String::new();
+                                while r.read_line(&mut line).unwrap_or(0) > 0 {
+                                    buf_c.lock().unwrap().push_str(&line);
+                                    let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                                    conn_c.send(&json!({
+                                        "type": "progress",
+                                        "id": req_id,
+                                        "line": trimmed,
+                                    }));
+                                    line.clear();
+                                }
+                            })
+                        });
+
+                        if let Some(so) = stdout {
+                            let mut r = BufReader::new(so);
+                            let mut line = String::new();
+                            while r.read_line(&mut line).unwrap_or(0) > 0 {
+                                output_buf.lock().unwrap().push_str(&line);
+                                let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                                conn.send(&json!({
+                                    "type": "progress",
+                                    "id": req_id,
+                                    "line": trimmed,
+                                }));
+                                line.clear();
+                            }
+                        }
+                        if let Some(h) = err_thread {
+                            let _ = h.join();
+                        }
+                        let status = match child.wait() {
+                            Ok(s) => s,
+                            Err(e) => return Some(Err((-32000, format!("vamos-update install failed: {e}")))),
+                        };
+                        let combined = output_buf.lock().unwrap().clone();
+                        if !status.success() {
+                            let msg = combined.trim().to_string();
+                            return Some(Err((
+                                -32000,
+                                if msg.is_empty() {
+                                    "vamos-update install failed".into()
+                                } else {
+                                    msg
+                                },
+                            )));
+                        }
+                        Some(Ok(json!({ "output": combined })))
+                    }
+                    _ => Some(Err((-32602, "Invalid osUpdate action".into()))),
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn handle_message(&self, conn: &Arc<Conn>, msg: Value) -> Result<(), String> {
         let obj = msg.as_object().ok_or("A message must be a JSON object")?;
         let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
@@ -390,7 +657,10 @@ impl ProgramBridge {
                 let req_id = obj.get("id").and_then(Value::as_i64).ok_or("A request needs an integer id")?;
                 let method = obj.get("method").and_then(Value::as_str).unwrap_or("");
                 let params = obj.get("params").cloned().unwrap_or(Value::Null);
-                let reply = match handle_key_request(&self.identity, method, &params) {
+                let result = self
+                    .handle_system_request(conn, req_id, method, &params)
+                    .unwrap_or_else(|| handle_key_request(&self.identity, method, &params));
+                let reply = match result {
                     Ok(res) => json!({ "type": "reply", "id": req_id, "result": res }),
                     Err((code, message)) => json!({ "type": "reply", "id": req_id, "error": { "code": code, "message": message } }),
                 };
@@ -583,5 +853,69 @@ impl ProgramBridge {
             }
         }
         let _ = fs::remove_file(&sock_path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_path_validation() {
+        let dir = std::env::temp_dir().join(format!("vamosd-manifest-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let nested = dir.join("safe_staging/staging/openpilot/system/hardware/v0");
+        fs::create_dir_all(&nested).unwrap();
+        let manifest = nested.join("vamos.json");
+        fs::write(&manifest, "{}").unwrap();
+        let outside = std::env::temp_dir().join(format!("vamosd-outside-{}.json", std::process::id()));
+        fs::write(&outside, "{}").unwrap();
+        let link = nested.join("link");
+        let _ = fs::create_dir_all(&link);
+        let escaped = link.join("vamos.json");
+        std::os::unix::fs::symlink(&outside, &escaped).unwrap();
+
+        let ok = validate_manifest_under(manifest.to_str().unwrap(), &dir).unwrap();
+        assert!(ok.ends_with("/vamos.json"));
+
+        // Reject traversal, wrong filename, spaces, and symlinks escaping root
+        assert!(validate_manifest_under("/data/../etc/vamos.json", &dir).is_err());
+        assert!(validate_manifest_under(nested.join("other.json").to_str().unwrap(), &dir).is_err());
+        assert!(validate_manifest_under("/data/has space/vamos.json", &dir).is_err());
+        assert!(validate_manifest_under(escaped.to_str().unwrap(), &dir).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn local_video_param_validation() {
+        assert!(parse_local_video_params(&json!({
+            "owner": "peer1",
+            "action": "start",
+            "lease": ""
+        }))
+        .is_ok());
+        assert!(parse_local_video_params(&json!({
+            "owner": "peer1",
+            "action": "check",
+            "lease": "0123456789abcdef"
+        }))
+        .is_ok());
+        assert!(parse_local_video_params(&json!({
+            "owner": "",
+            "action": "start"
+        }))
+        .is_err());
+        assert!(parse_local_video_params(&json!({
+            "owner": "peer1\n",
+            "action": "start"
+        }))
+        .is_err());
+        assert!(parse_local_video_params(&json!({
+            "owner": "peer1",
+            "action": "exec"
+        }))
+        .is_err());
     }
 }

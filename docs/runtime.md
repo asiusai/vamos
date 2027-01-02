@@ -35,16 +35,14 @@ VamOS runs eight native static Rust musl hardware daemons under runit, each expo
 
 ### VamOS helpers
 
-Stacks invoke these VamOS helpers (no `sudo` needed for `vamos-hardware`; `sudo -n` for system maintenance helpers):
+Stacks run without runtime `sudo`: privileged OS actions (`reboot`, `poweroff`, `localVideo`, `osUpdate`) go through `/run/vamos/vamosd/vamosd.sock` ([vamosd](vamosd.md#system-requests)), and hardware control uses `/run/vamos/*.sock`. Interactive CLI helpers:
 
 | Command | Effect |
 | --- | --- |
 | `vamos-hardware status` | Print JSON hardware state from `powerd.sock` (thermals, Panda voltage/current/fan, profile, serial). |
 | `vamos-hardware power-save on\|off\|full` | Request offroad power save (`on`), onroad performance (`off`, capped at 1.69 GHz), or uncapped build speed (`full`) from `powerd.sock`. |
-| `vamos-update install /data/<path> --defer-activation`, `vamos-update activate` | Stage a signed VamOS image (18.18 or newer), then activate it. |
-| `vamos-local-video` | Local Wi-Fi hotspot lease (JSON on standard input). |
-| `vamos-stack-overlay mount <folder>\|unmount\|clean` | Update staging: OverlayFS `/data/safe_staging/merged` over `/data/<folder>`, upper `upper`, work `metadata`. All paths must belong to `vamos`. |
-| `reboot`, `poweroff` | |
+| `vamos-clock status` | Print current Unix time, synced flag, and last clock sync source. |
+| `sudo reboot`, `sudo poweroff` | Interactive shell shutdown/reboot. |
 
 ## Data folder
 

@@ -37,7 +37,7 @@ Program to agent:
 | Message | Meaning |
 | --- | --- |
 | `{"type":"hello","protocol":1,"name":"openpilot","version":"…","methods":["getMessage", …],"readMethods":["getMessage", …]}` | First message. Register app methods that the agent forwards to the program (`[]` for none). Agent methods win on name clashes. `readMethods` (a subset of `methods`) lists the methods that apps with the read role may call; without it, read apps call no program method. |
-| `{"type":"request","id":3,"method":"sign","params":{…}}` | Device key request. See [Device keys](#device-keys). The agent answers with `reply` and the same `id`. |
+| `{"type":"request","id":3,"method":"sign","params":{…}}` | Device key or system request (`sign`, `unwrapRecordingKey`, `reboot`, `poweroff`, `localVideo`, `osUpdate`). See [Device keys](#device-keys) and [System requests](#system-requests). The agent answers with optional `progress` messages and a final `reply` with the same `id`. |
 | `{"type":"result","id":7,"result":…}` / `{"type":"result","id":7,"error":{"code":-32000,"message":"…"}}` | Reply to a `call`. |
 | `{"type":"state","state":{…}}` | Program part of the live state. The agent merges these top-level keys into each snapshot until the next `state` message. Send at most 5 times a second. |
 | `{"type":"send","to":"<app public key>","body":{…}}` | Send a payload to one connected app. The agent refuses its own frame types (`hello`, `pair-response`, `status-key`, `ble-error`, `ble-session`, `ble-pong`) and the events `terminal`, `ssh`, and `liveState`. |
@@ -50,6 +50,7 @@ Agent to program:
 | Message | Meaning |
 | --- | --- |
 | `{"type":"hello","protocol":1,"device":{"identity","signingKey","storageKey"} \| null}` | Answer to `hello`. `signingKey` (ML-DSA-65) and `storageKey` (X-Wing) are base64url public keys. `null`: the identity is missing or damaged. |
+| `{"type":"progress","id":3,"line":"…"}` | Streaming progress line for a long-running `request` (such as `osUpdate` `install`). |
 | `{"type":"reply","id":3,"result":{…}}` / `{"type":"reply","id":3,"error":{"code":-32602,"message":"…"}}` | Answer to a `request`. |
 | `{"type":"call","id":7,"sender":"<app public key>","role":"write"\|"read","transport":"relay"\|"bluetooth","method":"…","params":{…}}` | Forwarded app RPC. Reply with `result` within 60 s. The agent already checked `role` against `readMethods`; the program can refuse parts of a call for the read role (for example messages into the car). |
 | `{"type":"button","action":"press"\|"hold"\|"release","started":<monotonic s>}` | Button event. The agent handles the 3 s hold for pairing itself. |
@@ -67,6 +68,17 @@ A compromised program can use these operations while it runs. It cannot copy the
 | `unwrapRecordingKey` | `{"keyId","grant"}` | `{"key"}`: the recording folder key of a grant from this device to itself (`XWING-HKDF-SHA384-A256GCM`). |
 
 Errors: `-32602` for a request that the rules above refuse, `-32601` for an unknown request, `-32000` when the identity is unavailable.
+
+## System requests
+
+Programs run without runtime `sudo` and ask `vamosd` over `/run/vamos/vamosd/vamosd.sock` for privileged OS actions:
+
+| Request | Params | Result |
+| --- | --- | --- |
+| `reboot` | `{}` | `{"ok": true}`. Refused with `-32001` while `busy` is set. |
+| `poweroff` | `{}` | `{"ok": true}`. Refused with `-32001` while `busy` is set. |
+| `localVideo` | `{"owner","action":"start"\|"renew"\|"stop"\|"check","lease"?}` | JSON lease reply from `vamos-local-video` (starts/renews/stops/checks `asiusap0`). |
+| `osUpdate` | `{"action":"install","manifest":"/data/…/vamos.json"}` or `{"action":"activate"}` | `{"output"}`. Streams `{"type":"progress","id","line"}` during `install`. Validates that the canonical manifest resides under `/data/` and is named `vamos.json`. Refused with `-32001` while `busy` is set. |
 
 ## Permissions
 

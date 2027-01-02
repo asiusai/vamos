@@ -1,5 +1,5 @@
 //! `vamos-sys`: multi-call native Rust binary replacing VamOS boot, clock, cgroup, identity,
-//! password, login, local-video, stack-overlay, stack-remove, hardware CLI, journalctl, and
+//! password, login, local-video, stack-remove, hardware CLI, journalctl, and
 //! usb-performance Python scripts.
 
 mod boot_setup;
@@ -11,7 +11,6 @@ mod local_video;
 mod password;
 mod physical_login;
 mod resources;
-mod stack_overlay;
 mod stack_remove;
 mod usb_perf;
 mod util;
@@ -30,7 +29,6 @@ fn dispatch(applet: &str, args: &[String]) -> i32 {
         "boot-setup" | "boot_setup" => boot_setup::run(args),
         "vamos-boot-watchdog" | "boot-watchdog" | "watchdog" => watchdog::run(args),
         "stack-remove" => stack_remove::run(args),
-        "vamos-stack-overlay" | "stack-overlay" => stack_overlay::run(args),
         "vamos-local-video" | "local-video" => local_video::run(args),
         "journalctl" => journalctl::run(args),
         "usb-performance" => usb_perf::run(args),
@@ -55,7 +53,7 @@ fn main() {
                 "usage: vamos-sys <applet> [args...]\n\
                  applets: vamos-clock, vamos-resources, vamos-hardware, vamos-identity, \
                  persist-password, physical-login, boot-setup, vamos-boot-watchdog, \
-                 stack-remove, vamos-stack-overlay, vamos-local-video, journalctl, usb-performance"
+                 stack-remove, vamos-local-video, journalctl, usb-performance"
             );
             2
         } else {
